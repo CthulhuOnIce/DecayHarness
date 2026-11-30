@@ -1,0 +1,61 @@
+# One article per run: a planner finds out what the subject really is and
+# where the evidence is, a writer researches and writes the bundle, the
+# built-in checks send it back until Decaynet can import it cleanly, and an
+# adversarial fact-checker reads the sources. Use it for single articles and
+# for parallel batches (several runs of it at once).
+name: Article
+description: Plan, write, check and fact-check one article.
+
+guides: [research-rules.md]
+
+limits: { max_steps: 40 }
+
+stages:
+  plan:
+    type: agent
+    title: Planner
+    role: planner
+    prompt: |
+      Find out what the subject really is before anyone writes: check the name
+      against the address (and the footprint, in PLACE.md), search the
+      Decaynet site for pages that already cover it or its neighbours, and
+      find where the evidence is. Plan the article from that.
+    briefs_for: [write, review]
+    on: { planned: write }
+
+  write:
+    type: agent
+    title: Writer
+    role: worker
+    prompt: |
+      Research the subject and write its article in bundle.json, following the
+      plan: the structured data first (lifespan, names, conditions, facts,
+      addresses, links), then cited prose that explains it. Add photographs of
+      the subject to images.md if you find any.
+    on: { submitted: check }
+
+  check:
+    type: check
+    title: Bundle check
+    rules:
+      min_words: 300
+      min_domains: 2
+    max_visits: 6
+    on: { pass: review, fail: write, exhausted: stuck }
+
+  review:
+    type: agent
+    title: Fact-checker
+    role: reviewer
+    context: fresh
+    prompt: |
+      Fact-check the article. Open the sources behind its key claims (the
+      lifespan, the names, every condition) and fail anything a source doesn't
+      support. Check that the subject is the right one for the address, that
+      dates are historical and not mapping metadata, and that the condition
+      timeline ends at the subject's real fate.
+    max_visits: 4
+    on: { pass: done, fail: write, exhausted: stuck }
+
+  done: { type: end, title: Ready to import, status: success }
+  stuck: { type: end, title: Needs a person, status: failure }

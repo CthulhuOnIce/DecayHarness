@@ -1,0 +1,254 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { MockBackend, type MockScript, defaultScript, writeMockArticle } from "../src/backends/mock";
+import type { SessionSpec } from "../src/backends/types";
+import { parseBundleText } from "../src/core/bundle";
+import { createApp } from "../src/server/app";
+import { setup, until } from "./helpers";
+
+const pipeline = (id: string) => readFileSync(join(import.meta.dir, "..", "pipelines", `${id}.yaml`), "utf8");
+const guidesDir = join(import.meta.dir, "..", "guides");
+
+describe("one article", () => {
+  test("plan → write → check (fails, then passes) → fact-check → done, with revisions", async () => {
+    const { engine, store } = await setup({ article: pipeline("article") }, new MockBackend(), { guidesDir });
+    const run = await engine.createRun({ pipelineId: "article", title: "Palace Theater", issue: "The movie palace at 791 Broadway.", subjects: [{ name: "Palace Theater", kind: "building" }] });
+    const done = await until(engine, run.id, "succeeded", "failed");
+    expect(done.status).toBe("succeeded");
+    const path = store.visits(run.id).map((v) => `${v.stage}:${v.outcome}`);
+    expect(path).toEqual(["plan:planned", "write:submitted", "check:fail", "write:submitted", "check:pass", "review:fail", "write:submitted", "check:pass", "review:pass"]);
+    // The first check failed on the source mix, and said so to the writer.
+    const firstCheck = store.log(run.id).find((e) => e.kind === "check")!;
+    expect(firstCheck.body).toContain("2 sources from 1 domains");
+    expect((firstCheck.data!.findings as { issue: string }[]).map((f) => f.issue).join(" ")).toContain("needs 2 independent ones");
+    const writerRound2 = store.activity(run.id, { stage: "write" }).filter((a) => a.kind === "prompt")[1]!.body;
+    expect(writerRound2).toContain("needs 2 independent ones");
+    // The writer saw the format card and the research rules on its first turn.
+    const first = store.activity(run.id, { stage: "write" }).find((a) => a.kind === "prompt")!.body;
+    expect(first).toContain("## Reference: the bundle format");
+    expect(first).toContain("## Guide: research-rules");
+    expect(first).toContain("`decay_check`");
+    // Revisions, the last check, the folder.
+    expect(store.revisions(run.id).length).toBe(2); // round 3 changed nothing after round 2
+    expect(done.meta?.lastCheck).toMatchObject({ ok: true, sources: 3 });
+    expect(readFileSync(join(done.workspace, "VOCABULARY.md"), "utf8")).toContain("`demolished`");
+
+    const app = createApp(engine, { version: "t", trustAll: true });
+    const art = (await (await app.request(`/api/runs/${run.id}/article`)).json()) as { report: { ok: boolean }; revision: number };
+    expect(art.report.ok).toBe(true);
+    const rev1 = (await (await app.request(`/api/runs/${run.id}/article?rev=1`)).json()) as { report: { ok: boolean } };
+    expect(rev1.report.ok).toBe(false);
+    const dl = await app.request(`/api/runs/${run.id}/bundle.json`);
+    expect(dl.headers.get("content-disposition")).toContain(`palace-theater-${run.id.slice(-6)}.json`);
+    expect(parseBundleText(await dl.text()).bundle!.pages[0]!.name).toBe("Palace Theater");
+  });
+
+  test("a bundle that isn't JSON is refused at submit; a human edit becomes a revision", async () => {
+    const replies: string[] = [];
+    const script: MockScript = async (t) => {
+      if (t.turn === 1) writeFileSync(join(t.directory, "bundle.json"), "{ oops");
+      else writeMockArticle(t.directory, { round: 2 });
+      replies.push(await t.hooks.tool(t.runId, "decay_submit", { summary: "done" }));
+    };
+    const yaml = `name: W\nstages:\n  w: { type: agent, prompt: Write., nudges: 2, on: { submitted: done } }\n  done: { type: end }\n`;
+    const { engine, store } = await setup(yaml, new MockBackend({ script }));
+    const run = await engine.createRun({ pipelineId: "p", title: "X", issue: "" });
+    const done = await until(engine, run.id, "succeeded");
+    expect(replies[0]).toContain("bundle.json is not valid JSON");
+    expect(replies[1]).toContain("Submission recorded");
+    expect(() => engine.saveArticle(run.id, { bundle: "nope" })).toThrow("not valid JSON");
+    const b = JSON.parse(readFileSync(join(done.workspace, "bundle.json"), "utf8"));
+    b.pages[0].summary = "Edited by a person.";
+    engine.saveArticle(run.id, { bundle: JSON.stringify(b, null, 2) }, "Fixed the summary");
+    const last = store.revision(run.id)!;
+    expect(last.summary).toBe("Fixed the summary");
+    expect(last.stage).toBe("human");
+    expect(last.bundle).toContain("Edited by a person.");
+  });
+});
+
+describe("parallel batches", () => {
+  test("at most maxConcurrent runs work at once; the rest wait for a slot; the finished set exports as one bundle", async () => {
+    let busy = 0;
+    let peak = 0;
+    const base = defaultScript(0);
+    const script: MockScript = async (t) => {
+      busy++;
+      peak = Math.max(peak, busy);
+      await Bun.sleep(15);
+      busy--;
+      return base(t);
+    };
+    const yaml = `name: Q\nstages:\n  w: { type: agent, prompt: Write., on: { submitted: done } }\n  done: { type: end }\n`;
+    const { engine, store } = await setup(yaml, new MockBackend({ script }));
+    engine.updateSettings({ maxConcurrent: 2, siteName: "Decaynet NWI" });
+    const res = await engine.createBatch({ name: "Broadway", pipelineId: "p", items: ["A", "B", "C", "D"].map((t) => ({ title: `Building ${t}`, subject: { name: `Building ${t}`, kind: "building" } })), start: true });
+    expect(res.runs.filter((r) => r.status === "running")).toHaveLength(2);
+    expect(res.runs.filter((r) => r.status === "queued" && r.meta?.autoStart)).toHaveLength(2);
+    for (const r of res.runs) await until(engine, r.id, "succeeded");
+    expect(peak).toBeLessThanOrEqual(2);
+    const runs = store.runsInBatch(res.batch.id);
+    const log3 = store.log(runs[3]!.id).map((e) => e.body);
+    expect(log3.findIndex((b) => b.startsWith("Queued to start with its batch"))).toBeLessThan(log3.findIndex((b) => b.startsWith("Started:")));
+
+    const app = createApp(engine, { version: "t", trustAll: true });
+    const exp = await app.request(`/api/export/bundle.json?batch=${res.batch.id}`);
+    expect(exp.headers.get("content-disposition")).toContain('filename="broadway.json"');
+    const bundle = parseBundleText(await exp.text()).bundle!;
+    expect(bundle.site).toBe("Decaynet NWI");
+    expect(bundle.pages.map((p) => p.name)).toEqual(["Building A", "Building B", "Building C", "Building D"]);
+    expect(bundle.sources).toHaveLength(2); // one round each: the same two sources (by title) once, not eight
+    const images = await (await app.request(`/api/export/images.md?batch=${res.batch.id}`)).text();
+    expect(images.match(/^## Building /gm)).toHaveLength(4);
+    expect(images).toContain("### Image 1");
+  });
+
+  test("a batch from an export: one rewrite per page, seeded with its page", async () => {
+    const { engine } = await setup({ article: pipeline("article") }, new MockBackend(), { guidesDir });
+    const app = createApp(engine, { version: "t", trustAll: true });
+    const exp = readFileSync(join(import.meta.dir, "fixtures", "christys-motel-court.json"), "utf8");
+    const res = (await (
+      await app.request("/api/batches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pipelineId: "article", bundle: exp, start: false }) })
+    ).json()) as { runs: { id: string; status: string }[] };
+    expect(res.runs).toHaveLength(1);
+    const run = engine.store.getRun(res.runs[0]!.id)!;
+    expect(run.status).toBe("queued");
+    expect(run.issue).toContain("Rewrite the Decaynet page **Christys Motel Court**");
+    await engine.startRun(run.id);
+    const started = engine.store.getRun(run.id)!;
+    const b = JSON.parse(readFileSync(join(started.workspace, "bundle.json"), "utf8"));
+    expect(b.pages[0].id).toBe("cafcc4c0-ec9f-48dd-b78c-04c9386d6f7f");
+    expect(existsSync(join(started.workspace, "seed.json"))).toBe(true);
+    await until(engine, run.id, "succeeded", "failed");
+  });
+});
+
+describe("one writer, several articles", () => {
+  test("together: one run, a loop over its subjects, the same writer session for every page", async () => {
+    const specs: SessionSpec[] = [];
+    const backend = new MockBackend();
+    const create = backend.createSession.bind(backend);
+    backend.createSession = async (s) => (specs.push(s), create(s));
+    const { engine, store } = await setup({ group: pipeline("group") }, backend, { guidesDir });
+    const res = await engine.createBatch({
+      name: "The 700 block",
+      pipelineId: "group",
+      style: "together",
+      items: ["Kresge Building", "Palace Theater", "Hotel Gary"].map((t) => ({ title: t, issue: `About ${t}.`, subject: { name: t, kind: "building" } })),
+      start: true,
+    });
+    expect(res.runs).toHaveLength(1);
+    const run = await until(engine, res.runs[0]!.id, "succeeded", "failed");
+    expect(run.status).toBe("succeeded");
+    expect(run.issue).toContain("Write 3 Decaynet articles");
+    expect(run.meta!.loops!.pages!.items.map((i) => i.text)).toEqual([
+      "Write the page for **Kresge Building** (building).",
+      "Write the page for **Palace Theater** (building).",
+      "Write the page for **Hotel Gary** (building).",
+      // The group reviewer failed its first look with two todos: fix items.
+      "Cite the demolition to the newspaper report",
+      "Name the street in the summary",
+    ]);
+    expect(specs.filter((s) => s.stage === "write")).toHaveLength(1); // shared across items
+    const b = parseBundleText(readFileSync(join(run.workspace, "bundle.json"), "utf8")).bundle!;
+    expect(b.pages.map((p) => p.name)).toEqual(["Kresge Building", "Palace Theater", "Hotel Gary"]);
+    for (const p of b.pages) expect((p.article as { body: string }).body.length).toBeGreaterThan(500);
+    // The check applied the word count to every subject.
+    expect(store.log(run.id).filter((e) => e.kind === "check").at(-1)!.outcome).toBe("pass");
+  });
+});
+
+describe("an orchestrator", () => {
+  test("starts articles from its suggestions, waits for them (freeing its slot), and finishes", async () => {
+    const { engine, store } = await setup({ orchestrated: pipeline("orchestrated"), article: pipeline("article") }, new MockBackend(), { guidesDir });
+    engine.updateSettings({ maxConcurrent: 1 }); // its own slot must not starve its articles
+    const res = await engine.createBatch({
+      name: "Broadway, 1920s",
+      pipelineId: "orchestrated",
+      style: "orchestrated",
+      notes: "Cover the theaters on Broadway.",
+      items: [{ title: "Palace Theater", issue: "Movie palace." }, { title: "Gary Theater", issue: "Older theater." }],
+      start: true,
+    });
+    const boss = await until(engine, res.runs[0]!.id, "succeeded", "failed");
+    expect(boss.status).toBe("succeeded");
+    const kids = store.children(boss.id);
+    expect(kids.map((k) => [k.title, k.status, k.batchId])).toEqual([
+      ["Palace Theater", "succeeded", res.batch.id],
+      ["Gary Theater", "succeeded", res.batch.id],
+    ]);
+    const prompts = store.activity(boss.id).filter((a) => a.kind === "prompt");
+    expect(prompts[0]!.body).toContain("## Suggested subjects");
+    expect(prompts[1]!.title).toBe("Articles");
+    expect(prompts[1]!.body).toContain("## Your articles (2 of 2 finished)");
+    expect(store.log(boss.id).find((e) => e.kind === "submission")!.body).toContain("Started and followed the articles");
+    expect(await engine.handleTool(kids[0]!.id, "decay_spawn", { title: "x" })).toContain("No DecayHarness stage is waiting");
+  });
+});
+
+describe("a live Decaynet site (read-only)", () => {
+  const footprint = { type: "Polygon", coordinates: [[[-87.3372, 41.6005], [-87.3368, 41.6005], [-87.3368, 41.6008], [-87.3372, 41.6008], [-87.3372, 41.6005]]] };
+  const site = "https://decaynet.example";
+  const calls: string[] = [];
+  const fake = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname + url.search);
+    const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+    if (url.pathname === "/api/vocabulary") return json({ kinds: [{ id: "building", label: "Building" }, { id: "street", label: "Street" }, { id: "organization", label: "Organization" }] });
+    if (url.pathname === "/api/snapshot")
+      return json({
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", geometry: { type: "LineString", coordinates: [[-87.3365, 41.599], [-87.3365, 41.602]] }, properties: { id: "s1", slug: "broadway", kind: "street", name: "Broadway" } },
+          { type: "Feature", geometry: { type: "Polygon", coordinates: [[[-87.338, 41.6], [-87.336, 41.6], [-87.336, 41.601], [-87.338, 41.6]]] }, properties: { id: "d1", slug: "downtown", kind: "district", name: "Downtown" } },
+          { type: "Feature", geometry: { type: "Point", coordinates: [-87.3375, 41.6006] }, properties: { id: "b2", slug: "hotel-gary", kind: "building", name: "Hotel Gary", status: "active", status_label: "Active / in use", tenant: "Hotel Gary" } },
+        ],
+      });
+    if (url.pathname === "/api/search") {
+      const q = url.searchParams.get("q")!;
+      return json(q.toLowerCase().includes("broad") ? [{ slug: "broadway", name: "Broadway", kind: "street" }] : [{ slug: "rapp-and-rapp", name: "Rapp & Rapp", kind: "organization" }]);
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  test("the subject's surroundings reach the agent; links are checked against the site; nearby works", async () => {
+    calls.length = 0;
+    const prompts: string[] = [];
+    const base = defaultScript(0);
+    const script: MockScript = async (t) => {
+      prompts.push(t.text);
+      return base(t);
+    };
+    const yaml = `name: W\nstages:\n  w: { type: agent, prompt: Write., on: { submitted: check } }\n  check: { type: check, rules: { min_words: 100 }, on: { pass: done, fail: done } }\n  done: { type: end }\n`;
+    const { engine, store } = await setup(yaml, new MockBackend({ script }), { fetch: fake, guidesDir });
+    engine.updateSettings({ decaynetUrl: `${site}/` });
+    const seed = { pages: [{ name: "Palace Theater", kind: "building", slug: "palace-theater", shapes: [{ role: "footprint", geometry: footprint }], links: [{ predicate: "located_on", target: "Broadway" }, { predicate: "designed_by", target: "Rap and Rap", target_kind: "organization" }] }] };
+    const run = await engine.createRun({ pipelineId: "p", title: "Palace Theater", issue: "Rewrite it.", seed });
+    const done = await until(engine, run.id, "succeeded");
+    const place = readFileSync(join(done.workspace, "PLACE.md"), "utf8");
+    expect(place).toContain("from the page's footprint");
+    expect(place).toMatch(/Streets: Broadway \(`broadway`\) \d+ m E/);
+    expect(place).toContain("**Downtown** (`downtown`) · district");
+    expect(place).toContain("**Hotel Gary** (`hotel-gary`) · building · Active / in use");
+    expect(prompts[0]).toContain("## Where the subject is (PLACE.md)");
+    expect(prompts[0]).toContain("The Decaynet site is https://decaynet.example (read-only)");
+    expect(calls.some((c) => c.startsWith("/api/snapshot?at=") && c.includes("&bbox="))).toBe(true);
+
+    const check = store.log(run.id).find((e) => e.kind === "check")!;
+    const findings = (check.data!.findings as { issue: string; suggestion?: string }[]).filter((f) => f.issue.includes("there's no page"));
+    expect(findings.map((f) => f.issue)).toEqual(['"Palace Theater": there\'s no page "Rap and Rap" on the site; the import will make a new organization for it.']);
+    expect(findings[0]!.suggestion).toContain("Rapp & Rapp (`rapp-and-rapp`, organization)");
+    // The site's vocabulary replaced the built-in one.
+    expect((await engine.vocabulary()).origin).toBe(site);
+
+    const nearby = await engine.handleTool(run.id, "decay_nearby", { year: "1930" });
+    expect(nearby).toContain("## On https://decaynet.example in 1930 (1930-07-01)");
+    expect(await engine.handleTool(run.id, "decay_search", { query: "broad" })).toContain("**Broadway** · street · slug `broadway`");
+
+    const app = createApp(engine, { version: "t", trustAll: true });
+    const pl = (await (await app.request(`/api/runs/${run.id}/place`)).json()) as { center: number[]; features: { features: unknown[] } };
+    expect(pl.center[1]).toBeCloseTo(41.60065, 4);
+    expect(pl.features.features.length).toBe(3);
+  });
+});

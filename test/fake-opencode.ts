@@ -107,7 +107,7 @@ export function fakeOpencode(opts: FakeOptions = {}) {
       },
       async tool(name, args) {
         const id = `call_${++seq}`;
-        emit("session.tool.input.started", { sessionID: s.id, assistantMessageID: "m", id, name: `gauntlet_${name}` });
+        emit("session.tool.input.started", { sessionID: s.id, assistantMessageID: "m", id, name: `decay_${name}` });
         emit("session.tool.called", { sessionID: s.id, assistantMessageID: "m", id, input: args, executed: true });
         await mcpCall(s, "initialize", { protocolVersion: "2026-07-28", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
         const list = await mcpCall(s, "tools/list", {});
@@ -140,7 +140,7 @@ export function fakeOpencode(opts: FakeOptions = {}) {
       opts.behave ??
       (async (_s, t, a) => {
         a.say("Looking at it.");
-        if (t.includes("gauntlet_verdict")) await a.tool("verdict", { verdict: "pass", summary: "Looks right." });
+        if (t.includes("decay_verdict")) await a.tool("verdict", { verdict: "pass", summary: "Looks right." });
         else await a.tool("submit", { summary: "Implemented." });
       });
     try {

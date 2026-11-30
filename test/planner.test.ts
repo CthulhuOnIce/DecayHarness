@@ -26,7 +26,7 @@ async function setup(yaml: string, script: MockScript, specs: SessionSpec[] = []
   const backend = new MockBackend({ script });
   const create = backend.createSession.bind(backend);
   backend.createSession = async (s) => (specs.push(s), create(s));
-  const engine = new Engine({ store, backend, pipelines, dataDir: join(root, "data"), defaultRepo: repo });
+  const engine = new Engine({ store, backend, pipelines, dataDir: join(root, "data"), articlesDir: join(root, "articles") });
   await engine.start();
   cleanups.push(() => engine.stop());
   return { engine, store };
@@ -71,7 +71,7 @@ stages:
 `;
 
 const role = (text: string) =>
-  text.includes("call the `gauntlet_plan` tool") ? "planner" : text.includes("call the `gauntlet_verdict` tool") || text.includes("call `gauntlet_verdict`") ? "reviewer" : "worker";
+  text.includes("call the `decay_plan` tool") ? "planner" : text.includes("call the `decay_verdict` tool") || text.includes("call `decay_verdict`") ? "reviewer" : "worker";
 
 describe("planner", () => {
   test("sees the pipeline, briefs each agent, and re-plans with the run's history", async () => {
@@ -84,7 +84,7 @@ describe("planner", () => {
       prompts[r]!.push(t.text);
       if (r === "planner") {
         replies.push(
-          await t.hooks.tool(t.runId, "gauntlet_plan", {
+          await t.hooks.tool(t.runId, "decay_plan", {
             summary: `Plan v${prompts.planner!.length}`,
             plan: `## Approach v${prompts.planner!.length}\n\nDo it in small steps.`,
             steps: ["Write tests", "Implement"],
@@ -93,10 +93,10 @@ describe("planner", () => {
         );
       } else if (r === "reviewer") {
         reviews++;
-        await t.hooks.tool(t.runId, "gauntlet_verdict", reviews === 1 ? { verdict: "replan", summary: "The approach can't meet the spec." } : { verdict: "pass", summary: "ok" });
+        await t.hooks.tool(t.runId, "decay_verdict", reviews === 1 ? { verdict: "replan", summary: "The approach can't meet the spec." } : { verdict: "pass", summary: "ok" });
       } else {
-        await t.hooks.tool(t.runId, "gauntlet_plan", { plan: "x", steps: [] }).then((m) => replies.push(m));
-        await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "done" });
+        await t.hooks.tool(t.runId, "decay_plan", { plan: "x", steps: [] }).then((m) => replies.push(m));
+        await t.hooks.tool(t.runId, "decay_submit", { summary: "done" });
       }
     };
     const specs: SessionSpec[] = [];
@@ -122,7 +122,7 @@ describe("planner", () => {
     expect(replies[0]).toContain("with briefs for dev, review");
     expect(replies[0]).toContain("Ignored briefs for stages you can't brief: tests, bogus (whole-run briefs: dev, review; per-step: none).");
     // Workers can't publish plans.
-    expect(replies[1]).toContain("finish with gauntlet_submit instead of gauntlet_plan");
+    expect(replies[1]).toContain("finish with decay_submit instead of decay_plan");
 
     // Each agent gets the plan plus only its own brief.
     const dev1 = prompts.worker![0]!;
@@ -174,12 +174,12 @@ stages:
     const script: MockScript = async (t) => {
       texts.push(t.text);
       if (texts.length === 1) {
-        replies.push(await t.hooks.tool(t.runId, "gauntlet_ask", { question: "Postgres or SQLite?", context: "Both work.", options: ["Postgres", "SQLite"] }));
+        replies.push(await t.hooks.tool(t.runId, "decay_ask", { question: "Postgres or SQLite?", context: "Both work.", options: ["Postgres", "SQLite"] }));
         // Finishing while a question is open is refused.
-        replies.push(await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "too early" }));
+        replies.push(await t.hooks.tool(t.runId, "decay_submit", { summary: "too early" }));
         return { lastText: "Waiting." };
       }
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "Used SQLite as asked." });
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "Used SQLite as asked." });
     };
     const { engine, store } = await setup(ASK, script);
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
@@ -214,11 +214,11 @@ stages:
     const script: MockScript = async (t) => {
       n++;
       if (n === 1) {
-        replies.push(await t.hooks.tool(t.runId, "gauntlet_ask", { question: "first?" }));
+        replies.push(await t.hooks.tool(t.runId, "decay_ask", { question: "first?" }));
         return;
       }
-      replies.push(await t.hooks.tool(t.runId, "gauntlet_ask", { question: "second?" }));
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+      replies.push(await t.hooks.tool(t.runId, "decay_ask", { question: "second?" }));
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
     };
     const { engine, store } = await setup(yaml, script);
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
@@ -230,12 +230,12 @@ stages:
     const off: string[] = [];
     const { engine: e2 } = await setup(ASK.replace("nudges: 0", "nudges: 0\n    ask_human: false"), async (t) => {
       off.push(t.text);
-      off.push(await t.hooks.tool(t.runId, "gauntlet_ask", { question: "?" }));
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+      off.push(await t.hooks.tool(t.runId, "decay_ask", { question: "?" }));
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
     });
     const r2 = await e2.createRun({ pipelineId: "p", title: "t", issue: "i" });
     await until(e2, r2.id, "succeeded");
-    expect(off[0]).not.toContain("gauntlet_ask");
+    expect(off[0]).not.toContain("decay_ask");
     expect(off[1]).toContain("disabled for this stage");
   });
 
@@ -244,10 +244,10 @@ stages:
     const script: MockScript = async (t) => {
       texts.push(t.text);
       if (texts.length === 1) {
-        await t.hooks.tool(t.runId, "gauntlet_ask", { question: "Which region?" });
+        await t.hooks.tool(t.runId, "decay_ask", { question: "Which region?" });
         return;
       }
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
     };
     const { engine, store } = await setup(ASK, script);
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
@@ -283,8 +283,8 @@ stages:
   test("HTTP: answer a question", async () => {
     let n = 0;
     const { engine, store } = await setup(ASK, async (t) => {
-      if (++n === 1) return void (await t.hooks.tool(t.runId, "gauntlet_ask", { question: "ok?" }));
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+      if (++n === 1) return void (await t.hooks.tool(t.runId, "decay_ask", { question: "ok?" }));
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
     });
     const app = createApp(engine, { version: "t", trustAll: true });
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });

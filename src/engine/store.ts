@@ -1,18 +1,6 @@
 /** SQLite persistence for runs and everything that happens in them. */
 import { Database } from "bun:sqlite";
-import type {
-  Activity,
-  AgentSession,
-  Ask,
-  LogEntry,
-  MergeEvent,
-  MergeJob,
-  Sequence,
-  Run,
-  RunDetail,
-  RunStatus,
-  Visit,
-} from "../core/types";
+import type { Activity, AgentSession, Ask, Batch, LogEntry, Revision, RevisionSummary, Run, RunDetail, RunStatus, Visit } from "../core/types";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -28,14 +16,14 @@ CREATE TABLE IF NOT EXISTS runs (
   stage TEXT,
   steps INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
-  repo TEXT NOT NULL,
   workspace TEXT NOT NULL,
-  branch TEXT,
-  base_commit TEXT,
   error TEXT,
   created INTEGER NOT NULL,
-  updated INTEGER NOT NULL
+  updated INTEGER NOT NULL,
+  batch_id TEXT,
+  meta TEXT
 );
+CREATE INDEX IF NOT EXISTS runs_batch ON runs(batch_id);
 CREATE TABLE IF NOT EXISTS log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -87,28 +75,30 @@ CREATE TABLE IF NOT EXISTS activity (
   data TEXT
 );
 CREATE INDEX IF NOT EXISTS activity_run ON activity(run_id, stage, id);
-CREATE TABLE IF NOT EXISTS merges (
-  id TEXT PRIMARY KEY,
-  data TEXT NOT NULL,
-  created INTEGER NOT NULL,
-  updated INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sequences (
-  id TEXT PRIMARY KEY,
-  data TEXT NOT NULL,
-  created INTEGER NOT NULL,
-  updated INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS merge_events (
+CREATE TABLE IF NOT EXISTS revisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  merge_id TEXT NOT NULL REFERENCES merges(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL,
+  stage TEXT,
+  visit INTEGER,
   ts INTEGER NOT NULL,
-  kind TEXT NOT NULL,
-  title TEXT,
-  body TEXT NOT NULL,
-  data TEXT
+  summary TEXT NOT NULL,
+  bundle TEXT NOT NULL,
+  images TEXT NOT NULL,
+  words INTEGER NOT NULL DEFAULT 0,
+  sources INTEGER NOT NULL DEFAULT 0,
+  image_count INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS merge_events_merge ON merge_events(merge_id, id);
+CREATE INDEX IF NOT EXISTS revisions_run ON revisions(run_id, n);
+CREATE TABLE IF NOT EXISTS batches (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  pipeline_id TEXT NOT NULL,
+  style TEXT NOT NULL DEFAULT 'parallel',
+  notes TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS asks (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -138,19 +128,26 @@ const toRun = (r: Row): Run => ({
   stage: r.stage,
   steps: r.steps,
   costUsd: r.cost_usd,
-  repo: r.repo,
   workspace: r.workspace,
-  branch: r.branch,
-  baseCommit: r.base_commit,
   error: r.error,
   created: r.created,
   updated: r.updated,
-  kind: r.kind ?? "run",
-  sequenceId: r.sequence_id ?? null,
-  phase: r.phase ?? null,
-  baseRef: r.base_ref ?? null,
+  batchId: r.batch_id ?? null,
   meta: parse(r.meta ?? null),
 });
+const toRevision = (r: Row): RevisionSummary => ({
+  id: r.id,
+  runId: r.run_id,
+  n: r.n,
+  stage: r.stage,
+  visit: r.visit,
+  ts: r.ts,
+  summary: r.summary,
+  words: r.words,
+  sources: r.sources,
+  imageCount: r.image_count,
+});
+const toBatch = (r: Row): Batch => ({ id: r.id, name: r.name, pipelineId: r.pipeline_id, style: r.style ?? "parallel", notes: r.notes, created: r.created, updated: r.updated });
 const toLog = (r: Row): LogEntry => ({
   id: r.id,
   runId: r.run_id,
@@ -224,16 +221,6 @@ export class Store {
   private migrate() {
     const columns = (table: string) => (this.db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
     if (!columns("sessions").includes("model")) this.db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
-    const runCols = columns("runs");
-    const add = (name: string, def: string) => {
-      if (!runCols.includes(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${def}`);
-    };
-    add("kind", "TEXT NOT NULL DEFAULT 'run'");
-    add("sequence_id", "TEXT");
-    add("phase", "INTEGER");
-    add("base_ref", "TEXT");
-    add("meta", "TEXT");
-    this.db.exec("CREATE INDEX IF NOT EXISTS runs_sequence ON runs(sequence_id)");
   }
 
   close() {
@@ -244,8 +231,8 @@ export class Store {
   insertRun(run: Run): Run {
     this.db
       .query(
-        `INSERT INTO runs (id, pipeline_id, pipeline_name, pipeline_yaml, title, issue, status, stage, steps, cost_usd, repo, workspace, branch, base_commit, error, created, updated, kind, sequence_id, phase, base_ref, meta)
-         VALUES ($id, $pipelineId, $pipelineName, $pipelineYaml, $title, $issue, $status, $stage, $steps, $costUsd, $repo, $workspace, $branch, $baseCommit, $error, $created, $updated, $kind, $sequenceId, $phase, $baseRef, $meta)`,
+        `INSERT INTO runs (id, pipeline_id, pipeline_name, pipeline_yaml, title, issue, status, stage, steps, cost_usd, workspace, error, created, updated, batch_id, meta)
+         VALUES ($id, $pipelineId, $pipelineName, $pipelineYaml, $title, $issue, $status, $stage, $steps, $costUsd, $workspace, $error, $created, $updated, $batchId, $meta)`,
       )
       .run(prefix({ ...run, meta: run.meta ? JSON.stringify(run.meta) : null }));
     return run;
@@ -258,18 +245,13 @@ export class Store {
       steps: "steps",
       costUsd: "cost_usd",
       workspace: "workspace",
-      branch: "branch",
-      baseCommit: "base_commit",
       error: "error",
       title: "title",
       issue: "issue",
-      repo: "repo",
       pipelineId: "pipeline_id",
       pipelineName: "pipeline_name",
       pipelineYaml: "pipeline_yaml",
-      sequenceId: "sequence_id",
-      phase: "phase",
-      baseRef: "base_ref",
+      batchId: "batch_id",
       meta: "meta",
     };
     const sets: string[] = ["updated = $updated"];
@@ -311,7 +293,74 @@ export class Store {
       visits: (this.db.query("SELECT * FROM visits WHERE run_id = ? ORDER BY id").all(id) as Row[]).map(toVisit),
       sessions: this.sessions(id),
       asks: (this.db.query("SELECT * FROM asks WHERE run_id = ? ORDER BY created").all(id) as Row[]).map(toAsk),
+      revisions: this.revisions(id),
+      batch: run.batchId ? (this.getBatch(run.batchId) ?? null) : null,
     };
+  }
+
+  runsInBatch(batchId: string): Run[] {
+    return (this.db.query("SELECT * FROM runs WHERE batch_id = ? ORDER BY created").all(batchId) as Row[]).map(toRun);
+  }
+
+  children(parentRunId: string): Run[] {
+    return (this.db.query("SELECT * FROM runs WHERE json_extract(meta, '$.parentRunId') = ? ORDER BY created").all(parentRunId) as Row[]).map(toRun);
+  }
+
+  /** Queued runs waiting for a free slot, oldest first. */
+  waitingForSlot(): Run[] {
+    return (this.db.query("SELECT * FROM runs WHERE status = 'queued' ORDER BY created").all() as Row[]).map(toRun).filter((r) => r.meta?.autoStart);
+  }
+
+  // revisions ----------------------------------------------------------
+  addRevision(r: Omit<Revision, "id" | "n" | "ts">): RevisionSummary {
+    const n = ((this.db.query("SELECT MAX(n) AS m FROM revisions WHERE run_id = ?").get(r.runId) as Row).m ?? 0) + 1;
+    const row = this.db
+      .query(
+        `INSERT INTO revisions (run_id, n, stage, visit, ts, summary, bundle, images, words, sources, image_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      )
+      .get(r.runId, n, r.stage, r.visit, Date.now(), r.summary, r.bundle, r.images, r.words, r.sources, r.imageCount) as Row;
+    return toRevision(row);
+  }
+
+  revisions(runId: string): RevisionSummary[] {
+    return (this.db.query("SELECT id, run_id, n, stage, visit, ts, summary, words, sources, image_count FROM revisions WHERE run_id = ? ORDER BY n").all(runId) as Row[]).map(toRevision);
+  }
+
+  /** One revision with its files; the latest when n is omitted. */
+  revision(runId: string, n?: number): Revision | undefined {
+    const r = (n === undefined
+      ? this.db.query("SELECT * FROM revisions WHERE run_id = ? ORDER BY n DESC LIMIT 1").get(runId)
+      : this.db.query("SELECT * FROM revisions WHERE run_id = ? AND n = ?").get(runId, n)) as Row | null;
+    return r ? { ...toRevision(r), bundle: r.bundle, images: r.images } : undefined;
+  }
+
+  // batches ------------------------------------------------------------
+  insertBatch(b: Batch): Batch {
+    this.db.query("INSERT INTO batches (id, name, pipeline_id, style, notes, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)").run(b.id, b.name, b.pipelineId, b.style, b.notes, b.created, b.updated);
+    return b;
+  }
+
+  updateBatch(id: string, patch: Partial<Pick<Batch, "name" | "notes" | "pipelineId">>): Batch | undefined {
+    const b = this.getBatch(id);
+    if (!b) return undefined;
+    const next = { ...b, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), updated: Date.now() };
+    this.db.query("UPDATE batches SET name = ?, notes = ?, pipeline_id = ?, updated = ? WHERE id = ?").run(next.name, next.notes, next.pipelineId, next.updated, id);
+    return next;
+  }
+
+  getBatch(id: string): Batch | undefined {
+    const r = this.db.query("SELECT * FROM batches WHERE id = ?").get(id) as Row | null;
+    return r ? toBatch(r) : undefined;
+  }
+
+  listBatches(): Batch[] {
+    return (this.db.query("SELECT * FROM batches ORDER BY created DESC").all() as Row[]).map(toBatch);
+  }
+
+  deleteBatch(id: string) {
+    this.db.query("UPDATE runs SET batch_id = NULL WHERE batch_id = ?").run(id);
+    this.db.query("DELETE FROM batches WHERE id = ?").run(id);
   }
 
   // log ----------------------------------------------------------------
@@ -424,69 +473,6 @@ export class Store {
       .query(`SELECT * FROM activity WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT $limit`)
       .all(p as any) as Row[];
     return rows.reverse().map(toActivity);
-  }
-
-  // merges -------------------------------------------------------------
-  saveMerge(m: MergeJob): MergeJob {
-    m.updated = Date.now();
-    this.db
-      .query("INSERT INTO merges (id, data, created, updated) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated")
-      .run(m.id, JSON.stringify(m), m.created, m.updated);
-    return m;
-  }
-
-  getMerge(id: string): MergeJob | undefined {
-    const r = this.db.query("SELECT data FROM merges WHERE id = ?").get(id) as Row | null;
-    return r ? (JSON.parse(r.data) as MergeJob) : undefined;
-  }
-
-  listMerges(limit = 100): MergeJob[] {
-    return (this.db.query("SELECT data FROM merges ORDER BY created DESC LIMIT ?").all(limit) as Row[]).map((r) => JSON.parse(r.data));
-  }
-
-  deleteMerge(id: string) {
-    this.db.query("DELETE FROM merges WHERE id = ?").run(id);
-  }
-
-  addMergeEvent(e: Omit<MergeEvent, "id" | "ts">): MergeEvent {
-    const r = this.db
-      .query("INSERT INTO merge_events (merge_id, ts, kind, title, body, data) VALUES (?, ?, ?, ?, ?, ?) RETURNING *")
-      .get(e.mergeId, Date.now(), e.kind, e.title, e.body, json(e.data)) as Row;
-    return { id: r.id, mergeId: r.merge_id, ts: r.ts, kind: r.kind, title: r.title, body: r.body, data: parse(r.data) };
-  }
-
-  mergeEvents(mergeId: string): MergeEvent[] {
-    return (this.db.query("SELECT * FROM merge_events WHERE merge_id = ? ORDER BY id").all(mergeId) as Row[]).map((r) => ({
-      id: r.id,
-      mergeId: r.merge_id,
-      ts: r.ts,
-      kind: r.kind,
-      title: r.title,
-      body: r.body,
-      data: parse(r.data),
-    }));
-  }
-
-  // sequences ------------------------------------------------------------
-  saveSequence(s: Sequence): Sequence {
-    s.updated = Date.now();
-    this.db
-      .query("INSERT INTO sequences (id, data, created, updated) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated")
-      .run(s.id, JSON.stringify(s), s.created, s.updated);
-    return s;
-  }
-
-  getSequence(id: string): Sequence | undefined {
-    const r = this.db.query("SELECT data FROM sequences WHERE id = ?").get(id) as Row | null;
-    return r ? (JSON.parse(r.data) as Sequence) : undefined;
-  }
-
-  listSequences(): Sequence[] {
-    return (this.db.query("SELECT data FROM sequences ORDER BY created DESC").all() as Row[]).map((r) => JSON.parse(r.data));
-  }
-
-  deleteSequence(id: string) {
-    this.db.query("DELETE FROM sequences WHERE id = ?").run(id);
   }
 
   // asks ---------------------------------------------------------------

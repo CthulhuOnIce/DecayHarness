@@ -45,7 +45,7 @@ async function setup() {
   const pipelines = new PipelineRepo(join(root, "pipelines"));
   pipelines.write("a", A());
   pipelines.write("b", B);
-  const engine = new Engine({ store: new Store(), backend: new MockBackend(), pipelines, dataDir: join(root, "data"), defaultRepo: repo });
+  const engine = new Engine({ store: new Store(), backend: new MockBackend(), pipelines, dataDir: join(root, "data"), articlesDir: join(root, "articles") });
   await engine.start();
   cleanups.push(() => engine.stop());
   return { engine, pipelines, repo };
@@ -114,27 +114,17 @@ test("runs queued before choices were recorded keep their model on refresh", asy
   expect(next.pipelineYaml).toContain("mock/smart-2");
 });
 
-test("API: edit a queued run; refresh a sequence's queued runs", async () => {
+test("API: edit a queued run", async () => {
   const { engine, pipelines } = await setup();
   const app = createApp(engine, { version: "t", trustAll: true });
   const req = (path: string, method = "GET", body?: unknown) =>
     app.request(`http://127.0.0.1/api${path}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 
-  const s = await (await req("/sequences", "POST", { name: "S", target: "main", phases: ["One", "Two"] })).json();
-  const r1 = await (await req(`/sequences/${s.id}/runs`, "POST", { phase: 1, pipelineId: "a", title: "R1", issue: "x" })).json();
-  const r2 = await (await req(`/sequences/${s.id}/runs`, "POST", { phase: 1, pipelineId: "b", title: "R2", issue: "x" })).json();
+  const r1 = await (await req("/runs", "POST", { pipelineId: "a", title: "R1", issue: "x", deferred: true })).json();
   pipelines.write("a", A("Build it again."));
-
-  const detail = await (await req(`/sequences/${s.id}`)).json();
-  expect(detail.pipelineStatus).toEqual({ [r1.id]: "changed", [r2.id]: "current" });
   expect((await (await req(`/runs/${r1.id}`)).json()).pipelineStatus).toBe("changed");
-
-  const res = await (await req(`/sequences/${s.id}/refresh`, "POST", {})).json();
-  expect(res).toEqual({ updated: [r1.id], failed: [] });
-  expect((await (await req(`/sequences/${s.id}`)).json()).pipelineStatus[r1.id]).toBe("current");
-
-  const patched = await (await req(`/runs/${r2.id}`, "PATCH", { pipelineId: "a" })).json();
-  expect(patched.pipelineName).toBe("Alpha");
-  expect(patched.sequenceId).toBe(s.id); // still in its phase
-  expect(patched.phase).toBe(1);
+  const patched = await (await req(`/runs/${r1.id}`, "PATCH", { pipelineId: "b", title: "R1 renamed" })).json();
+  expect(patched.pipelineId).toBe("b");
+  expect(patched.title).toBe("R1 renamed");
+  expect((await (await req(`/runs/${r1.id}`)).json()).pipelineStatus).toBe("current");
 });

@@ -8,7 +8,7 @@ import type { Run, RunStatus } from "../src/core/types";
 import { Engine } from "../src/engine/engine";
 import { PipelineRepo } from "../src/engine/pipelines";
 import { Store } from "../src/engine/store";
-import { git } from "../src/engine/workspace";
+import { existsSync, readFileSync } from "node:fs";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -23,7 +23,7 @@ async function setup(yaml: string, backend = new MockBackend()) {
   const pipelines = new PipelineRepo(join(root, "pipelines"));
   pipelines.write("p", yaml);
   const store = new Store();
-  const engine = new Engine({ store, backend, pipelines, dataDir: join(root, "data"), defaultRepo: repo });
+  const engine = new Engine({ store, backend, pipelines, dataDir: join(root, "data"), articlesDir: join(root, "articles") });
   await engine.start();
   cleanups.push(() => engine.stop());
   return { engine, store, repo, root };
@@ -77,7 +77,8 @@ describe("engine", () => {
     const { engine, store } = await setup(FULL, backend);
 
     const run = await engine.createRun({ pipelineId: "p", title: "Add widgets", issue: "We need widgets." });
-    expect(run.branch).toMatch(/^gauntlet\/add-widgets-/);
+    expect(run.workspace).toMatch(/add-widgets-\w{6}$/);
+    expect(existsSync(join(run.workspace, "bundle.json"))).toBe(true);
     await until(engine, run.id, "waiting");
 
     const ask = store.openAsks(run.id, "gate")[0]!;
@@ -102,9 +103,9 @@ describe("engine", () => {
       "quality:pass",
       "gate:pass",
     ]);
-    const kinds = d.log.filter((e) => e.kind !== "transition" && e.kind !== "commit").map((e) => `${e.kind}:${e.outcome ?? ""}`);
+    const kinds = d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision" && e.kind !== "system").map((e) => `${e.kind}:${e.outcome ?? ""}`);
     expect(kinds.slice(0, 4)).toEqual(["issue:", "submission:submitted", "command:pass", "verdict:fail"]);
-    expect(kinds.at(-2)).toBe("gate:pass");
+    expect(kinds.at(-1)).toBe("gate:pass");
     expect(d.sessions.some((s) => s.parentId)).toBe(true); // the mock's sub-agent
     expect(done.costUsd).toBeGreaterThan(0);
   });
@@ -113,8 +114,8 @@ describe("engine", () => {
     const specs: SessionSpec[] = [];
     // Reviewers always pass, so the path is linear.
     const script: MockScript = async (t) => {
-      const reviewer = t.text.includes("gauntlet_verdict");
-      await t.hooks.tool(t.runId, reviewer ? "gauntlet_verdict" : "gauntlet_submit", reviewer ? { verdict: "pass", summary: "ok" } : { summary: "done" });
+      const reviewer = t.text.includes("decay_verdict");
+      await t.hooks.tool(t.runId, reviewer ? "decay_verdict" : "decay_submit", reviewer ? { verdict: "pass", summary: "ok" } : { summary: "done" });
       return { lastText: "ok" };
     };
     const backend = new MockBackend({ script });
@@ -140,25 +141,30 @@ describe("engine", () => {
     expect(devPrompts[1]!.body).toContain("# Round 2");
   });
 
-  test("worker submissions are committed to the run branch", async () => {
-    const { engine, store, repo } = await setup(FULL);
-    const run = await engine.createRun({ pipelineId: "p", title: "Commit me", issue: "i" });
+  test("worker submissions become revisions of the article", async () => {
+    const { engine, store } = await setup(FULL);
+    const run = await engine.createRun({ pipelineId: "p", title: "Revise me", issue: "i" });
     await until(engine, run.id, "waiting");
-    const log = await git(repo, ["log", "--format=%s", run.branch!]);
-    expect(log.out).toContain("dev round 1: Round 1: updated `dev.md`");
-    const commits = store.log(run.id).filter((e) => e.kind === "commit");
-    expect(commits.length).toBeGreaterThanOrEqual(2);
-    // The main checkout is untouched.
-    expect((await git(repo, ["status", "--porcelain"])).out).toBe("");
+    const revs = store.revisions(run.id);
+    // Three dev rounds; the mock adds a source in round 2, so rounds 2 and 3 differ only if the bundle changed.
+    expect(revs.length).toBeGreaterThanOrEqual(2);
+    expect(revs[0]!.stage).toBe("dev");
+    expect(revs[0]!.words).toBeGreaterThan(250);
+    const entries = store.log(run.id).filter((e) => e.kind === "revision");
+    expect(entries[0]!.body).toContain("Revision 1:");
+    expect(entries[1]!.body).toContain('Sources added (1): "City clears vacant buildings"');
+    const latest = store.revision(run.id)!;
+    expect(latest.bundle).toBe(readFileSync(join(store.getRun(run.id)!.workspace, "bundle.json"), "utf8"));
+    expect(latest.images).toContain("## Image 1");
   });
 
   test("failing command routes back to the worker with the output on the log", async () => {
     let attempt = 0;
-    const yaml = FULL.replace('run: "exit 0"', 'run: "echo boom-$GAUNTLET_VISIT; test $GAUNTLET_VISIT -gt 1"');
+    const yaml = FULL.replace('run: "exit 0"', 'run: "echo boom-$DECAY_VISIT; test $DECAY_VISIT -gt 1"');
     const script: MockScript = async (t) => {
       attempt++;
-      const reviewer = t.text.includes("gauntlet_verdict");
-      await t.hooks.tool(t.runId, reviewer ? "gauntlet_verdict" : "gauntlet_submit", reviewer ? { verdict: "pass", summary: "ok" } : { summary: `try ${attempt}` });
+      const reviewer = t.text.includes("decay_verdict");
+      await t.hooks.tool(t.runId, reviewer ? "decay_verdict" : "decay_submit", reviewer ? { verdict: "pass", summary: "ok" } : { summary: `try ${attempt}` });
     };
     const { engine, store } = await setup(yaml, new MockBackend({ script }));
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
@@ -179,8 +185,8 @@ stages:
   escalate: { type: end, status: failure }
 `;
     const script: MockScript = async (t) => {
-      const reviewer = t.text.includes("gauntlet_verdict");
-      await t.hooks.tool(t.runId, reviewer ? "gauntlet_verdict" : "gauntlet_submit", reviewer ? { verdict: "fail", summary: "no", findings: ["bad"] } : { summary: "s" });
+      const reviewer = t.text.includes("decay_verdict");
+      await t.hooks.tool(t.runId, reviewer ? "decay_verdict" : "decay_submit", reviewer ? { verdict: "fail", summary: "no", findings: ["bad"] } : { summary: "s" });
     };
     const { engine, store } = await setup(yaml, new MockBackend({ script }));
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
@@ -220,15 +226,15 @@ stages:
 `;
     const replies: string[] = [];
     const script: MockScript = async (t) => {
-      replies.push(await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "x" }));
-      replies.push(await t.hooks.tool(t.runId, "gauntlet_verdict", { verdict: "maybe", summary: "x" }));
-      replies.push(await t.hooks.tool(t.runId, "gauntlet_verdict", { verdict: "NEEDS_DOCS", summary: "docs missing" }));
-      replies.push(await t.hooks.tool(t.runId, "gauntlet_verdict", { verdict: "pass", summary: "again" }));
+      replies.push(await t.hooks.tool(t.runId, "decay_submit", { summary: "x" }));
+      replies.push(await t.hooks.tool(t.runId, "decay_verdict", { verdict: "maybe", summary: "x" }));
+      replies.push(await t.hooks.tool(t.runId, "decay_verdict", { verdict: "NEEDS_DOCS", summary: "docs missing" }));
+      replies.push(await t.hooks.tool(t.runId, "decay_verdict", { verdict: "pass", summary: "again" }));
     };
     const { engine, store } = await setup(yaml, new MockBackend({ script }));
     const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
     await until(engine, run.id, "succeeded");
-    expect(replies[0]).toContain("finish with gauntlet_verdict");
+    expect(replies[0]).toContain("finish with decay_verdict");
     expect(replies[1]).toContain("must be one of: pass, fail, needs_docs");
     expect(replies[2]).toContain('"needs_docs" recorded');
     expect(replies[3]).toContain("Already recorded");
@@ -242,7 +248,7 @@ stages:
       calls++;
       sessions.push(t.sessionId);
       if (calls === 1) await Bun.sleep(5_000); // interrupted by the pause
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "done" });
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "done" });
     };
     const yaml = `name: p
 stages:
@@ -297,7 +303,7 @@ stages:
     const engine2 = new Engine({ store, backend: new MockBackend(), pipelines: new PipelineRepo(join(root, "pipelines")), dataDir: join(root, "data") });
     await engine2.start();
     expect(store.getRun(run.id)!.status).toBe("paused");
-    expect(store.log(run.id).at(-1)!.body).toContain("Gauntlet restarted");
+    expect(store.log(run.id).at(-1)!.body).toContain("DecayHarness restarted");
     await engine2.stop();
   });
 

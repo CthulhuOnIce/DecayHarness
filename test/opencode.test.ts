@@ -48,7 +48,7 @@ async function setup(fake: FakeOptions = {}, password?: string) {
     backend: new OpencodeBackend({ url: oc.url, password, pollSeconds: 1 }),
     pipelines,
     dataDir: join(root, "data"),
-    defaultRepo: repo,
+    articlesDir: join(root, "articles"),
     mcpBaseUrl: () => `http://127.0.0.1:${port}`,
   });
   await engine.start();
@@ -78,7 +78,7 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     const { oc, engine, store } = await setup(
       {
         behave: async (s, text, a) => {
-          if (text.includes("gauntlet_verdict")) {
+          if (text.includes("decay_verdict")) {
             reviews++;
             a.say("Reviewing.");
             const verdict = reviews === 1 ? "fail" : "pass";
@@ -105,7 +105,7 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     // Sessions created with the right settings.
     const created = [...oc.sessions.values()].filter((s) => !s.parentID);
     expect(created).toHaveLength(2); // dev + review, both persistent
-    const review = created.find((s) => s.metadata?.gauntlet?.stage === "review")!;
+    const review = created.find((s) => s.metadata?.decayharness?.stage === "review")!;
     expect(review.permissions?.map((p) => `${p.action}:${p.effect}`)).toEqual(["edit:deny", "shell:deny", "external_directory:deny"]);
     expect(review.model).toEqual({ providerID: "anthropic", id: "claude-sonnet-5-5" });
     expect(review.directory).toBe(run.workspace);
@@ -120,7 +120,7 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     expect(log.find((e) => e.kind === "submission")!.body).toContain("All done, submitting.");
 
     // The dev's second prompt includes the reviewer's findings.
-    const dev = created.find((s) => s.metadata?.gauntlet?.stage === "dev")!;
+    const dev = created.find((s) => s.metadata?.decayharness?.stage === "dev")!;
     expect(dev.prompts[1]).toContain("no test");
     expect(dev.prompts[1]).toContain("`a.ts:3`");
 
@@ -129,19 +129,19 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     expect(sessions.find((s) => s.parentId)?.stage).toBe("dev");
     expect(store.getRun(run.id)!.costUsd).toBeCloseTo(0.5, 5);
     const tools = store.activity(run.id).filter((a) => a.kind === "tool").map((a) => a.title);
-    expect(tools).toContain("gauntlet_submit");
+    expect(tools).toContain("decay_submit");
     expect(tools).toContain("grep");
 
     // MCP registered for the run's directory, removed when the run finished.
-    expect(oc.requests).toContain(`PUT /api/experimental/mcp/gauntlet`);
-    expect(oc.requests).toContain(`DELETE /api/experimental/mcp/gauntlet`);
+    expect(oc.requests).toContain(`PUT /api/experimental/mcp/decay`);
+    expect(oc.requests).toContain(`DELETE /api/experimental/mcp/decay`);
     expect(oc.mcp.size).toBe(0);
   });
 
   test("permission requests become asks a human answers", async () => {
     const { engine, store } = await setup({
       behave: async (_s, text, a) => {
-        if (!text.includes("gauntlet_verdict")) {
+        if (!text.includes("decay_verdict")) {
           const d = await a.askPermission("webfetch", ["https://example.com"]);
           a.say(`permission ${d}`);
           await a.tool("submit", { summary: `got ${d}` });
@@ -199,8 +199,9 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     }
     expect(detail.run.status).toBe("succeeded");
     expect(detail.log.length).toBeGreaterThan(3);
-    const diff = (await (await fetch(`${base}/api/runs/${run.id}/diff`)).json()) as { files: unknown[] };
-    expect(Array.isArray(diff.files)).toBe(true);
+    const article = (await (await fetch(`${base}/api/runs/${run.id}/article`)).json()) as { source: string; bundle: string; report: { stats: { pages: number } } };
+    expect(article.source).toBe("folder");
+    expect(article.report.stats.pages).toBe(1);
     ctl.abort();
     await sse;
     const joined = events.join("");
@@ -222,7 +223,7 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     expect(init.result.capabilities.tools).toBeDefined();
     expect((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
     const list = (await (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
-    expect(list.result.tools.map((t: any) => t.name)).toEqual(["submit", "verdict", "plan", "answer", "brief", "ask", "log"]);
+    expect(list.result.tools.map((t: any) => t.name)).toEqual(["submit", "verdict", "plan", "answer", "brief", "ask", "log", "nearby", "spawn", "runs", "read", "wait", "done", "check", "vocabulary", "search", "page"]);
     const log = (await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "log", arguments: {} } })).json()) as any;
     expect(log.result.content[0].text).toContain("# t");
     const bad = (await (await rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "rm", arguments: {} } })).json()) as any;

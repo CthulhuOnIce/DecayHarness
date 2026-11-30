@@ -1,11 +1,11 @@
 /** Runtime records shared by the engine, the HTTP API and the web UI. Browser-safe. */
 
 export type RunStatus =
-  /** Created but not started: no worktree or branch yet (deferred, or waiting for its phase). */
+  /** Created but not started: no article folder yet (deferred, or waiting for a free slot). */
   | "queued"
   | "running"
   | "paused"
-  /** Blocked on a human: a gate decision or a permission request. */
+  /** Blocked on a human: a gate decision, a question or a permission request. */
   | "waiting"
   | "succeeded"
   | "failed"
@@ -13,56 +13,33 @@ export type RunStatus =
 
 export const TERMINAL: readonly RunStatus[] = ["succeeded", "failed", "cancelled"];
 
+/**
+ * A run writes one article: a Decaynet page bundle (bundle.json) and its
+ * images (images.md) in the run's own folder.
+ */
 export interface Run {
   id: string;
   pipelineId: string;
   pipelineName: string;
-  /** Pipeline YAML as it was when the run started. */
+  /** Pipeline YAML as it was when the run was created (or last refreshed while queued). */
   pipelineYaml: string;
+  /** The subject, e.g. "Palace Theater". */
   title: string;
-  /** The "issue": what the run is asked to achieve (markdown). */
+  /** The brief: what the article is about and what is already known (markdown). */
   issue: string;
   status: RunStatus;
   /** Stage currently executing (or about to). */
   stage: string | null;
   steps: number;
   costUsd: number;
-  repo: string;
+  /** The article folder (bundle.json, images.md). Empty until the run starts. */
   workspace: string;
-  branch: string | null;
-  baseCommit: string | null;
   error: string | null;
   created: number;
   updated: number;
-  /** "merge": a merge task run in the repository itself. */
-  kind: RunKind;
-  /** Sequence and phase (index) the run belongs to. */
-  sequenceId: string | null;
-  phase: number | null;
-  /** Ref a queued run branches from when it starts (default: the pipeline's base). */
-  baseRef: string | null;
+  /** The batch the run belongs to. */
+  batchId: string | null;
   meta: RunMeta | null;
-}
-
-export type RunKind = "run" | "merge";
-
-/** After a merge succeeds: leave it local, or push the target upstream (falling back to a new branch). */
-export type PushMode = "off" | "upstream";
-
-export interface MergeBranch {
-  branch: string;
-  runId: string | null;
-  title: string;
-}
-
-export interface PushResult {
-  ok: boolean;
-  remote: string | null;
-  /** Branch that ended up on the remote (the target, or the fallback branch). */
-  branch: string | null;
-  /** The target was rejected (e.g. protected) and a new branch was pushed instead. */
-  fallback: boolean;
-  message: string;
 }
 
 /** One work item of a loop stage. */
@@ -97,12 +74,29 @@ export interface RunOverrides {
   model?: string;
   variant?: string;
   vars?: Record<string, string>;
-  /** The repository was chosen for the run, not taken from the pipeline. */
-  repo?: string;
 }
 
 /** For a queued run: how its snapshot compares with the pipeline file now. */
 export type PipelineStatus = "current" | "changed" | "missing" | "invalid";
+
+/** What is known about the subject before research starts. */
+export interface Subject {
+  name: string;
+  kind?: string;
+  address?: string;
+  notes?: string;
+}
+
+/** The latest check of a run's bundle, for lists. */
+export interface CheckSummary {
+  ok: boolean;
+  counts: Record<"blocker" | "major" | "minor" | "nit", number>;
+  words: number;
+  sources: number;
+  images: number;
+  revision: number | null;
+  ts: number;
+}
 
 export interface RunMeta {
   overrides?: RunOverrides;
@@ -110,16 +104,18 @@ export interface RunMeta {
   visitBase?: Record<string, number>;
   /** State of each loop stage, by stage id. */
   loops?: Record<string, LoopState>;
-  merge?: {
-    target: string;
-    branches: MergeBranch[];
-    push: PushMode;
-    /** Target commit before the merge started: reset to it to undo the merge. */
-    rollback?: string;
-    merged?: string[];
-    missing?: string[];
-    pushed?: PushResult;
-  };
+  /** The bundle the article starts from (an existing page being rewritten), and its images. */
+  seed?: unknown;
+  seedImages?: string;
+  /** The article's subjects: one page each (usually one; several when one writer covers a group). */
+  subjects?: Subject[];
+  /** An orchestrator run that started this one. */
+  parentRunId?: string;
+  /** An orchestrator's suggested articles (decay_spawn with `suggestion`). */
+  suggestions?: { title: string; issue?: string; seed?: unknown; subject?: Subject }[];
+  /** Queued for the next free slot (settings.maxConcurrent). */
+  autoStart?: boolean;
+  lastCheck?: CheckSummary;
 }
 
 export type LogKind =
@@ -130,7 +126,10 @@ export type LogKind =
   | "gate"
   | "comment"
   | "transition"
-  | "commit"
+  /** A snapshot of the bundle after a worker's submission. */
+  | "revision"
+  /** A built-in check of the bundle. */
+  | "check"
   | "plan"
   /** A researcher's answer to the question it was given. */
   | "research"
@@ -146,6 +145,10 @@ export interface Finding {
   file?: string;
   line?: number;
   suggestion?: string;
+  /** Where in a bundle: pages[0].conditions[2]. */
+  path?: string;
+  /** The check that found it (vocabulary, citations…), for built-in checks. */
+  rule?: string;
 }
 
 /** One entry on the simulated pull request. */
@@ -211,7 +214,7 @@ export interface Ask {
   id: string;
   runId: string;
   stage: string;
-  kind: "gate" | "permission" | "question" | "workspace";
+  kind: "gate" | "permission" | "question";
   title: string;
   body: string;
   data: Record<string, unknown> | null;
@@ -220,29 +223,62 @@ export interface Ask {
   answer: string | null;
 }
 
-/** How a run's branch made it into a target branch. */
-export interface RunMerge {
-  mergeId: string;
-  target: string;
-  /** true once the merge was applied to the target; false while it waits to be applied. */
-  applied: boolean;
-  when: number;
-  /** "run": a merge run (link /runs/<mergeId>); "legacy": an old merge job (/merges/<mergeId>). */
-  via?: "run" | "legacy";
+/** A run as listed. */
+export type RunListItem = Run & { pipelineStatus?: PipelineStatus };
+
+/** A snapshot of a run's article, taken after each worker submission. */
+export interface RevisionSummary {
+  id: number;
+  runId: string;
+  n: number;
+  stage: string | null;
+  visit: number | null;
+  ts: number;
+  summary: string;
+  words: number;
+  sources: number;
+  imageCount: number;
 }
 
-/** A run as listed, with its merge state. */
-export type RunListItem = Run & { merge?: RunMerge; pipelineStatus?: PipelineStatus };
+export interface Revision extends RevisionSummary {
+  bundle: string;
+  images: string;
+}
 
 export interface RunDetail {
   run: Run;
-  merge?: RunMerge | null;
   /** Queued runs: whether the pipeline changed since the run was queued. */
   pipelineStatus?: PipelineStatus;
   log: LogEntry[];
   visits: Visit[];
   sessions: AgentSession[];
   asks: Ask[];
+  revisions: RevisionSummary[];
+  batch?: Batch | null;
+}
+
+export type BatchStyle = "parallel" | "together" | "orchestrated";
+
+/** A group of runs started together, e.g. one per page of an export. */
+export interface Batch {
+  id: string;
+  name: string;
+  pipelineId: string;
+  /**
+   * parallel: one run per article, several working at once.
+   * together: one run (one writer) for every article, in one bundle.
+   * orchestrated: an orchestrator run that starts the articles itself.
+   */
+  style: BatchStyle;
+  /** Shared instructions added to every run's brief. */
+  notes: string;
+  created: number;
+  updated: number;
+}
+
+export interface BatchDetail {
+  batch: Batch;
+  runs: RunListItem[];
 }
 
 export interface PipelineSummary {
@@ -292,126 +328,12 @@ export interface Settings {
   defaultVariant?: string;
   /** Cost cap for runs whose pipeline sets no limits.max_cost_usd. */
   maxCostUsd?: number;
-}
-
-export type MergeItemStatus = "pending" | "merged" | "up-to-date" | "conflict" | "resolving" | "skipped" | "failed";
-
-/** One branch being merged into the integration branch. */
-export interface MergeItem {
-  branch: string;
-  /** The run that produced the branch, if any. */
-  runId: string | null;
-  title: string;
-  status: MergeItemStatus;
-  /** Conflicted paths while status is conflict/resolving (kept afterwards for the record). */
-  conflicts: string[];
-  commit: string | null;
-  /** "agent" or "human" when a conflict was resolved. */
-  resolvedBy: "agent" | "human" | null;
-  error: string | null;
-}
-
-export type MergeStatus =
-  | "running"
-  /** Stopped on a conflict, waiting for a decision. */
-  | "conflict"
-  /** The merge agent is working on a conflict. */
-  | "resolving"
-  /** Every branch handled; ready to apply to the target. */
-  | "done"
-  /** The target branch was fast-forwarded to the result. */
-  | "applied"
-  | "failed"
-  | "cancelled";
-
-export interface MergeJob {
-  id: string;
-  repo: string;
-  /** Branch the result is meant for (e.g. main). */
-  target: string;
-  /** Commit of the target when the merge started. */
-  base: string;
-  /** Integration branch the merges happen on. */
-  branch: string;
-  workspace: string;
-  items: MergeItem[];
-  status: MergeStatus;
-  /** Start the merge agent automatically on every conflict. */
-  autoResolve: boolean;
-  model?: string;
-  variant?: string;
-  sessionId: string | null;
-  costUsd: number;
-  error: string | null;
-  created: number;
-  updated: number;
-}
-
-export interface MergeEvent {
-  id: number;
-  mergeId: string;
-  ts: number;
-  kind: ActivityKind | "git" | "system";
-  title: string | null;
-  body: string;
-  data: Record<string, unknown> | null;
-}
-
-export interface MergeCandidates {
-  repos: string[];
-  repo: string;
-  /** Branch checked out in the repository (the usual target). */
-  current: string | null;
-  branches: string[];
-  runs: { id: string; title: string; branch: string; status: RunStatus; updated: number }[];
-}
-
-export type PhaseStatus =
-  | "pending"
-  /** Its runs are working. */
-  | "running"
-  /** Its merge run is merging the runs' branches into the target. */
-  | "merging"
-  | "merged"
-  /** Waiting on a decision: a run or the merge failed. */
-  | "blocked";
-
-export interface Phase {
-  name: string;
-  status: PhaseStatus;
-  mergeRunId: string | null;
-  /** Runs left out of this phase's merge (skipped, or replaced by a re-run). */
-  excluded: string[];
-  note: string | null;
-}
-
-export type SequenceStatus = "draft" | "running" | "blocked" | "paused" | "done" | "cancelled";
-
-export interface Sequence {
-  id: string;
-  name: string;
-  repo: string;
-  /** Branch every phase merges into and every phase's runs branch from. */
-  target: string;
-  mergePipelineId: string;
-  push: PushMode;
-  /** Model for the merge runs (default: Gauntlet's default). */
-  model?: string;
-  variant?: string;
-  phases: Phase[];
-  /** Index of the phase in progress (== phases.length when done). */
-  current: number;
-  status: SequenceStatus;
-  created: number;
-  updated: number;
-}
-
-export interface SequenceDetail {
-  sequence: Sequence;
-  /** Every run in the sequence, merge runs included. */
-  runs: Run[];
-  /** For queued runs: whether their pipeline changed since they were queued. */
-  pipelineStatus?: Record<string, PipelineStatus>;
+  /** How many runs may work at once; more wait, queued, for a free slot (default 3). */
+  maxConcurrent?: number;
+  /** A Decaynet site: its vocabulary replaces the built-in one, and agents can search its pages. */
+  decaynetUrl?: string;
+  /** The `site` written into exported bundles, e.g. "Decaynet NWI". */
+  siteName?: string;
 }
 
 /** Server -> browser live events (SSE). */
@@ -425,6 +347,6 @@ export type ServerEvent =
   | { type: "ask"; ask: Ask }
   | { type: "pipelines" }
   | { type: "settings"; settings: Settings }
-  | { type: "merge"; merge: MergeJob }
-  | { type: "sequence"; sequence: Sequence }
-  | { type: "merge-event"; event: MergeEvent };
+  | { type: "revision"; revision: RevisionSummary }
+  | { type: "batch"; batch: Batch }
+  | { type: "batch-deleted"; id: string };

@@ -1,10 +1,10 @@
-/** A run's PR conversation as a standalone markdown document. */
-import type { Finding, LogEntry, RunDetail, RunMerge } from "../core/types";
-import type { DiffSummary } from "./workspace";
+/** A run's conversation as a standalone markdown document (the article itself is exported as a bundle). */
+import type { Finding, LogEntry, RunDetail } from "../core/types";
 
 const VERB: Partial<Record<LogEntry["kind"], string>> = {
   issue: "opened the run",
-  submission: "submitted work",
+  submission: "submitted the article",
+  check: "checked the bundle",
   verdict: "reviewed",
   command: "ran a command",
   plan: "proposed a plan",
@@ -14,7 +14,7 @@ const VERB: Partial<Record<LogEntry["kind"], string>> = {
   comment: "commented",
 };
 
-export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts: { diff?: DiffSummary | null; titles?: Record<string, string> } = {}): string {
+export function exportMarkdown(d: RunDetail, opts: { bundle?: string | null; images?: string | null; titles?: Record<string, string> } = {}): string {
   const { run, log } = d;
   const title = (id: string | null) => (id ? (opts.titles?.[id] ?? id) : "");
   const out: string[] = [];
@@ -23,8 +23,8 @@ export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts:
   const meta: [string, string][] = [
     ["Pipeline", run.pipelineName],
     ["Status", run.status + (run.error ? ` (${run.error})` : "")],
-    ["Branch", run.branch ? `\`${run.branch}\`` : "none (ran in place)"],
-    ["Base", run.baseCommit ? `\`${run.baseCommit.slice(0, 10)}\`` : "-"],
+    ["Article folder", run.workspace ? `\`${run.workspace}\`` : "not started"],
+    ["Revisions", String(d.revisions.length)],
     ["Started", when(run.created)],
     ["Last update", when(run.updated)],
     ["Steps", String(run.steps)],
@@ -32,11 +32,11 @@ export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts:
   ];
   const models = [...new Set(d.sessions.filter((s) => !s.parentId).map((s) => `${title(s.stage)}: ${s.model ?? "OpenCode default"}`))];
   if (models.length) meta.push(["Models", models.join("; ")]);
-  if (d.merge) meta.push(["Merge", d.merge.applied ? `merged into \`${d.merge.target}\` (${when(d.merge.when)})` : `in a merge into \`${d.merge.target}\`, not applied yet`]);
+  if (d.batch) meta.push(["Batch", d.batch.name]);
   out.push("| | |", "|---|---|", ...meta.map(([k, v]) => `| ${k} | ${v.replace(/\|/g, "\\|")} |`), "");
 
   const issue = log.find((e) => e.kind === "issue");
-  out.push("## Issue", "", stripTitle(issue?.body ?? run.issue, run.title) || "_No description._", "");
+  out.push("## Brief", "", stripTitle(issue?.body ?? run.issue, run.title) || "_No description._", "");
   out.push("## Conversation", "");
 
   for (const e of log) {
@@ -46,9 +46,8 @@ export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts:
       out.push(`> **${e.outcome}** → ${title(to) || to}`, "");
       continue;
     }
-    if (e.kind === "commit") {
-      const sha = String(e.data?.sha ?? "").slice(0, 7);
-      out.push(`- Commit \`${sha}\`: ${e.body} (+${e.data?.additions ?? 0} −${e.data?.deletions ?? 0})`, "");
+    if (e.kind === "revision") {
+      out.push(`- ${demote(e.body.trim()).replace(/\n+/g, "\n  ")}`, "");
       continue;
     }
     if (e.kind === "system") {
@@ -72,7 +71,7 @@ export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts:
     if (findings.length) {
       out.push("**Findings**", "");
       for (const f of findings) {
-        const where = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
+        const where = f.path ? ` \`${f.path}\`` : f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
         out.push(`- **${f.severity}**${where}: ${f.issue}${f.suggestion ? `\n  - Suggestion: ${f.suggestion}` : ""}`);
       }
       out.push("");
@@ -97,15 +96,12 @@ export function exportMarkdown(d: RunDetail & { merge?: RunMerge | null }, opts:
     out.push("");
   }
 
-  if (opts.diff) {
-    const df = opts.diff;
-    out.push(`## Changes (${df.files.length} files, +${df.additions} −${df.deletions})`, "");
-    for (const f of df.files) out.push(`- ${f.status} \`${f.file}\` (+${f.additions} −${f.deletions})`);
-    if (df.patch.trim()) out.push("", "```diff", df.patch.trimEnd().replace(/```/g, "ˋˋˋ"), "```");
-    out.push("");
+  if (opts.bundle) {
+    out.push("## The bundle", "", "```json", opts.bundle.trimEnd().replace(/```/g, "ˋˋˋ"), "```", "");
+    if (opts.images?.trim()) out.push("## The images", "", demote(opts.images.trim()), "");
   }
 
-  out.push("---", `_Exported from Gauntlet on ${when(Date.now())}. Run \`${run.id}\`._`, "");
+  out.push("---", `_Exported from DecayHarness on ${when(Date.now())}. Run \`${run.id}\`._`, "");
   return out.join("\n");
 }
 

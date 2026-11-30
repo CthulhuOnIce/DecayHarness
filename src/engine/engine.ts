@@ -1,14 +1,22 @@
 /**
  * The run state machine.
  *
- * A run walks the pipeline graph one stage at a time. Each stage execution
- * (a "visit") produces an outcome; the stage's `on` table routes the outcome
- * to the next stage. Everything that happens is appended to the run's PR log.
+ * A run writes one article. It walks the pipeline graph one stage at a time;
+ * each stage execution (a "visit") produces an outcome, and the stage's `on`
+ * table routes the outcome to the next stage. Agents write the Decaynet bundle
+ * in the run's article folder; every submission becomes a revision, check
+ * stages validate it, and everything that happens is appended to the run's
+ * conversation log. Several runs work at once, up to settings.maxConcurrent.
  */
-import { resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
+import { type Bundle, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
+import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
+import { parseImageDoc } from "../core/imagedoc";
 import {
   type AgentStage,
+  type CheckStage,
   type CommandStage,
   type GateStage,
   type LoopStage,
@@ -19,72 +27,86 @@ import {
   stagePermissions,
   startStage,
 } from "../core/schema";
-import type { Ask, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Visit } from "../core/types";
+import type { Ask, Batch, BatchStyle, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Subject, Visit } from "../core/types";
 import { loopBody, loopBriefStages, loopOf } from "../core/graph";
 import { TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
-import type { MergeBranch, ModelCatalog, PipelineStatus, PushMode, RunKind, RunMerge, RunMeta, RunOverrides, Settings } from "../core/types";
+import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } from "../core/types";
+import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
-import { type CreateMerge, MergeManager } from "./merge";
-import { mergeIssue } from "./mergetask";
-import { SequenceManager } from "./sequence";
+import { IMAGES_FILE, BUNDLE_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
+import { type Place, buildPlace, formatPlace } from "./place";
 import { SettingsStore } from "./settings";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
 import type { PipelineRepo } from "./pipelines";
 import { TOOL_NAMES, answersPrompt, briefable, briefingPrompt, composePrompt, finishTool, formatEntry, formatFindings, nudge, stepBriefable } from "./prompts";
 import type { Store } from "./store";
-import { checkoutBranch, commitAll, currentBranch, diff, git, isGitRepo, prepareWorkspace, pushTarget, trackedChanges } from "./workspace";
 
 export interface EngineOptions {
   store: Store;
   backend: AgentBackend;
   pipelines: PipelineRepo;
   dataDir: string;
-  /** Base URL agents use to reach Gauntlet's MCP endpoint, e.g. http://127.0.0.1:7317 */
+  /** Where article folders go when a pipeline doesn't say (default <data>/articles). */
+  articlesDir?: string;
+  /** DecayHarness's own guides/ folder (FORMAT.md and the bundled guides). */
+  guidesDir?: string;
+  /** Base URL agents use to reach DecayHarness's MCP endpoint, e.g. http://127.0.0.1:7319 */
   mcpBaseUrl?: () => string | undefined;
-  /** Default repository when neither the run nor the pipeline names one. */
-  defaultRepo?: string;
-  /** Server-wide defaults (default model, cost cap). */
+  /** Server-wide defaults (default model, cost cap, concurrency, Decaynet site). */
   settings?: SettingsStore;
+  /** For talking to the Decaynet site (tests pass a fake). */
+  fetch?: typeof fetch;
 }
 
 const CATALOG_TTL = 60_000;
-
-export interface CreateMergeRun {
-  repo?: string;
-  target: string;
-  branches: { branch: string; runId?: string | null }[];
-  /** Pipeline that does the merging (default "merge"). */
-  pipelineId?: string;
-  push?: PushMode;
-  model?: string;
-  variant?: string;
-  title?: string;
-  sequenceId?: string | null;
-  phase?: number | null;
-  deferred?: boolean;
-}
+const VOCAB_TTL = 10 * 60_000;
+export const DEFAULT_CONCURRENCY = 3;
+const MAX_BUNDLE_IN_TOOL = 40_000;
 
 export interface CreateRun {
   pipelineId: string;
   title: string;
   issue: string;
-  repo?: string;
   yaml?: string;
   /** Model for every agent stage that doesn't name its own (overrides the pipeline default). */
   model?: string;
   variant?: string;
   /** Extra pipeline vars for this run (baked into its snapshot). */
   vars?: Record<string, string>;
-  /** Create it queued: no worktree until it is started (by hand or by its phase). */
+  /** Create it queued: no folder until it is started. */
   deferred?: boolean;
-  kind?: RunKind;
-  sequenceId?: string | null;
-  phase?: number | null;
-  /** Ref the run branches from when it starts. */
-  baseRef?: string | null;
+  batchId?: string | null;
+  /** An existing bundle the article starts from (a page being rewritten). */
+  seed?: unknown;
+  seedImages?: string;
+  /** What the article is about: one page each (several when one writer covers a group). */
+  subjects?: Subject[];
   meta?: RunMeta | null;
+}
+
+/** One article of a batch. */
+export interface BatchItem {
+  title: string;
+  issue?: string;
+  seed?: unknown;
+  seedImages?: string;
+  subject?: Subject;
+}
+
+export interface CreateBatch {
+  name: string;
+  pipelineId: string;
+  /** parallel (default): a run per article. together: one run writes them all. orchestrated: one orchestrator run starts them. */
+  style?: BatchStyle;
+  /** Added to every run's brief. */
+  notes?: string;
+  model?: string;
+  variant?: string;
+  items: BatchItem[];
+  /** Start now (each run waits for a free slot); otherwise the runs stay queued. */
+  start?: boolean;
 }
 
 /** Outcome reported by an agent tool call or forced by a human. */
@@ -147,10 +169,9 @@ interface LiveRun {
   handoff?: Handoff | null;
   /** The cost cap stopped this run. */
   costHalted?: boolean;
-  /** A merge run waiting for the human to get the repository ready. */
-  workspaceAsk?: { askId: string; wait: Deferred<string> };
-  /** The merge run's repository check passed for this launch. */
-  ready?: boolean;
+  /** An orchestrator asked to wait for the articles it started (decay_wait). */
+  wantsChildren?: "all" | "any";
+  childWait?: { ready: () => boolean; wait: Deferred<void> };
   loop: Promise<void>;
 }
 
@@ -162,72 +183,48 @@ export class Engine {
   readonly backend: AgentBackend;
   readonly pipelines: PipelineRepo;
   readonly settings: SettingsStore;
-  readonly merges: MergeManager;
-  readonly sequences: SequenceManager;
   private catalog: ModelCatalog | null = null;
+  private vocab: Vocabulary | null = null;
+  private linkCache = new Map<string, { at: number; v: SiteLink }>();
+  private pumping = false;
+  private pumpAgain = false;
+  private stopped = false;
+  private readonly http: typeof fetch;
 
   constructor(private opts: EngineOptions) {
     this.settings = opts.settings ?? new SettingsStore();
     this.store = opts.store;
     this.backend = opts.backend;
     this.pipelines = opts.pipelines;
-    this.merges = new MergeManager({
-      store: this.store,
-      backend: this.backend,
-      bus: this.bus,
-      settings: this.settings,
-      defaultRepo: opts.defaultRepo,
-      claimSession: (sessionId, mergeId) => this.sessionRun.set(sessionId, { runId: mergeId, stage: "merge" }),
-    });
-    this.sequences = this.initSequences();
-  }
-
-  private initSequences(): SequenceManager {
-    return new SequenceManager({
-      store: this.store,
-      bus: this.bus,
-      newId,
-      createRun: (i) => this.createRun(i),
-      startRun: (id) => this.startRun(id),
-      createMergeRun: (i) => this.createMergeRun(i),
-      cancelRun: (id) => this.cancel(id),
-      defaultRepo: this.opts.defaultRepo,
-    });
-  }
-
-  createMerge(input: CreateMerge) {
-    return this.merges.create(input, newId);
+    this.http = opts.fetch ?? fetch;
   }
 
   async start(): Promise<void> {
     await this.backend.connect({
-      // Merge-agent sessions belong to a merge job, not a run.
       activity: (a) => {
-        if (this.merges.owns(a.runId)) return this.merges.onActivity(a);
         const act = this.store.addActivity({ ...a, title: a.title ?? null, data: a.data ?? null });
         this.bus.emit({ type: "activity", activity: act });
       },
       delta: (d) => this.bus.emit({ type: "delta", ...d }),
-      session: (s) => (this.merges.owns(s.runId) ? this.merges.onSession(s) : this.onSession(s)),
-      permission: (p) => (this.merges.owns(p.runId) ? this.merges.onPermission(p) : this.onPermission(p)),
+      session: (s) => this.onSession(s),
+      permission: (p) => this.onPermission(p),
       tool: (runId, name, args) => this.handleTool(runId, name, args),
       owner: (sessionId) => this.sessionRun.get(sessionId),
     });
-    // Anything that was mid-flight when Gauntlet stopped is paused, not lost.
+    // Anything that was mid-flight when DecayHarness stopped is paused, not lost.
     for (const run of this.store.runsWithStatus("running", "waiting")) {
       this.store.discardOpenVisits(run.id);
       this.setRun(run.id, { status: "paused" });
-      this.log(run.id, { kind: "system", body: "Gauntlet restarted while this run was active. Resume to continue from the current stage." });
+      this.log(run.id, { kind: "system", body: "DecayHarness restarted while this run was active. Resume to continue from the current stage." });
     }
     for (const s of this.store.db.query("SELECT session_id, run_id, stage FROM sessions").all() as { session_id: string; run_id: string; stage: string }[]) {
       this.sessionRun.set(s.session_id, { runId: s.run_id, stage: s.stage });
     }
-    this.merges.recover();
-    this.sequences.recover();
-    void this.merges.relinkRuns().catch((err) => console.warn(`could not relink merged runs: ${(err as Error).message}`));
+    void this.pump();
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     for (const [id, l] of this.live) {
       l.stopReason = "pause";
       l.abort.abort();
@@ -269,44 +266,43 @@ export class Engine {
     const overrides: RunOverrides = {
       ...(input.model ? { model: input.model, ...(input.variant ? { variant: input.variant } : {}) } : {}),
       ...(input.vars && Object.keys(input.vars).length ? { vars: input.vars } : {}),
-      ...(input.repo ? { repo: input.repo } : {}),
     };
+    const title = input.title.trim();
+    if (!title) throw new Error("a run needs a title (the article's subject)");
     const { yaml, pipeline } = this.snapshot(input.yaml ?? this.pipelines.read(input.pipelineId), overrides);
     await this.checkModels(pipeline);
+    if (input.batchId && !this.store.getBatch(input.batchId)) throw new Error(`batch ${input.batchId} not found`);
     const id = newId();
-    const repo = resolve(input.repo || pipeline.workspace.dir || this.opts.defaultRepo || process.cwd());
-    if (!(await isGitRepo(repo)) && (pipeline.workspace.worktree || input.kind === "merge")) {
-      throw new Error(`${repo} is not a git repository${pipeline.workspace.worktree ? "; set workspace.worktree: false to run in place" : ""}`);
-    }
     const now = Date.now();
+    const meta: RunMeta = {
+      ...input.meta,
+      ...(Object.keys(overrides).length ? { overrides } : {}),
+      ...(input.seed !== undefined ? { seed: input.seed } : {}),
+      ...(input.seedImages ? { seedImages: input.seedImages } : {}),
+      ...(input.subjects?.length ? { subjects: input.subjects } : {}),
+    };
     const run = this.store.insertRun({
       id,
       pipelineId: input.pipelineId,
       pipelineName: pipeline.name,
       pipelineYaml: yaml,
-      title: input.title.trim(),
+      title,
       issue: input.issue,
       status: "queued",
       stage: startStage(pipeline),
       steps: 0,
       costUsd: 0,
-      repo,
       workspace: "",
-      branch: null,
-      baseCommit: null,
       error: null,
       created: now,
       updated: now,
-      kind: input.kind ?? "run",
-      sequenceId: input.sequenceId ?? null,
-      phase: input.phase ?? null,
-      baseRef: input.baseRef ?? null,
-      meta: Object.keys(overrides).length || input.meta ? { ...input.meta, ...(Object.keys(overrides).length ? { overrides } : {}) } : null,
+      batchId: input.batchId ?? null,
+      meta: Object.keys(meta).length ? meta : null,
     });
     this.bus.emit({ type: "run", run });
     this.log(id, { kind: "issue", author: "human", body: `# ${run.title}\n\n${run.issue}`.trim() });
     if (input.deferred) {
-      this.log(id, { kind: "system", body: "Queued. The worktree is created when the run starts." });
+      this.log(id, { kind: "system", body: "Queued. The article folder is created when the run starts." });
       return run;
     }
     try {
@@ -374,8 +370,6 @@ export class Engine {
     }
     const { yaml, pipeline } = this.snapshot(base, o);
     await this.checkModels(pipeline);
-    const repo = run.kind === "merge" || o.repo ? run.repo : resolve(pipeline.workspace.dir || this.opts.defaultRepo || process.cwd());
-    if (!(await isGitRepo(repo)) && (pipeline.workspace.worktree || run.kind === "merge")) throw new Error(`${repo} is not a git repository`);
     const title = patch.title !== undefined ? patch.title.trim() : run.title;
     if (!title) throw new Error("a run needs a title");
     const issue = patch.issue !== undefined ? patch.issue : run.issue;
@@ -396,44 +390,90 @@ export class Engine {
       stage: startStage(pipeline),
       title,
       issue,
-      repo,
-      meta: { ...run.meta, ...(Object.keys(o).length ? { overrides: o } : {}) },
+      meta: { ...run.meta, overrides: Object.keys(o).length ? o : undefined },
     });
     if (notes.length) this.log(runId, { kind: "system", body: notes.join(" ") });
     return updated;
   }
 
   /**
-   * Start a queued run: create its worktree now (so it branches from the base as
-   * it is at this moment, not when the run was queued) and launch it.
+   * Start a queued run: create its article folder and launch it. With every
+   * slot taken (settings.maxConcurrent), it waits, queued, for the next free
+   * one; `force` starts it regardless.
    */
-  async startRun(runId: string): Promise<Run> {
+  async startRun(runId: string, opts: { force?: boolean } = {}): Promise<Run> {
     const run = this.mustRun(runId);
     if (run.status !== "queued") throw new Error(`run is ${run.status}, not queued`);
     const p = this.pipelineOf(run);
     await this.checkModels(p);
-    const inPlace = run.kind === "merge" || !p.workspace.worktree;
-    if (inPlace) {
-      const clash = this.store
-        .runsWithStatus("running", "waiting", "paused")
-        .find((r) => r.id !== run.id && r.workspace === run.repo);
-      if (clash) throw new Error(`run "${clash.title}" is already working in ${run.repo}; finish or cancel it first`);
+    const running = this.store.runsWithStatus("running").length;
+    const max = this.maxConcurrent();
+    if (!opts.force && running >= max) {
+      if (run.meta?.autoStart) return run;
+      this.log(runId, { kind: "system", body: `Waiting for a free slot: ${running} of ${max} runs are working. It starts on its own when one finishes.` });
+      return this.setRun(runId, { meta: { ...run.meta, autoStart: true } });
     }
-    const ws = await prepareWorkspace({
-      repo: run.repo,
+    const vocabulary = await this.vocabulary();
+    const dir = prepareArticle({
+      root: this.articleRoot(p),
       runId: run.id,
       title: run.title,
-      worktree: !inPlace,
-      base: run.meta?.merge?.target ?? run.baseRef ?? p.workspace.base,
-      branchPrefix: p.workspace.branch_prefix,
-      worktreesDir: p.workspace.worktrees_dir,
+      seed: run.meta?.seed,
+      seedImages: run.meta?.seedImages,
+      subjects: run.meta?.subjects,
+      format: this.formatCard(),
+      vocabulary: describeVocabulary(vocabulary),
     });
-    const wasQueued = this.store.log(runId).some((e) => e.kind === "system" && e.body.startsWith("Queued."));
-    const started = this.setRun(runId, { status: "running", workspace: ws.dir, branch: ws.branch, baseCommit: ws.baseCommit });
-    if (wasQueued) this.log(runId, { kind: "system", body: `Started${ws.branch ? ` on \`${ws.branch}\` from ${ws.baseCommit?.slice(0, 7)}` : ""}.` });
+    const wasQueued = this.store.log(runId).some((e) => e.kind === "system" && (e.body.startsWith("Queued.") || e.body.startsWith("Waiting for a free slot")));
+    const { autoStart: _, ...meta } = run.meta ?? {};
+    const started = this.setRun(runId, { status: "running", workspace: dir, meta: Object.keys(meta).length ? meta : null });
+    this.log(runId, { kind: "system", body: `${wasQueued ? "Started" : "Article folder"}: \`${dir}\`` });
     await this.attachTools(started);
     this.launch(runId);
     return started;
+  }
+
+  /** Where this pipeline's article folders go. */
+  private articleRoot(p: Pipeline): string {
+    const configured = p.article.dir;
+    if (configured) return isAbsolute(configured) ? configured : resolve(this.pipelines.dir, configured);
+    return this.opts.articlesDir ?? join(this.opts.dataDir, "articles");
+  }
+
+  maxConcurrent(): number {
+    return this.settings.get().maxConcurrent ?? DEFAULT_CONCURRENCY;
+  }
+
+  /**
+   * Start queued runs that are waiting for a slot, oldest first, while slots
+   * are free. Called whenever a run stops working (finishes, pauses, waits on a
+   * human) and when the limit is raised.
+   */
+  async pump(): Promise<void> {
+    if (this.stopped) return;
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
+    this.pumping = true;
+    try {
+      do {
+        this.pumpAgain = false;
+        while (!this.stopped && this.store.runsWithStatus("running").length < this.maxConcurrent()) {
+          const next = this.store.waitingForSlot()[0];
+          if (!next) break;
+          try {
+            await this.startRun(next.id, { force: true });
+          } catch (err) {
+            const { autoStart: _, ...meta } = next.meta ?? {};
+            this.setRun(next.id, { meta });
+            this.fail(next.id, `could not start: ${(err as Error).message}`);
+          }
+        }
+      } while (this.pumpAgain);
+    } finally {
+      this.pumping = false;
+    }
   }
 
   resume(runId: string): Run {
@@ -443,7 +483,7 @@ export class Engine {
     if (this.live.has(runId)) {
       const l = this.live.get(runId)!;
       l.softPause = false;
-      return this.setRun(runId, { status: l.gate || l.question || l.workspaceAsk || this.store.openAsks(runId, "permission").length ? "waiting" : "running" });
+      return this.setRun(runId, { status: l.gate || l.question || this.store.openAsks(runId, "permission").length ? "waiting" : "running" });
     }
     const updated = this.setRun(runId, { status: "running", error: null });
     this.log(runId, { kind: "system", body: "Run resumed." });
@@ -470,7 +510,8 @@ export class Engine {
     if (TERMINAL.includes(run.status)) return run;
     if (run.status === "queued") {
       this.log(runId, { kind: "system", body: "Cancelled before it started." });
-      return this.setRun(runId, { status: "cancelled" });
+      const { autoStart: _, ...meta } = run.meta ?? {};
+      return this.setRun(runId, { status: "cancelled", meta });
     }
     const l = this.live.get(runId);
     if (l) {
@@ -478,7 +519,6 @@ export class Engine {
       l.abort.abort();
       await l.loop.catch(() => {});
     }
-    if (l?.workspaceAsk) l.workspaceAsk.wait.resolve("cancel");
     for (const a of this.store.openAsks(runId)) {
       if (a.kind === "permission") continue;
       const closed = this.store.resolveAsk(a.id, "cancelled");
@@ -486,6 +526,7 @@ export class Engine {
     }
     this.log(runId, { kind: "system", body: "Run cancelled." });
     const out = this.setRun(runId, { status: "cancelled" });
+    for (const k of this.store.children(runId)) if (!TERMINAL.includes(k.status)) await this.cancel(k.id);
     await this.detachTools(out);
     return out;
   }
@@ -555,15 +596,27 @@ export class Engine {
     return done;
   }
 
-  /** Called by the MCP endpoint (and the mock backend) when an agent uses a Gauntlet tool. */
+  /** Called by the MCP endpoint (and the mock backend) when an agent uses a DecayHarness tool. */
   async handleTool(runId: string, rawName: string, args: Record<string, unknown>): Promise<string> {
-    const name = rawName.replace(/^gauntlet[_.]/, "");
+    const name = rawName.replace(/^(decay|decayharness)[_.]/, "");
     const run = this.store.getRun(runId);
-    if (!run) return "Unknown Gauntlet run.";
-    if (name === "log") return this.store.log(runId).map(formatEntry).join("\n\n---\n\n") || "The PR log is empty.";
+    if (!run) return "Unknown DecayHarness run.";
+    if (name === "log") return this.store.log(runId).map(formatEntry).join("\n\n---\n\n") || "The conversation is empty.";
+    // Reference tools: any agent, any time.
+    if (name === "vocabulary") return describeVocabulary(await this.vocabulary());
+    if (name === "check") {
+      const p = this.pipelineOf(run);
+      const r = await this.checkRun(run, this.rulesFor(p, String(args.stage ?? "") || undefined));
+      return `${formatReport(r)}\n\n${r.ok ? "The bundle passes these checks." : "Fix the findings above (in bundle.json / images.md), then check again."}`;
+    }
+    if (name === "search") return this.siteSearch(String(args.query ?? args.q ?? ""), args.kinds);
+    if (name === "page") return this.sitePage(String(args.slug ?? ""));
+    if (name === "nearby") return this.nearby(run, args);
+    if (name === "runs") return this.childrenStatus(runId) ?? "You haven't started any articles yet.";
+    if (name === "read") return this.readChild(runId, String(args.run ?? args.id ?? ""));
 
     const l = this.live.get(runId);
-    if (!l?.activeStage) return "No Gauntlet stage is waiting on this tool right now.";
+    if (!l?.activeStage) return "No DecayHarness stage is waiting on this tool right now.";
     const stage = this.pipelineOf(run).stages[l.activeStage];
     if (stage?.type === "loop") {
       if (name !== "brief") return `You are this loop's briefing agent: finish with ${TOOL_NAMES.brief}.`;
@@ -612,18 +665,42 @@ export class Engine {
         body: question,
         data: { askId, context, options },
       });
-      return "Your question is posted to the PR and the run is paused for the human. End your turn now; the answer will arrive as your next message.";
+      return "Your question is posted to the conversation and the run is paused for the human. End your turn now; the answer will arrive as your next message.";
+    }
+
+    if (name === "spawn" || name === "wait" || name === "done") {
+      if (role !== "orchestrator") return `Only an orchestrator can ${name === "spawn" ? "start articles" : name === "wait" ? "wait for articles" : "finish with decay_done"}; finish with ${finishTool(stage)}.`;
+      if (name === "spawn") return this.spawnChild(run, stage, args);
+      const kids = this.store.children(runId);
+      const active = kids.filter((k) => !TERMINAL.includes(k.status));
+      if (name === "wait") {
+        if (!active.length) return kids.length ? `All ${kids.length} of your articles have finished.\n\n${this.childrenStatus(runId)}` : "You haven't started any articles to wait for.";
+        l.wantsChildren = String(args.for ?? "all") === "any" ? "any" : "all";
+        return `Waiting for ${l.wantsChildren === "any" ? "the next of" : "all"} your ${active.length} running article${active.length === 1 ? "" : "s"}. End your turn now; you'll hear how they went.`;
+      }
+      if (pending) return "You have an unanswered question in the conversation. End your turn and wait for the answer before finishing.";
+      const summary = String(args.summary ?? "").trim();
+      if (!summary) return "A non-empty `summary` is required: which articles you started, how they went, and what's left.";
+      if (active.length && args.leave_running !== true) return `${active.length} of your articles are still working (${active.map((k) => `"${k.title}"`).join(", ")}). Wait for them with decay_wait, or pass leave_running: true.`;
+      l.signal = { outcome: "done", summary };
+      return "Recorded. End your turn now.";
     }
 
     const finishing = name === "submit" || name === "verdict" || name === "plan" || name === "answer";
-    if (finishing && pending) return "You have an unanswered question on the PR. End your turn and wait for the answer before finishing.";
+    if (finishing && pending) return "You have an unanswered question in the conversation. End your turn and wait for the answer before finishing.";
 
     if (name === "submit") {
       if (role !== "worker") return wrongRole(TOOL_NAMES.submit);
       const summary = String(args.summary ?? "").trim();
       if (!summary) return "A non-empty `summary` is required.";
+      // The work is the bundle: one that can't be read isn't a submission.
+      const files = readArticle(run.workspace);
+      if (!files.exists) return `There is no ${BUNDLE_FILE} in ${run.workspace}. Write the bundle there, then call ${TOOL_NAMES.submit} again.`;
+      const parsed = parseBundleText(files.bundle);
+      if (!parsed.bundle) return `${BUNDLE_FILE} is ${parsed.error}. Fix it so Decaynet can read it, then call ${TOOL_NAMES.submit} again.`;
+      if (!parsed.bundle.pages.length) return `${BUNDLE_FILE} has no pages. The article goes under "pages": [ { "name": …, "kind": …, "article": … } ]. Fix it, then call ${TOOL_NAMES.submit} again.`;
       l.signal = { outcome: "submitted", summary };
-      return "Submission recorded and posted to the PR log. End your turn now; the next stage will pick it up.";
+      return "Submission recorded and posted to the conversation; the bundle is saved as a new revision. End your turn now; the next stage will pick it up.";
     }
     if (name === "verdict") {
       if (role !== "reviewer") return wrongRole(TOOL_NAMES.verdict);
@@ -645,7 +722,7 @@ export class Engine {
       const confidence = c === "high" || c === "medium" || c === "low" ? c : undefined;
       const summary = String(args.summary ?? "").trim() || firstLine(answer.replace(/^#+\s*/, ""));
       l.signal = { outcome: "answered", summary, answer, sources, confidence };
-      return "Answer recorded and posted to the PR conversation. End your turn now.";
+      return "Answer recorded and posted to the conversation. End your turn now.";
     }
     if (name === "plan") {
       if (role !== "planner") return wrongRole(TOOL_NAMES.plan);
@@ -669,14 +746,14 @@ export class Engine {
       const n = Object.keys(briefs).length;
       const ignored = [...new Set([...unknown, ...parsed.unknown])];
       return (
-        `Plan recorded and posted to the PR${n ? ` with briefs for ${Object.keys(briefs).join(", ")}` : ""}${anyStep ? " and per-step instructions" : ""}. Every later stage will work from it. End your turn now.` +
+        `Plan recorded and posted to the conversation${n ? ` with briefs for ${Object.keys(briefs).join(", ")}` : ""}${anyStep ? " and per-step instructions" : ""}. Every later stage will work from it. End your turn now.` +
         (cut ? ` Only the first ${max} steps were kept (max_plan_steps); ${cut} dropped.` : "") +
         (ignored.length
           ? ` Ignored briefs for stages you can't brief: ${ignored.join(", ")} (whole-run briefs: ${allowed.join(", ") || "none"}; per-step: ${stepAllowed.join(", ") || "none"}).`
           : "")
       );
     }
-    return `Unknown Gauntlet tool "${rawName}".`;
+    return `Unknown DecayHarness tool "${rawName}".`;
   }
 
   detail(runId: string) {
@@ -710,10 +787,9 @@ export class Engine {
   }
 
   private async drive(runId: string, l: LiveRun): Promise<void> {
-    if (this.mustRun(runId).kind === "merge" && !l.ready) {
-      const ok = await this.readyForMerge(runId, l);
-      if (!ok) return;
-      l.ready = true;
+    {
+      const run = this.mustRun(runId);
+      if (this.pipelineOf(run).article.place && run.workspace && !existsSync(join(run.workspace, PLACE_JSON))) await this.placeFor(run, true).catch(() => {});
     }
     while (true) {
       let run = this.mustRun(runId);
@@ -728,11 +804,18 @@ export class Engine {
       if (!stage) return this.fail(runId, `stage "${stageId}" does not exist`);
 
       if (stage.type === "end") {
-        let ok = stage.status === "success";
-        this.log(runId, { kind: "system", stage: stageId, outcome: ok ? "success" : "failure", body: `Reached **${stage.title ?? stageId}**. Run ${ok ? "succeeded" : "failed"}.` });
+        const ok = stage.status === "success";
+        // The article as it stands at the end is the last revision, even if someone edited it by hand since.
+        if (p.article.revisions) this.snapshotRevision(run, "Final", stageId, null, true);
+        const last = this.store.revision(runId);
+        this.log(runId, {
+          kind: "system",
+          stage: stageId,
+          outcome: ok ? "success" : "failure",
+          body: `Reached **${stage.title ?? stageId}**. Run ${ok ? "succeeded" : "failed"}.${last ? ` The article is revision ${last.n}.` : ""}`,
+        });
         await this.detachTools(run);
-        if (ok && run.kind === "merge") ok = await this.finishMerge(run);
-        this.setRun(runId, ok ? { status: "succeeded", stage: stageId } : { status: "failed", stage: stageId, error: this.mustRun(runId).error ?? "the merge did not finish" });
+        this.setRun(runId, ok ? { status: "succeeded", stage: stageId } : { status: "failed", stage: stageId, error: this.mustRun(runId).error ?? "the pipeline ended in failure" });
         return;
       }
       if (run.steps >= p.limits.max_steps) return this.fail(runId, `limits.max_steps (${p.limits.max_steps}) reached`);
@@ -787,7 +870,7 @@ export class Engine {
         kind: "transition",
         stage: stageId,
         outcome,
-        author: "gauntlet",
+        author: "decayharness",
         body: `${stage.title ?? stageId} → ${target?.title ?? next}`,
         data: { from: stageId, to: next },
       });
@@ -805,6 +888,8 @@ export class Engine {
           return await this.runAgent(run, p, stageId, stage, visit, l);
         case "command":
           return await this.runCommandStage(run, p, stageId, stage, visit, l);
+        case "check":
+          return await this.runCheckStage(run, p, stageId, stage, visit, l);
         case "gate":
           return await this.runGate(run, stageId, stage, visit, l);
         case "loop":
@@ -873,7 +958,7 @@ export class Engine {
     const own = new Set<LogEntry["kind"]>(["submission", "verdict", "plan", "research", ...(firstTurn ? [] : (["question", "answer"] as const))]);
     const shown = unseen.filter((e) => !(e.stage === stageId && own.has(e.kind)) && e.kind !== "transition");
     const lastLogId = unseen.at(-1)?.id ?? session.seenLogId;
-    const diffSummary = stage.include.includes("diff") ? await diff(run.workspace, run.baseCommit) : null;
+    const files = stage.include.includes("bundle") ? readArticle(run.workspace) : null;
     const plan = this.store.latestLog(run.id, "plan");
     const history = stage.role === "planner" ? this.store.visits(run.id) : undefined;
     let text = composePrompt({
@@ -884,7 +969,12 @@ export class Engine {
       firstTurn,
       visit: visit.n,
       log: shown,
-      diff: diffSummary,
+      article: files && { dir: run.workspace, bundle: files.bundle, images: files.images, exists: files.exists },
+      guides: firstTurn && stage.guides ? this.guidesText(p) : [],
+      place: firstTurn ? this.placeText(run) : undefined,
+      children: stage.role === "orchestrator" ? this.childrenStatus(run.id) : undefined,
+      format: firstTurn ? this.formatCard() : undefined,
+      site: this.settings.get().decaynetUrl,
       plan,
       history,
       loop: loop && { id: loop.id, title: loop.stage.title ?? loop.id, prompt: loop.stage.prompt, mode: loop.stage.item_briefs, items: loop.state.items, current: loop.item },
@@ -908,6 +998,14 @@ export class Engine {
       }
       last = res.lastText || last;
       if (l.signal) break;
+      // An orchestrator waits for its articles, then hears how they went.
+      if (res.ok && l.wantsChildren) {
+        const mode = l.wantsChildren;
+        l.wantsChildren = undefined;
+        text = await this.waitForChildren(run.id, mode, l);
+        label = "Articles";
+        continue;
+      }
       if (!res.ok) {
         this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", author: title, body: `Agent error: ${res.error ?? "unknown"}` });
         return "error";
@@ -973,7 +1071,7 @@ export class Engine {
       .filter(Boolean)
       .join("\n\n");
     this.log(run.id, {
-      kind: sig.forcedBy ? "comment" : stage.role === "worker" ? "submission" : "verdict",
+      kind: sig.forcedBy ? "comment" : stage.role === "worker" || stage.role === "orchestrator" ? "submission" : "verdict",
       stage: stageId,
       visit: visit.n,
       author: sig.forcedBy ?? title,
@@ -981,7 +1079,7 @@ export class Engine {
       body,
       data: { sessionId, findings: sig.findings ?? [], forced: !!sig.forcedBy },
     });
-    if (stage.role === "worker" && !sig.forcedBy && p.workspace.auto_commit) await this.commit(run, `${title} round ${visit.n}: ${firstLine(sig.summary)}`, stageId, visit.n);
+    if (stage.role === "worker" && !sig.forcedBy && p.article.revisions) this.snapshotRevision(run, sig.summary, stageId, visit.n);
     if (stage.role === "reviewer" && !sig.forcedBy) l.handoff = { kind: "review", todos: sig.todos ?? [], summary: sig.summary, findings: sig.findings ?? [] };
     return sig.outcome;
   }
@@ -1021,8 +1119,8 @@ export class Engine {
       ...p.vars,
       run_id: run.id,
       workspace: run.workspace,
-      branch: run.branch ?? "",
-      base: run.baseCommit ?? "",
+      bundle: join(run.workspace, BUNDLE_FILE),
+      images: join(run.workspace, IMAGES_FILE),
       visit: String(visit.n),
       ...(lc ? { item: lc.item.text, item_n: String(lc.item.n), items_total: String(lc.state.items.length) } : {}),
     };
@@ -1039,7 +1137,13 @@ export class Engine {
       stage,
       cwd: run.workspace,
       vars,
-      env: { GAUNTLET_RUN_ID: run.id, GAUNTLET_STAGE: stageId, GAUNTLET_VISIT: String(visit.n), GAUNTLET_BASE: run.baseCommit ?? "" },
+      env: {
+        DECAY_RUN_ID: run.id,
+        DECAY_STAGE: stageId,
+        DECAY_VISIT: String(visit.n),
+        DECAY_BUNDLE: join(run.workspace, BUNDLE_FILE),
+        DECAY_IMAGES: join(run.workspace, IMAGES_FILE),
+      },
       signal: l.abort.signal,
       onOutput: (chunk) => {
         buf += chunk;
@@ -1166,6 +1270,8 @@ export class Engine {
         st.items.push(fresh(`${run.title}\n\n${run.issue}`.trim(), "plan"));
         notes.push("There are no plan steps, so the whole issue is one item.");
       }
+    } else if (stage.items === "subjects") {
+      if (!st.items.length) st.items = subjectsOf(run).map((x) => fresh(subjectItem(x), "list"));
     } else if (!st.items.length) {
       st.items = stage.items.map((x) => fresh(x, "list"));
     }
@@ -1364,22 +1470,259 @@ export class Engine {
   // helpers
   // -------------------------------------------------------------------------
 
-  private async commit(run: Run, message: string, stage: string, visit: number) {
+  /**
+   * Keep the article as it is now as a new revision (if it changed since the
+   * last one) and post it to the conversation with what changed.
+   */
+  private snapshotRevision(run: Run, summary: string, stage: string, visit: number | null, quiet = false) {
     try {
-      const sha = await commitAll(run.workspace, message);
-      if (sha) {
-        const d = await diff(run.workspace, run.baseCommit);
-        this.log(run.id, {
-          kind: "commit",
-          stage,
-          visit,
-          author: "gauntlet",
-          body: message,
-          data: { sha, files: d.files.length, additions: d.additions, deletions: d.deletions },
-        });
+      const files = readArticle(run.workspace);
+      if (!files.exists) {
+        if (!quiet) this.log(run.id, { kind: "system", stage, body: `No ${BUNDLE_FILE} in the article folder, so there is no revision to keep.` });
+        return;
       }
+      const prev = this.store.revision(run.id);
+      if (prev && prev.bundle === files.bundle && prev.images === files.images) return;
+      const cur = parseBundleText(files.bundle).bundle;
+      const stats = cur ? bundleStats(cur) : { words: 0, sources: 0 };
+      const imageCount = parseImageDoc(files.images).images.length;
+      const rev = this.store.addRevision({ runId: run.id, stage, visit, summary: firstLine(summary), bundle: files.bundle, images: files.images, words: stats.words, sources: stats.sources, imageCount });
+      this.bus.emit({ type: "revision", revision: rev });
+      const delta = bundleDelta(prev ? parseBundleText(prev.bundle).bundle : null, cur);
+      const imgDelta = prev && prev.images !== files.images ? `\n- images: ${parseImageDoc(prev.images).images.length} → ${imageCount}` : "";
+      this.log(run.id, {
+        kind: "revision",
+        stage,
+        visit,
+        author: "decayharness",
+        body: `Revision ${rev.n}: ${firstLine(summary)}\n\n${delta}${imgDelta}`,
+        data: { n: rev.n, words: rev.words, sources: rev.sources, images: imageCount, valid: !!cur },
+      });
     } catch (err) {
-      this.log(run.id, { kind: "system", stage, body: `Auto-commit failed: ${(err as Error).message}` });
+      this.log(run.id, { kind: "system", stage, body: `Couldn't keep a revision: ${(err as Error).message}` });
+    }
+  }
+
+  /** The rules a check uses: the named check stage's, else the pipeline's first check stage's, else the defaults. */
+  rulesFor(p: Pipeline, stageId?: string): Partial<CheckRules> & { fail_on?: CheckRules["fail_on"] } {
+    const named = stageId ? p.stages[stageId] : undefined;
+    const st = (named?.type === "check" ? named : Object.values(p.stages).find((x) => x.type === "check")) as CheckStage | undefined;
+    return st ? { ...st.rules, fail_on: st.fail_on } : {};
+  }
+
+  /** Check a run's article (its folder, or a revision) with the site's vocabulary. */
+  async checkRun(run: Run, rules: Partial<CheckRules>, files?: { bundle: string; images: string }): Promise<CheckReport> {
+    const f = files ?? readArticle(run.workspace);
+    const parsed = parseBundleText(f.bundle).bundle;
+    return checkBundle({
+      bundle: f.bundle,
+      images: f.images,
+      seed: run.meta?.seed,
+      vocabulary: await this.vocabulary(),
+      rules,
+      subjects: run.meta?.subjects?.map((x) => x.name),
+      siteLinks: parsed ? await this.siteLinks(parsed) : undefined,
+    });
+  }
+
+  /** Look the bundle's outside links up on the Decaynet site (cached for ten minutes). */
+  async siteLinks(bundle: Bundle): Promise<Record<string, SiteLink> | undefined> {
+    const site = this.site();
+    if (!site) return undefined;
+    const targets = siteLinkTargets(bundle).slice(0, 40);
+    const out: Record<string, SiteLink> = {};
+    const norm = (x: unknown) => String(x ?? "").toLowerCase().replace(/&/g, " and ").replace(/[.,'’"()]/g, "").replace(/^the /, "").replace(/\s+/g, " ").trim();
+    const one = async (t: string) => {
+      const key = `${site}|${t}`;
+      const hit = this.linkCache.get(key);
+      if (hit && Date.now() - hit.at < VOCAB_TTL) return (out[t] = hit.v);
+      const slug = /^\[\[(.+)\]\]$/.exec(t)?.[1];
+      const q = slug ? slug.replace(/[-_]+/g, " ") : t;
+      try {
+        const res = await this.http(`${site}/api/search?q=${encodeURIComponent(q)}&limit=6`, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) return;
+        const rows = (await res.json()) as Record<string, unknown>[];
+        const match = rows.find((r) => (slug ? r.slug === slug : String(r.slug ?? "") === t.toLowerCase() || norm(r.name) === norm(t) || norm(r.matched_name) === norm(t)));
+        const v: SiteLink = {
+          found: !!match,
+          ...(match ? { slug: String(match.slug), kind: String(match.kind) } : {}),
+          candidates: rows.map((r) => ({ name: String(r.name ?? ""), slug: String(r.slug ?? ""), kind: String(r.kind ?? "") })),
+        };
+        this.linkCache.set(key, { at: Date.now(), v });
+        out[t] = v;
+      } catch {}
+    };
+    for (let i = 0; i < targets.length; i += 6) await Promise.all(targets.slice(i, i + 6).map(one));
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Where the subject is
+  // -------------------------------------------------------------------------
+
+  /** The run's place context (place.json in its folder), rebuilt from the bundle as it is now when asked. */
+  async placeFor(run: Run, rebuild = false, at?: string[]): Promise<Place | null> {
+    if (!run.workspace) return null;
+    const file = join(run.workspace, PLACE_JSON);
+    if (!rebuild && !at && existsSync(file)) {
+      try {
+        return JSON.parse(readFileSync(file, "utf8")) as Place;
+      } catch {}
+    }
+    const files = this.articleFiles(run);
+    const place = await buildPlace({ site: this.site(), http: this.http, bundle: parseBundleText(files.bundle).bundle ?? run.meta?.seed ?? { pages: [] }, subject: subjectsOf(run)[0], at });
+    if (!at) {
+      writeFileSync(file, JSON.stringify(place) + "\n");
+      writeFileSync(join(run.workspace, PLACE_FILE), formatPlace(place));
+      // Nothing to place and no site to ask: nothing worth saying.
+      if (!place.center && !place.site) return place;
+      this.log(run.id, {
+        kind: "system",
+        body:
+          place.center
+            ? `Placed the subject at ${place.center[1].toFixed(5)}, ${place.center[0].toFixed(5)} (${place.source})` +
+              (place.snapshots.length ? `, with what the site's map shows around it in ${place.snapshots.map((x) => x.at.slice(0, 4)).join(", ")}.` : ".") +
+              ` See ${PLACE_FILE}.`
+            : `Couldn't place the subject on the map: ${place.notes.join(" ")}`,
+      });
+    }
+    return place;
+  }
+
+  private placeText(run: Run): string | undefined {
+    try {
+      const place = JSON.parse(readFileSync(join(run.workspace, PLACE_JSON), "utf8")) as Place;
+      if (!place.center) return undefined;
+      const t = readFileSync(join(run.workspace, PLACE_FILE), "utf8");
+      return t.trim() ? truncateMiddle(t, 12_000) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async runCheckStage(run: Run, p: Pipeline, stageId: string, stage: CheckStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}`, `Checking ${BUNDLE_FILE} and ${IMAGES_FILE}`);
+    const report = await this.checkRun(run, { ...stage.rules, fail_on: stage.fail_on });
+    this.emitActivity(run.id, stageId, null, "output", null, formatReport(report, { max: 200 }));
+    if (l.signal?.forcedBy) {
+      this.log(run.id, { kind: "comment", stage: stageId, visit: visit.n, author: "human", outcome: l.signal.outcome, body: l.signal.summary, data: { forced: true } });
+      return l.signal.outcome;
+    }
+    const outcome = report.ok ? "pass" : "fail";
+    const last = this.store.revision(run.id);
+    const summary = { ok: report.ok, counts: report.counts, words: report.stats.words, sources: report.stats.sources, images: report.stats.images, revision: last?.n ?? null, ts: Date.now() };
+    this.setRun(run.id, { meta: { ...this.mustRun(run.id).meta, lastCheck: summary } });
+    this.log(run.id, {
+      kind: "check",
+      stage: stageId,
+      visit: visit.n,
+      author: title,
+      outcome,
+      body: formatReport(report, { max: 0 }),
+      data: { ...summary, stats: report.stats, findings: report.findings, failOn: stage.fail_on },
+    });
+    if (outcome === "fail") {
+      const blocking = report.findings.filter((f) => ["blocker", "major", "minor", "nit"].indexOf(f.severity) <= ["blocker", "major", "minor", "nit"].indexOf(stage.fail_on));
+      l.handoff = { kind: "review", todos: [], summary: `${title}: ${blocking.length} finding${blocking.length === 1 ? "" : "s"} to fix.`, findings: blocking };
+    }
+    return outcome;
+  }
+
+  // -------------------------------------------------------------------------
+  // The site's vocabulary, the format card, guides, the Decaynet site
+  // -------------------------------------------------------------------------
+
+  /** The Decaynet site's vocabulary (cached), or the built-in one. */
+  async vocabulary(refresh = false): Promise<Vocabulary> {
+    const url = this.settings.get().decaynetUrl;
+    if (!url) return DEFAULT_VOCABULARY;
+    if (!refresh && this.vocab && this.vocab.origin === url && Date.now() - (this.vocab.fetched ?? 0) < VOCAB_TTL) return this.vocab;
+    const cache = join(this.opts.dataDir, "vocabulary.json");
+    try {
+      const res = await this.http(`${url.replace(/\/+$/, "")}/api/vocabulary`, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      this.vocab = fromDecaynet(raw, url);
+      try {
+        await Bun.write(cache, JSON.stringify({ url, raw }, null, 1));
+      } catch {}
+      return this.vocab;
+    } catch (err) {
+      if (this.vocab?.origin === url) return this.vocab;
+      try {
+        const saved = JSON.parse(readFileSync(cache, "utf8")) as { url: string; raw: unknown };
+        if (saved.url === url) return (this.vocab = { ...fromDecaynet(saved.raw, url), fetched: Date.now() - VOCAB_TTL + 60_000 });
+      } catch {}
+      console.warn(`could not read the vocabulary of ${url} (${(err as Error).message}); using the built-in one`);
+      return DEFAULT_VOCABULARY;
+    }
+  }
+
+  /** How a bundle is written: given to every agent on its first turn, and as FORMAT.md. */
+  formatCard(): string {
+    const f = join(this.guidesDir(), "bundle-format.md");
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "Write the article as a Decaynet page bundle in bundle.json: { \"sources\": [...], \"pages\": [ { \"name\", \"kind\", \"summary\", \"from\", \"article\": { \"body\", \"status\": \"draft\" }, ... } ] }.";
+    }
+  }
+
+  guidesDir(): string {
+    return this.opts.guidesDir ?? resolve(import.meta.dir, "..", "..", "guides");
+  }
+
+  /** The pipeline's guides as text: files (relative to the pipelines folder, or the bundled guides) or inline text. */
+  guidesText(p: Pipeline): { title: string; text: string }[] {
+    return p.guides.map((g) => {
+      const looksLikeFile = /\.(md|markdown|txt)$/i.test(g.trim()) && !g.includes("\n");
+      if (!looksLikeFile) return { title: "House rules", text: g };
+      const candidates = isAbsolute(g) ? [g] : [resolve(this.pipelines.dir, g), resolve(this.guidesDir(), g), resolve(this.guidesDir(), g.replace(/^guides\//, ""))];
+      for (const c of candidates) {
+        if (existsSync(c)) return { title: g.replace(/^.*[\\/]/, "").replace(/\.\w+$/, ""), text: readFileSync(c, "utf8") };
+      }
+      return { title: g, text: `(The guide ${g} wasn't found next to the pipelines or in DecayHarness's guides folder.)` };
+    });
+  }
+
+  private site(): string | null {
+    const url = this.settings.get().decaynetUrl;
+    return url ? url.replace(/\/+$/, "") : null;
+  }
+
+  /** decay_search: pages on the Decaynet site by any name they've had. */
+  private async siteSearch(query: string, kinds: unknown): Promise<string> {
+    const site = this.site();
+    if (!site) return "No Decaynet site is configured (Settings › Decaynet site), so existing pages can't be searched. Refer to other pages by the name a reader would use.";
+    if (query.trim().length < 2) return "Give a `query` of at least two characters.";
+    const k = Array.isArray(kinds) ? kinds.map(String).join(",") : typeof kinds === "string" ? kinds : "";
+    try {
+      const res = await this.http(`${site}/api/search?q=${encodeURIComponent(query.trim())}&limit=12${k ? `&kinds=${encodeURIComponent(k)}` : ""}`, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return `The site answered ${res.status}.`;
+      const rows = (await res.json()) as Record<string, unknown>[];
+      if (!rows.length) return `No pages on ${site} match "${query}".`;
+      return (
+        `Pages on ${site} matching "${query}" (link to one by its slug, or put its slug on your page if it is the same subject):\n\n` +
+        rows.map((r) => `- **${r.name ?? r.label ?? r.title}** · ${r.kind ?? "?"} · slug \`${r.slug ?? "?"}\`${r.matched_name && r.matched_name !== r.name ? ` (as "${r.matched_name}")` : ""}`).join("\n")
+      );
+    } catch (err) {
+      return `Couldn't reach ${site}: ${(err as Error).message}`;
+    }
+  }
+
+  /** decay_page: an existing page as a bundle. */
+  private async sitePage(slug: string): Promise<string> {
+    const site = this.site();
+    if (!site) return "No Decaynet site is configured (Settings › Decaynet site).";
+    if (!slug.trim()) return "Give the page's `slug`.";
+    try {
+      const res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug.trim())}`, { signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) return `The site answered ${res.status} for "${slug}".`;
+      const text = JSON.stringify(await res.json(), null, 1);
+      return text.length > MAX_BUNDLE_IN_TOOL ? `${text.slice(0, MAX_BUNDLE_IN_TOOL)}\n… (cut at ${MAX_BUNDLE_IN_TOOL} characters)` : text;
+    } catch (err) {
+      return `Couldn't reach ${site}: ${(err as Error).message}`;
     }
   }
 
@@ -1389,7 +1732,7 @@ export class Engine {
     try {
       await this.backend.attachTools(run.workspace, `${base}/mcp/${run.id}`);
     } catch (err) {
-      this.log(run.id, { kind: "system", body: `Could not register Gauntlet tools with ${this.backend.name}: ${(err as Error).message}` });
+      this.log(run.id, { kind: "system", body: `Could not register DecayHarness tools with ${this.backend.name}: ${(err as Error).message}` });
     }
   }
 
@@ -1432,168 +1775,342 @@ export class Engine {
   }
 
   // -------------------------------------------------------------------------
-  // Merge runs (in the repository itself)
+  // Batches: many articles at once
   // -------------------------------------------------------------------------
 
-  /**
-   * A merge run works in the repository's own checkout, on the target branch,
-   * with no uncommitted changes. If that isn't so, ask the human what to do
-   * (suggesting a switch to the target) and wait.
-   */
-  private async readyForMerge(runId: string, l: LiveRun): Promise<boolean> {
-    for (;;) {
-      const run = this.mustRun(runId);
-      const target = run.meta?.merge?.target;
-      if (!target) return true;
-      const current = await currentBranch(run.repo);
-      const dirty = await trackedChanges(run.repo);
-      if (current === target && !dirty.length) {
-        const head = (await git(run.repo, ["rev-parse", "HEAD"])).out.trim();
-        const meta: RunMeta = { ...run.meta, merge: { ...run.meta!.merge!, rollback: run.meta?.merge?.rollback ?? head } };
-        if (!run.meta?.merge?.rollback) this.log(runId, { kind: "system", body: `Repository ready on \`${target}\` at ${head.slice(0, 7)}. To undo this merge later: \`git reset --hard ${head.slice(0, 10)}\`.` });
-        this.setRun(runId, { meta, baseCommit: run.meta?.merge?.rollback ?? head, status: "running" });
-        return true;
+  async createBatch(input: CreateBatch): Promise<{ batch: Batch; runs: Run[]; errors: string[] }> {
+    const name = input.name.trim() || `Batch of ${input.items.length}`;
+    if (input.items.length > 500) throw new Error("a batch can have at most 500 articles; split it");
+    // Validate the pipeline (and its models) once, before anything is made.
+    const { pipeline } = this.snapshot(this.pipelines.read(input.pipelineId), input.model ? { model: input.model, variant: input.variant } : {});
+    await this.checkModels(pipeline);
+    const now = Date.now();
+    const style: BatchStyle = input.style ?? "parallel";
+    if (style !== "orchestrated" && !input.items.length) throw new Error("a batch needs at least one article");
+    if (style === "orchestrated" && !Object.values(pipeline.stages).some((x) => x.type === "agent" && x.role === "orchestrator"))
+      throw new Error(`"${pipeline.name}" has no orchestrator stage; pick an orchestrator pipeline for an orchestrated batch`);
+    const batch = this.store.insertBatch({ id: newId(), name, pipelineId: input.pipelineId, style, notes: input.notes?.trim() ?? "", created: now, updated: now });
+    this.bus.emit({ type: "batch", batch });
+    const runs: Run[] = [];
+    const errors: string[] = [];
+    const notes = batch.notes ? `\n\n## Notes for this batch\n\n${batch.notes}` : "";
+    if (style !== "parallel") {
+      const subjects = input.items.map((it) => it.subject ?? { name: it.title });
+      const seeds = input.items.filter((it) => it.seed).map((it) => it.seed);
+      const list = input.items.map((it, k) => `### ${k + 1}. ${it.title}\n\n${it.issue?.trim() || "_(No brief.)_"}`).join("\n\n");
+      const issue =
+        style === "together"
+          ? `Write ${input.items.length} Decaynet article${input.items.length === 1 ? "" : "s"}, one page each, in this one bundle. Link them to each other where they're related.\n\n${list}${notes}`
+          : `${batch.notes || `Decide which Decaynet articles "${name}" needs, and start a run for each.`}${input.items.length ? `\n\n## Suggested subjects\n\nStart these with \`decay_spawn\` (\`suggestion\`: its number), plus any others the topic needs.\n\n${list}` : ""}`;
+      try {
+        runs.push(
+          await this.createRun({
+            pipelineId: input.pipelineId,
+            title: name,
+            issue,
+            model: input.model,
+            variant: input.variant,
+            deferred: true,
+            batchId: batch.id,
+            ...(style === "together"
+              ? { subjects, seed: seeds.length ? mergeBundles(seeds).bundle : undefined }
+              : { meta: input.items.length ? { suggestions: input.items } : null }),
+          }),
+        );
+      } catch (err) {
+        errors.push(`${name}: ${(err as Error).message}`);
       }
-      const problems = [
-        current !== target ? `it is on **${current ?? "a detached HEAD"}**, not \`${target}\`` : "",
-        dirty.length ? `it has uncommitted changes in ${dirty.length} file${dirty.length > 1 ? "s" : ""} (${dirty.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${dirty.length > 5 ? ", …" : ""})` : "",
-      ].filter(Boolean);
-      const ask =
-        this.store.openAsks(runId, "workspace")[0] ??
-        this.store.addAsk({
-          id: newId(),
-          runId,
-          stage: run.stage ?? "merge",
-          kind: "workspace",
-          title: `Get ${run.repo} ready to merge into ${target}`,
-          body:
-            `This merge runs in your repository at \`${run.repo}\`, but ${problems.join(" and ")}. ` +
-            (dirty.length
-              ? `Stash the changes and switch to \`${target}\` (suggested), or fix it yourself and check again.`
-              : `Switch to \`${target}\` (suggested), or fix it yourself and check again.`),
-          data: { current, target, dirty, suggested: dirty.length ? "stash" : "switch" },
-        });
-      this.bus.emit({ type: "ask", ask });
+      if (input.start) await this.startBatch(batch.id);
+      return { batch, runs: runs.map((r) => this.mustRun(r.id)), errors };
+    }
+    for (const it of input.items) {
+      try {
+        const issue = `${it.issue?.trim() ?? ""}${notes}`.trim();
+        runs.push(
+          await this.createRun({
+            pipelineId: input.pipelineId,
+            title: it.title,
+            issue,
+            model: input.model,
+            variant: input.variant,
+            deferred: true,
+            batchId: batch.id,
+            seed: it.seed,
+            seedImages: it.seedImages,
+            subjects: it.subject ? [it.subject] : undefined,
+          }),
+        );
+      } catch (err) {
+        errors.push(`${it.title}: ${(err as Error).message}`);
+      }
+    }
+    if (input.start) await this.startBatch(batch.id);
+    return { batch, runs: runs.map((r) => this.mustRun(r.id)), errors };
+  }
+
+  /** Queue every not-yet-started run of a batch for a slot. */
+  async startBatch(batchId: string): Promise<number> {
+    if (!this.store.getBatch(batchId)) throw new Error("batch not found");
+    let n = 0;
+    for (const r of this.store.runsInBatch(batchId)) {
+      if (r.status !== "queued" || r.meta?.autoStart) continue;
+      this.setRun(r.id, { meta: { ...r.meta, autoStart: true } });
+      this.log(r.id, { kind: "system", body: "Queued to start with its batch; it starts as soon as a slot is free." });
+      n++;
+    }
+    await this.pump();
+    return n;
+  }
+
+  async cancelBatch(batchId: string): Promise<number> {
+    let n = 0;
+    for (const r of this.store.runsInBatch(batchId)) {
+      if (TERMINAL.includes(r.status)) continue;
+      await this.cancel(r.id);
+      n++;
+    }
+    return n;
+  }
+
+  /** A fresh run, in the same batch, for every failed or cancelled one (which leaves the batch). */
+  async rerunFailed(batchId: string, start = true): Promise<Run[]> {
+    const batch = this.store.getBatch(batchId);
+    if (!batch) throw new Error("batch not found");
+    const out: Run[] = [];
+    for (const r of this.store.runsInBatch(batchId)) {
+      if (r.status !== "failed" && r.status !== "cancelled") continue;
+      const o = this.overridesOf(r);
+      const fresh = await this.createRun({
+        pipelineId: r.pipelineId,
+        title: r.title,
+        issue: r.issue,
+        model: o.model,
+        variant: o.variant,
+        vars: o.vars,
+        deferred: true,
+        batchId,
+        seed: r.meta?.seed,
+        seedImages: r.meta?.seedImages,
+        subjects: r.meta?.subjects,
+        meta: r.meta?.suggestions ? { suggestions: r.meta.suggestions } : null,
+      });
+      this.setRun(r.id, { batchId: null });
+      this.log(r.id, { kind: "system", body: `Re-run as ${fresh.id}; this run left the batch "${batch.name}".` });
+      this.log(fresh.id, { kind: "system", body: `A re-run of ${r.id} (${r.status}${r.error ? `: ${r.error}` : ""}).` });
+      out.push(fresh);
+    }
+    if (start) await this.startBatch(batchId);
+    return out.map((r) => this.mustRun(r.id));
+  }
+
+  // -------------------------------------------------------------------------
+  // Orchestrators: an agent that starts the articles itself
+  // -------------------------------------------------------------------------
+
+  private async spawnChild(run: Run, stage: AgentStage, args: Record<string, unknown>): Promise<string> {
+    const kids = this.store.children(run.id);
+    if (kids.length >= stage.max_children) return `You've started ${kids.length} articles, the most this stage allows (max_children ${stage.max_children}).`;
+    const suggestions = run.meta?.suggestions ?? [];
+    const pick = args.suggestion !== undefined ? suggestions[Number(args.suggestion) - 1] : undefined;
+    if (args.suggestion !== undefined && !pick) return `There's no suggestion ${args.suggestion}; there are ${suggestions.length}.`;
+    const title = String(args.title ?? pick?.title ?? "").trim();
+    if (!title) return "Give the article's `title` (its subject), or a `suggestion` number.";
+    const dup = kids.find((k) => k.title.toLowerCase() === title.toLowerCase() && k.status !== "failed" && k.status !== "cancelled");
+    if (dup) return `You already started "${dup.title}" (${dup.id}, ${dup.status}).`;
+    const pipelineId = String(args.pipeline ?? stage.child_pipeline ?? "article");
+    if (!this.pipelines.exists(pipelineId)) return `There's no "${pipelineId}" pipeline. Pipelines: ${this.pipelines.list().map((x) => x.id).join(", ")}.`;
+    let seed: unknown = pick?.seed;
+    const slug = String(args.slug ?? "").trim();
+    if (slug) {
+      const site = this.site();
+      if (!site) return "There's no Decaynet site configured, so an existing page can't be read; leave out `slug`.";
+      try {
+        const res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(20_000) });
+        if (!res.ok) return `The site answered ${res.status} for "${slug}".`;
+        const b = asBundle(await res.json());
+        if (!b.pages.length) return `The site has no page "${slug}".`;
+        seed = b;
+      } catch (err) {
+        return `Couldn't read "${slug}" from the site: ${(err as Error).message}`;
+      }
+    }
+    let batchId = run.batchId;
+    if (!batchId) {
+      const now = Date.now();
+      const b = this.store.insertBatch({ id: newId(), name: run.title, pipelineId: run.pipelineId, style: "orchestrated", notes: "", created: now, updated: now });
+      this.bus.emit({ type: "batch", batch: b });
+      this.setRun(run.id, { batchId: b.id });
+      batchId = b.id;
+    }
+    const brief = String(args.brief ?? "").trim();
+    const kind = String(args.kind ?? pick?.subject?.kind ?? "").trim() || undefined;
+    const address = String(args.address ?? pick?.subject?.address ?? "").trim() || undefined;
+    const o = this.overridesOf(run);
+    try {
+      const child = await this.createRun({
+        pipelineId,
+        title,
+        issue: [pick?.issue, brief, `_Started by the orchestrator of "${run.title}"._`].filter(Boolean).join("\n\n"),
+        model: o.model,
+        variant: o.variant,
+        batchId,
+        seed,
+        subjects: [{ name: title, ...(kind ? { kind } : {}), ...(address ? { address } : {}) }],
+        meta: { parentRunId: run.id },
+      });
+      this.log(run.id, { kind: "system", body: `Started the article **${title}** (${child.id}, ${pipelineId}).` });
+      return `Started "${title}" as run ${child.id} with the ${pipelineId} pipeline: ${child.status === "running" ? "it's working now" : "it's queued for a free slot"}. Start the others you need, then call decay_wait.`;
+    } catch (err) {
+      return `Couldn't start "${title}": ${(err as Error).message}`;
+    }
+  }
+
+  /** What the articles an orchestrator started are doing (markdown), or undefined if none. */
+  childrenStatus(runId: string): string | undefined {
+    const kids = this.store.children(runId);
+    if (!kids.length) return undefined;
+    const row = (k: Run) => {
+      const c = k.meta?.lastCheck;
+      const check = c ? ` · check ${c.ok ? "passes" : "fails"} (${c.words} words, ${c.sources} sources${c.counts.major || c.counts.blocker ? `, ${c.counts.blocker + c.counts.major} serious findings` : ""})` : "";
+      const rev = this.store.revision(k.id);
+      return `- \`${k.id}\` **${k.title}** · ${k.status}${k.stage && !TERMINAL.includes(k.status) ? ` at ${k.stage}` : ""}${rev ? ` · revision ${rev.n}, ${rev.words} words` : ""}${check}${k.error ? ` · ${k.error}` : ""}`;
+    };
+    const done = kids.filter((k) => TERMINAL.includes(k.status)).length;
+    return `## Your articles (${done} of ${kids.length} finished)\n\n${kids.map(row).join("\n")}`;
+  }
+
+  private readChild(runId: string, childId: string): string {
+    const kid = this.store.children(runId).find((k) => k.id === childId || k.title.toLowerCase() === childId.toLowerCase());
+    if (!kid) return `"${childId}" isn't one of your articles. decay_runs lists them.`;
+    const f = this.articleFiles(kid);
+    if (f.source === "none") return `"${kid.title}" has no article yet (${kid.status}).`;
+    return `# ${kid.title} (${kid.status})\n\n\`\`\`json\n${truncateMiddle(f.bundle.trim(), MAX_BUNDLE_IN_TOOL)}\n\`\`\`${f.images.trim() ? `\n\nImages:\n\n${truncateMiddle(f.images.trim(), 6000)}` : ""}`;
+  }
+
+  /**
+   * An orchestrator waits (its run shows "waiting", so its slot goes to its
+   * articles) until all of them, or the next one, finish. Returns the news.
+   */
+  private async waitForChildren(runId: string, mode: "all" | "any", l: LiveRun): Promise<string> {
+    const finished = () => new Set(this.store.children(runId).filter((k) => TERMINAL.includes(k.status)).map((k) => k.id));
+    const before = finished();
+    const ready = () => {
+      const kids = this.store.children(runId);
+      const active = kids.filter((k) => !TERMINAL.includes(k.status));
+      if (!active.length) return true;
+      return mode === "any" && kids.some((k) => TERMINAL.includes(k.status) && !before.has(k.id));
+    };
+    if (!ready()) {
+      const wait = deferred<void>();
+      l.childWait = { ready, wait };
       this.setRun(runId, { status: "waiting" });
-      const wait = deferred<string>();
-      l.workspaceAsk = { askId: ask.id, wait };
-      const onAbort = () => wait.resolve("__aborted__");
+      const onAbort = () => wait.resolve();
       l.abort.signal.addEventListener("abort", onAbort, { once: true });
-      const choice = await wait.promise;
+      if (ready()) wait.resolve();
+      await wait.promise;
       l.abort.signal.removeEventListener("abort", onAbort);
-      l.workspaceAsk = undefined;
-      if (choice === "__aborted__") {
-        this.store.discardOpenVisits(runId);
-        l.abort = new AbortController();
-        return false;
-      }
-      const done = this.store.resolveAsk(ask.id, choice);
-      if (done) this.bus.emit({ type: "ask", ask: done });
-      if (choice === "cancel") {
-        this.log(runId, { kind: "system", body: "Merge cancelled before it started." });
-        this.setRun(runId, { status: "cancelled" });
-        await this.detachTools(this.mustRun(runId));
-        return false;
-      }
-      if (choice === "switch" || choice === "stash") {
-        const r = await checkoutBranch(run.repo, target, choice === "stash" ? `gauntlet: before merging into ${target} (${runId})` : undefined);
-        this.log(runId, { kind: "system", body: r.ok ? r.message : `Couldn't get the repository ready: ${r.message}` });
-      }
-      // "recheck" (or after switching): loop and look again.
+      l.childWait = undefined;
+      if (l.abort.signal.aborted) throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+      this.setRun(runId, { status: "running" });
     }
+    const stuck = this.store.children(runId).filter((k) => k.status === "waiting" || k.status === "paused");
+    return [
+      this.childrenStatus(runId) ?? "",
+      stuck.length ? `${stuck.length} article${stuck.length === 1 ? " is" : "s are"} waiting on a human (a question or an approval); they continue once answered.` : "",
+      "Read any of them with decay_read; start more with decay_spawn; wait again with decay_wait; finish with decay_done.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  /** decay_nearby: what the site's map shows around a point (or the subject) in a year. */
+  private async nearby(run: Run, args: Record<string, unknown>): Promise<string> {
+    if (!this.site()) return "No Decaynet site is configured (Settings › Decaynet site), so the surroundings can't be looked up.";
+    const year = String(args.year ?? args.at ?? "").trim();
+    const at = /^\d{4}$/.test(year) ? [`${year}-07-01`] : /^\d{4}-\d{2}-\d{2}$/.test(year) ? [year] : undefined;
+    const lon = Number(args.lon);
+    const lat = Number(args.lat);
+    const radius = Math.min(1000, Math.max(30, Number(args.radius) || 200));
+    const bundle = Number.isFinite(lon) && Number.isFinite(lat) && args.lon !== undefined ? { pages: [{ name: "the point you asked about", shapes: [{ role: "point", geometry: { type: "Point", coordinates: [lon, lat] } }] }] } : (parseBundleText(this.articleFiles(run).bundle).bundle ?? { pages: [] });
+    const place = await buildPlace({ site: this.site(), http: this.http, bundle, subject: subjectsOf(run)[0], radius, at });
+    return formatPlace(place);
+  }
+
+  // -------------------------------------------------------------------------
+  // Exports: finished articles as one Decaynet import file
+  // -------------------------------------------------------------------------
+
+  /** A run's article now: its folder, or its last revision when the folder is gone. */
+  articleFiles(run: Run, rev?: number): { bundle: string; images: string; revision: number | null; source: "folder" | "revision" | "none" } {
+    if (rev !== undefined) {
+      const r = this.store.revision(run.id, rev);
+      if (!r) throw new Error(`run ${run.id} has no revision ${rev}`);
+      return { bundle: r.bundle, images: r.images, revision: r.n, source: "revision" };
+    }
+    const files = readArticle(run.workspace);
+    const last = this.store.revision(run.id);
+    if (files.exists) return { bundle: files.bundle, images: files.images, revision: last && last.bundle === files.bundle ? last.n : null, source: "folder" };
+    if (last) return { bundle: last.bundle, images: last.images, revision: last.n, source: "revision" };
+    return { bundle: "", images: "", revision: null, source: "none" };
+  }
+
+  /** A human edits the article: the files are written and kept as a revision. */
+  saveArticle(runId: string, files: { bundle?: string; images?: string }, note?: string): Run {
+    const run = this.mustRun(runId);
+    if (!run.workspace) throw new Error("the run hasn't started, so it has no article folder yet");
+    if (files.bundle !== undefined) {
+      const parsed = parseBundleText(files.bundle);
+      if (!parsed.bundle) throw new Error(`the bundle is ${parsed.error}`);
+      writeFileSync(join(run.workspace, BUNDLE_FILE), files.bundle.endsWith("\n") ? files.bundle : files.bundle + "\n");
+    }
+    if (files.images !== undefined) writeFileSync(join(run.workspace, IMAGES_FILE), files.images.trim() ? files.images.trim() + "\n" : "");
+    this.snapshotRevision(run, note?.trim() || "Edited by hand", "human", null);
+    return this.mustRun(runId);
   }
 
   /**
-   * A merge task: a run of the merge pipeline, in the repository itself, that
-   * merges `branches` into `target`. Its issue says what each branch's run was for.
+   * Several runs' articles as one bundle for Decaynet's importer: pages listed
+   * together, the same source (by title) once, clashing keys told apart.
    */
-  async createMergeRun(input: CreateMergeRun): Promise<Run> {
-    const repo = resolve(input.repo || this.opts.defaultRepo || process.cwd());
-    if (!(await isGitRepo(repo))) throw new Error(`${repo} is not a git repository`);
-    if ((await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${input.target}`])).code !== 0) throw new Error(`target branch "${input.target}" does not exist`);
-    const names: string[] = [];
-    for (const b of input.branches) {
-      if (!b.branch || names.includes(b.branch)) continue;
-      if (b.branch === input.target) throw new Error("the target can't also be merged into itself");
-      if ((await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${b.branch}`])).code !== 0) throw new Error(`branch "${b.branch}" does not exist`);
-      names.push(b.branch);
-    }
-    if (!names.length) throw new Error("choose at least one branch to merge");
-    const runs = await this.merges.associate(repo, names);
-    const branches: MergeBranch[] = names.map((name) => {
-      const given = input.branches.find((b) => b.branch === name)?.runId;
-      const run = (given ? this.store.getRun(given) : undefined) ?? runs.find((r) => r.branch === name);
-      return { branch: name, runId: run?.id ?? null, title: run?.title ?? name };
-    });
-    const pipelineId = input.pipelineId || "merge";
-    if (!this.pipelines.exists(pipelineId)) throw new Error(`there is no "${pipelineId}" pipeline to run merges with; create one (see the bundled merge.yaml) or pick another`);
-    return this.createRun({
-      pipelineId,
-      title: input.title?.trim() || `Merge ${branches.length === 1 ? `"${branches[0]!.title}"` : `${branches.length} branches`} into ${input.target}`,
-      issue: mergeIssue(this.store, input.target, branches),
-      repo,
-      kind: "merge",
-      model: input.model,
-      variant: input.variant,
-      vars: { target: input.target, branches: branches.map((b) => `- ${b.branch}`).join("\n") },
-      meta: { merge: { target: input.target, branches, push: input.push ?? "off" } },
-      sequenceId: input.sequenceId,
-      phase: input.phase,
-      deferred: input.deferred,
-    });
-  }
-
-  /** The human chose how to get the repository ready for a merge run. */
-  answerWorkspace(askId: string, choice: "switch" | "stash" | "recheck" | "cancel"): Ask {
-    const ask = this.store.getAsk(askId);
-    if (!ask || ask.kind !== "workspace" || ask.resolved) throw new Error("no open repository check");
-    const l = this.live.get(ask.runId);
-    if (!l?.workspaceAsk || l.workspaceAsk.askId !== askId) throw new Error("that merge isn't waiting (is the run paused?)");
-    l.workspaceAsk.wait.resolve(choice);
-    return ask;
-  }
-
-  /** Check every branch really is merged, then push if asked. Returns false if the merge is incomplete. */
-  private async finishMerge(run: Run): Promise<boolean> {
-    const m = run.meta?.merge;
-    if (!m) return true;
-    const merged: string[] = [];
-    const missing: string[] = [];
-    for (const b of m.branches) {
-      const r = await git(run.repo, ["merge-base", "--is-ancestor", `refs/heads/${b.branch}`, "HEAD"]);
-      (r.code === 0 ? merged : missing).push(b.branch);
-    }
-    const onTarget = (await currentBranch(run.repo)) === m.target;
-    let meta: RunMeta = { ...run.meta, merge: { ...m, merged, missing } };
-    if (missing.length || !onTarget) {
-      const why = !onTarget ? `the repository is no longer on \`${m.target}\`` : `not merged into \`${m.target}\`: ${missing.map((x) => `\`${x}\``).join(", ")}`;
-      this.log(run.id, { kind: "system", outcome: "failure", body: `Merge incomplete: ${why}.` });
-      this.setRun(run.id, { meta, error: `merge incomplete: ${why.replace(/`/g, "")}` });
-      return false;
-    }
-    this.log(run.id, { kind: "system", outcome: "success", body: `Verified: all ${merged.length} branch${merged.length > 1 ? "es are" : " is"} merged into \`${m.target}\`.` });
-    if (m.push === "upstream") {
-      const pushed = await pushTarget(run.repo, m.target, `gauntlet/merged-${m.target.replace(/[^A-Za-z0-9._-]+/g, "-")}-${run.id.slice(-6)}`);
-      meta = { ...meta, merge: { ...meta.merge!, pushed } };
-      this.log(run.id, { kind: "system", outcome: pushed.ok ? "success" : "failure", body: pushed.message });
-    }
-    this.setRun(run.id, { meta });
-    return true;
-  }
-
-  /** Runs whose branch reached a target: via a merge run, or a legacy merge job. */
-  mergedRuns(): Map<string, RunMerge> {
-    const out = this.merges.mergedRuns();
-    for (const r of this.store.listRuns(1000)) {
-      const m = r.meta?.merge;
-      if (r.kind !== "merge" || r.status !== "succeeded" || !m?.merged) continue;
-      for (const b of m.branches) {
-        if (!b.runId || !m.merged.includes(b.branch)) continue;
-        const prev = out.get(b.runId);
-        if (!prev || !prev.applied || prev.when < r.updated) out.set(b.runId, { mergeId: r.id, target: m.target, applied: true, when: r.updated, via: "run" });
+  exportBundle(runIds: string[]): { bundle: Bundle; notes: string[]; skipped: { runId: string; title: string; why: string }[] } {
+    const inputs: Bundle[] = [];
+    const skipped: { runId: string; title: string; why: string }[] = [];
+    for (const id of runIds) {
+      const run = this.store.getRun(id);
+      if (!run) {
+        skipped.push({ runId: id, title: id, why: "no such run" });
+        continue;
       }
+      const f = this.articleFiles(run);
+      if (f.source === "none") {
+        skipped.push({ runId: id, title: run.title, why: "no article yet" });
+        continue;
+      }
+      const parsed = parseBundleText(f.bundle);
+      if (!parsed.bundle) {
+        skipped.push({ runId: id, title: run.title, why: parsed.error ?? "unreadable" });
+        continue;
+      }
+      inputs.push(parsed.bundle);
     }
-    return out;
+    const { bundle, notes } = mergeBundles(inputs, { site: this.settings.get().siteName });
+    return { bundle, notes, skipped };
+  }
+
+  /** The runs' images files as one markdown file, a section per article. */
+  exportImages(runIds: string[]): string {
+    const parts: string[] = [];
+    for (const id of runIds) {
+      const run = this.store.getRun(id);
+      if (!run) continue;
+      const f = this.articleFiles(run);
+      const b = parseBundleText(f.bundle).bundle;
+      const name = b?.pages[0] ? pageName(b.pages[0]) : run.title;
+      const slug = b?.pages[0]?.slug;
+      const body = f.images.trim().replace(/^## /gm, "### ");
+      parts.push(`## ${name}${slug ? ` (\`${slug}\`)` : ""}\n\n${body || "_No images._"}`);
+    }
+    return `# Images\n\n${parts.join("\n\n")}\n`;
   }
 
   // -------------------------------------------------------------------------
@@ -1614,12 +2131,15 @@ export class Engine {
   }
 
   updateSettings(patch: Partial<Record<keyof Settings, unknown>>): Settings {
+    const before = this.settings.get();
     const settings = this.settings.update(patch);
     this.bus.emit({ type: "settings", settings });
+    if (settings.decaynetUrl !== before.decaynetUrl) this.vocab = null;
+    if ((settings.maxConcurrent ?? DEFAULT_CONCURRENCY) > (before.maxConcurrent ?? DEFAULT_CONCURRENCY)) void this.pump();
     return settings;
   }
 
-  /** Which model a stage runs on: the stage's own, else the pipeline's, else Gauntlet's default. */
+  /** Which model a stage runs on: the stage's own, else the pipeline's, else DecayHarness's default. */
   modelFor(p: Pipeline, stage: AgentStage): { model?: string; variant?: string } {
     if (stage.model) return { model: stage.model, variant: stage.variant };
     if (p.opencode.model) return { model: p.opencode.model, variant: stage.variant ?? p.opencode.variant };
@@ -1704,7 +2224,7 @@ export class Engine {
       kind: e.kind,
       stage: e.stage ?? null,
       visit: e.visit ?? null,
-      author: e.author ?? "gauntlet",
+      author: e.author ?? "decayharness",
       outcome: e.outcome ?? null,
       body: e.body,
       data: e.data ?? null,
@@ -1714,8 +2234,14 @@ export class Engine {
   }
 
   private setRun(runId: string, patch: Partial<Run>): Run {
+    const before = patch.status ? this.store.getRun(runId)?.status : undefined;
     const run = this.store.updateRun(runId, patch);
     this.bus.emit({ type: "run", run });
+    // A slot came free: start the next queued run.
+    if (before === "running" && patch.status && patch.status !== "running") queueMicrotask(() => void this.pump());
+    // An orchestrator waiting on its articles: is that enough?
+    const parent = patch.status && run.meta?.parentRunId ? this.live.get(run.meta.parentRunId) : undefined;
+    if (parent?.childWait?.ready()) parent.childWait.wait.resolve();
     return run;
   }
 
@@ -1760,6 +2286,7 @@ export function parseFindings(raw: unknown): Finding[] {
         severity: sev.has(String(o.severity)) ? (o.severity as Finding["severity"]) : "major",
         issue,
         file: o.file ? String(o.file) : undefined,
+        path: o.path ? String(o.path) : undefined,
         line: Number.isFinite(Number(o.line)) && o.line !== undefined && o.line !== null ? Number(o.line) : undefined,
         suggestion: o.suggestion ? String(o.suggestion) : undefined,
       };
@@ -1839,6 +2366,15 @@ export function parseSteps(raw: unknown): string[] {
 function firstLine(s: string): string {
   const l = s.trim().split("\n")[0] ?? "";
   return l.length > 72 ? l.slice(0, 69) + "…" : l;
+}
+
+/** A run's subjects: the ones it was given, or its title. */
+function subjectsOf(run: Run): Subject[] {
+  return run.meta?.subjects?.length ? run.meta.subjects : [{ name: run.title }];
+}
+
+function subjectItem(s: Subject): string {
+  return `Write the page for **${s.name}**${s.kind ? ` (${s.kind})` : ""}${s.address ? ` at ${s.address}` : ""}${s.notes ? `. Known so far: ${s.notes}` : ""}.`;
 }
 
 /** Sortable, URL-safe id: time prefix + randomness. */

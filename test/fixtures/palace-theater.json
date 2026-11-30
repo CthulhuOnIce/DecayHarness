@@ -1,0 +1,288 @@
+{
+  "decaynet_bundle": 1,
+  "exported": "2026-11-28T19:29:08.612Z",
+  "site": "Decaynet NWI",
+  "sources": [
+    {
+      "key": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+      "id": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+      "title": "OpenHistoricalMap (retrieved 2026-11-01)",
+      "kind": "website",
+      "publisher": "OpenHistoricalMap contributors",
+      "url": "https://www.openhistoricalmap.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.37589, 41.55123, -87.29407, 41.60766]."
+    },
+    {
+      "key": "896655fb-8b8a-42f2-b9b1-14fef5d006d3",
+      "id": "896655fb-8b8a-42f2-b9b1-14fef5d006d3",
+      "title": "Palace Theater: An Eerily Beautiful Abandoned Relic of Gary, Indiana",
+      "kind": "newspaper",
+      "publisher": "Places That Were",
+      "url": "https://www.placesthatwere.com/2017/03/palace-theater-abandoned-gary-indiana.html?m=1",
+      "archive_url": "https://web.archive.org/web/20261103144814/https://www.placesthatwere.com/2017/03/palace-theater-abandoned-gary-indiana.html?m=1"
+    },
+    {
+      "key": "127c5744-3627-4472-bec9-fea9e3bbe823",
+      "id": "127c5744-3627-4472-bec9-fea9e3bbe823",
+      "title": "Wikidata (retrieved 2026-11-02)",
+      "kind": "website",
+      "publisher": "Wikimedia Foundation",
+      "url": "https://www.wikidata.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.34656, 41.59631, -87.32905, 41.59994]."
+    },
+    {
+      "key": "18f026df-ca10-4506-af77-d4b32f9e24a9",
+      "id": "18f026df-ca10-4506-af77-d4b32f9e24a9",
+      "title": "Wikidata (retrieved 2026-11-01)",
+      "kind": "website",
+      "publisher": "Wikimedia Foundation",
+      "url": "https://www.wikidata.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.37589, 41.55123, -87.29407, 41.60766]."
+    }
+  ],
+  "pages": [
+    {
+      "id": "fbab227c-3be5-43ad-9257-77094a4971da",
+      "slug": "palace-theater",
+      "name": "Palace Building",
+      "kind": "building",
+      "summary": "Mixed-use development notably occupied by the Palace Theater",
+      "from": "1925",
+      "article": {
+        "body": "The **Palace Building** is a historic mixed-use commercial structure located in downtown Gary, Indiana, at Broadway and East 8th Avenue. Although commonly associated with the **Palace Theater**, the building itself was designed as a larger commercial and residential complex containing retail storefronts, apartments, and entertainment space.\n\n## History\n\nThe Palace Building was constructed during Gary's economic boom of the 1920s. Its centerpiece, the Palace Theater, opened on October 30, 1925, and quickly became one of the city's principal entertainment venues.\n\nThe overall development extended beyond the theater itself. Historical redevelopment documents describe the property as including street-level commercial space and upper-floor residential apartments. A 1987 redevelopment proposal specifically referenced renovation of the theater, adjacent storefronts, restaurants, and **27 apartments** within the building.[cite:1e57b956-c4e9-41ed-927c-12c92eb3c2cf]\n\nThe Palace Theater ceased operations on January 3, 1972. As downtown Gary declined in the following decades, the remainder of the building gradually fell vacant and deteriorated.[cite:24f9690c-0296-4786-91b7-3d04e324af3a]\n\n## Architecture\n\nThe Palace Building occupies a substantial portion of the block fronting Broadway. The structure historically combined:\n\n- The Palace Theater auditorium and lobby.\n- Ground-floor retail storefronts.\n- Upper-floor residential apartments.\n- Additional commercial space associated with the theater operation.\n\nIts surviving Broadway façade remains one of the most recognizable historic architectural elements in downtown Gary.\n\n## Redevelopment\n\nIn the 2020s, the City of Gary selected redevelopment proposals for the site. Plans called for preservation of portions of the historic façade while replacing or redeveloping deteriorated sections of the structure as **Palace Lofts**, a mixed-income residential and commercial development.[cite:faea8a79-3b98-438b-a047-00e74494ecba]\n\nProposals described a project of approximately 250 housing units with ground-floor commercial space, intended to support the revitalization of downtown Gary.\n\n\n3. Preserve Indiana, \"Palace Theatre, Gary, Indiana\":\n   ",
+        "status": "needs_sources"
+      },
+      "conditions": [
+        {
+          "status": "declining",
+          "from": "1950s",
+          "until": "1972"
+        },
+        {
+          "status": "restored",
+          "description": "Renovated for Miss USA: Posters installed and fake interior installed behind windows. This is when \"Jackson Five Tonite\" is laid on the Marquis.",
+          "from": "2002",
+          "until": "2003",
+          "confidence": "approximate",
+          "note": "miss usa renovation"
+        },
+        {
+          "status": "repurposed",
+          "from": "1972-01-03",
+          "until": "1976"
+        },
+        {
+          "status": "active",
+          "from": "1925",
+          "until": "1950s"
+        },
+        {
+          "status": "abandoned",
+          "from": "1976",
+          "until": "2002"
+        },
+        {
+          "status": "abandoned",
+          "from": "2003"
+        }
+      ],
+      "facts": [
+        {
+          "key": "wikidata",
+          "value": "Q7126191",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        },
+        {
+          "key": "architect",
+          "value": "John Eberson",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        },
+        {
+          "key": "website",
+          "value": "https://cinematreasures.org/theaters/3136"
+        },
+        {
+          "key": "website",
+          "value": "https://www.historictheatrephotos.com/Atmospheric/Palace-Gary.aspx"
+        }
+      ],
+      "links": [
+        {
+          "predicate": "depicts",
+          "target": "image-palace-theater-d9608",
+          "direction": "in",
+          "confidence": "speculative",
+          "source": "127c5744-3627-4472-bec9-fea9e3bbe823"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-theater-interior-2010s-2010-8205d0",
+          "direction": "in",
+          "from": "2010s",
+          "until": "2010s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-theater-back-seats-2008-2c279d",
+          "direction": "in",
+          "from": "2008",
+          "until": "2008"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-theatre-vestibule-2008-6bff52",
+          "direction": "in",
+          "from": "2008",
+          "until": "2008"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-gary-auditorium-1920s-1920-59d129",
+          "direction": "in",
+          "from": "1920s",
+          "until": "1920s"
+        },
+        {
+          "predicate": "affected",
+          "target": "miss-usa-2002",
+          "direction": "in",
+          "from": "2002-03-01",
+          "until": "2002-03-01"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-box-office-2010-023aac",
+          "direction": "in",
+          "from": "2010s",
+          "until": "2010s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-3a-2010-f9d899",
+          "direction": "in",
+          "from": "2010s",
+          "until": "2010s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-restoration-2000-3bb457",
+          "direction": "in",
+          "from": "2000s",
+          "until": "2000s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-tower-2010-811b94",
+          "direction": "in",
+          "from": "2010s",
+          "until": "2010s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-walkway-2010-39fbdb",
+          "direction": "in",
+          "from": "2010s",
+          "until": "2010s"
+        },
+        {
+          "predicate": "depicts",
+          "target": "apartment-within-the-palace-building-2017-7e335d",
+          "direction": "in",
+          "from": "2017-03",
+          "until": "2017-03",
+          "source": "896655fb-8b8a-42f2-b9b1-14fef5d006d3"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-theater-abandoned-gary-indiana-02-2017-18fae8",
+          "direction": "in",
+          "from": "2017-03",
+          "until": "2017-03",
+          "source": "896655fb-8b8a-42f2-b9b1-14fef5d006d3"
+        },
+        {
+          "predicate": "depicts",
+          "target": "palace-theater-abandoned-gary-indiana-07-1-2017-f0711a",
+          "direction": "in",
+          "from": "2017-03",
+          "until": "2017-03",
+          "source": "896655fb-8b8a-42f2-b9b1-14fef5d006d3"
+        },
+        {
+          "predicate": "occupies",
+          "target": "palace-theater-organization",
+          "direction": "in",
+          "from": "1925",
+          "until": "1976",
+          "confidence": "approximate",
+          "note": "Added when “Palace Theater” was duplicated as a organization."
+        }
+      ],
+      "shapes": [
+        {
+          "role": "footprint",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  -87.336914,
+                  41.597206
+                ],
+                [
+                  -87.336909,
+                  41.59668
+                ],
+                [
+                  -87.336455,
+                  41.596682
+                ],
+                [
+                  -87.33646,
+                  41.597229
+                ],
+                [
+                  -87.336778,
+                  41.597227
+                ],
+                [
+                  -87.336778,
+                  41.597206
+                ],
+                [
+                  -87.336914,
+                  41.597206
+                ]
+              ]
+            ]
+          },
+          "from": "1925",
+          "source": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+          "note": "Imported: ohm:way/199613025, wikidata:Q7126191"
+        }
+      ],
+      "tags": [
+        {
+          "tag": "entertainment",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        },
+        {
+          "tag": "movie-theater",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        }
+      ],
+      "external_ids": [
+        {
+          "source": "ohm",
+          "id": "way/199613025",
+          "url": "https://www.openhistoricalmap.org/way/199613025"
+        },
+        {
+          "source": "wikidata",
+          "id": "Q7126191",
+          "url": "https://www.wikidata.org/wiki/Q7126191"
+        }
+      ]
+    }
+  ]
+}

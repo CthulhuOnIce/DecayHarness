@@ -21,7 +21,7 @@ async function setup(token?: string) {
   writeFileSync(join(web, "index.html"), "<!doctype html><title>Gauntlet</title>");
   writeFileSync(join(web, "assets", "index-abc123.js"), "console.log('" + "x".repeat(4000) + "');");
   writeFileSync(join(web, "manifest.webmanifest"), "{}");
-  const engine = new Engine({ store: new Store(), backend: new MockBackend(), pipelines: new PipelineRepo(join(root, "pipelines")), dataDir: join(root, "data"), defaultRepo: root });
+  const engine = new Engine({ store: new Store(), backend: new MockBackend(), pipelines: new PipelineRepo(join(root, "pipelines")), dataDir: join(root, "data"), articlesDir: join(root, "articles") });
   await engine.start();
   cleanups.push(() => engine.stop());
   const app = createApp(engine, { version: "test", webDir: web, token, trustAll: true });
@@ -45,7 +45,7 @@ test("with a token, the app shell loads but the API needs the token", async () =
   const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
   expect((await req("/api/runs", { headers: { cookie } })).status).toBe(200);
   expect((await req("/api/runs", { headers: { authorization: "Bearer s3cret" } })).status).toBe(200);
-  expect((await req("/api/runs", { headers: { cookie: "gauntlet_token=wrong" } })).status).toBe(401);
+  expect((await req("/api/runs", { headers: { cookie: "decay_token=wrong" } })).status).toBe(401);
 });
 
 test("assets are served even where CompressionStream doesn't exist", async () => {

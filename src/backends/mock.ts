@@ -1,9 +1,10 @@
 /**
- * A scripted stand-in for OpenCode. Workers write a file and submit;
- * reviewers fail their first look and pass after that. Used for tests,
+ * A scripted stand-in for OpenCode. Writers write a cited bundle and submit;
+ * reviewers fail their first look and pass after that; orchestrators start
+ * articles and wait for them. Used for tests,
  * demos and developing the UI without spending tokens.
  */
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelOption } from "../core/types";
 import type { AgentBackend, BackendHooks, SessionSpec, TurnResult } from "./types";
@@ -97,19 +98,14 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Reviewers whose prompt marks them as reviewers fail once, then pass. */
+/** Reviewers fail once, then pass; writers write a plausible cited bundle (missing a second source domain the first time). */
 export function defaultScript(delayMs: number): MockScript {
-  const mergers = new Map<string, string[]>();
   return async (t) => {
-    if (t.text.startsWith("# Gauntlet · merge conflict")) return mockResolveConflicts(t, delayMs);
-    // Only the worker merges; reviewers of a merge task see the same issue.
-    if (t.text.includes("<!-- gauntlet:merge-task -->") && !/call the `gauntlet_(verdict|plan|answer)` tool/.test(t.text)) {
-      mergers.set(t.sessionId, [...t.text.matchAll(/^\d+\. `([^`]+)`/gm)].map((m) => m[1]!));
-    }
-    if (mergers.has(t.sessionId)) return mockMerge(t, mergers.get(t.sessionId)!, delayMs);
-    const reviewer = /call the `gauntlet_verdict` tool|call `gauntlet_verdict`/.test(t.text);
-    const planner = /call the `gauntlet_plan` tool|call `gauntlet_plan`/.test(t.text);
-    const researcher = /call the `gauntlet_answer` tool|call `gauntlet_answer`/.test(t.text);
+    const has = (tool: string) => new RegExp(`call the \`${tool}\` tool|call \`${tool}\``).test(t.text);
+    const reviewer = has("decay_verdict");
+    const planner = has("decay_plan");
+    const researcher = has("decay_answer");
+    const orchestrator = t.text.includes("You are the orchestrator") || has("decay_spawn") || t.text.includes("## Your articles (");
     const stream = async (text: string) => {
       for (const word of text.split(/(?<= )/)) {
         t.hooks.delta({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "text", text: word });
@@ -119,176 +115,187 @@ export function defaultScript(delayMs: number): MockScript {
     };
     const tool = (name: string, input: Record<string, unknown>, output: string) =>
       t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "tool", title: name, body: output, data: { input } });
+    const cost = (usd: number, tokens: number) => t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: usd * t.turn, tokens: tokens * t.turn });
 
     if (delayMs) await sleep(delayMs);
     // A loop's briefing agent: instructions for the current item, per stage.
-    if (/call the `gauntlet_brief` tool|call `gauntlet_brief`/.test(t.text) || t.text.includes("You are the briefing agent")) {
+    if (has("decay_brief") || t.text.includes("You are the briefing agent")) {
       const keys = [...(/\(keys: ([^)]*)\)/.exec(t.text)?.[1] ?? "").matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => m[1]!);
       const item = /^## Item (\d+) of (\d+)[^\n]*\n\n> ([^\n]*)/m.exec(t.text);
       await stream(`Briefing item ${item?.[1] ?? "?"}: ${item?.[3] ?? ""}`);
-      const result = await t.hooks.tool(t.runId, "gauntlet_brief", {
+      const result = await t.hooks.tool(t.runId, "decay_brief", {
         summary: `Instructions for item ${item?.[1]}.`,
-        briefs: Object.fromEntries(keys.map((k) => [k, `For "${item?.[3]}": ${k.includes("review") ? "check" : "build"} only this item (briefed by the agent, turn ${t.turn}).`])),
+        briefs: Object.fromEntries(keys.map((k) => [k, `For "${item?.[3]}": ${k.includes("review") ? "check" : "research and write"} only this item (briefed by the agent, turn ${t.turn}).`])),
       });
-      tool("gauntlet_brief", {}, result);
-      t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.002 * t.turn, tokens: 400 * t.turn });
+      tool("decay_brief", {}, result);
+      cost(0.002, 400);
       return { lastText: "Briefed." };
     }
+    if (orchestrator) {
+      if (t.text.includes("## Your articles (")) {
+        await stream("All the articles are back. Checking that their links meet.");
+        const result = await t.hooks.tool(t.runId, "decay_done", { summary: "Started and followed the articles; each finished and links to the others by the same names." });
+        tool("decay_done", {}, result);
+        cost(0.004, 600);
+        return { lastText: "Done." };
+      }
+      await stream("Reading the topic and the site's existing pages to decide which articles it needs.");
+      const suggested = [...t.text.matchAll(/^### (\d+)\. (.+)$/gm)].map((m) => Number(m[1]));
+      const picks = suggested.length ? suggested.map((n) => ({ suggestion: n })) : [{ title: "Example Building", kind: "building", brief: "The building at the heart of the topic." }, { title: "Example Company", kind: "organization", brief: "Its long-time tenant." }];
+      for (const a of picks) {
+        const r = await t.hooks.tool(t.runId, "decay_spawn", a);
+        tool("decay_spawn", a, r);
+      }
+      const w = await t.hooks.tool(t.runId, "decay_wait", {});
+      tool("decay_wait", {}, w);
+      cost(0.006, 900);
+      return { lastText: "Started the articles; waiting for them." };
+    }
     if (researcher) {
-      await stream("Looking through the code and its history for the answer.");
-      tool("grep", { pattern: "timeout" }, "src/config.ts:12: export const TIMEOUT_MS = 30_000;");
+      await stream("Searching newspapers and directories for the answer.");
+      tool("webfetch", { url: "https://example.org/directory-1925" }, "(directory page)");
       if (delayMs) await sleep(delayMs);
-      const result = await t.hooks.tool(t.runId, "gauntlet_answer", {
-        summary: "The timeout is 30 seconds, set in src/config.ts.",
-        answer:
-          "**30 seconds.** `TIMEOUT_MS` in `src/config.ts` is `30_000` and every client reads it from there.\n\n" +
-          "It was raised from 10s in the commit that added retries. Nothing overrides it at runtime.",
-        sources: ["src/config.ts:12", "git log -S TIMEOUT_MS"],
-        confidence: "high",
+      const result = await t.hooks.tool(t.runId, "decay_answer", {
+        summary: "The building opened in 1925 and was demolished in 1990.",
+        answer: "**It opened in 1925.** The 1925 city directory lists it at the address, and a 1990 newspaper report describes its demolition.\n\nNo directory between 1972 and 1990 lists an occupant.",
+        sources: ["https://example.org/directory-1925 (Polk's City Directory, 1925)", "https://news.example.com/1990/demolition (1990)"],
+        confidence: "medium",
       });
-      tool("gauntlet_answer", {}, result);
-      t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.003 * t.turn, tokens: 700 * t.turn });
+      tool("decay_answer", {}, result);
+      cost(0.003, 700);
       return { lastText: "Answer posted." };
     }
     if (planner) {
-      await stream(`Reading the issue and mapping the code before planning (look ${t.stageTurn}).`);
-      tool("grep", { pattern: "deliver" }, "src/webhooks.ts: 4 matches");
+      await stream(`Reading the brief and the starting bundle before planning (look ${t.stageTurn}).`);
       if (delayMs) await sleep(delayMs);
-      const result = await t.hooks.tool(t.runId, "gauntlet_plan", {
-        summary: t.stageTurn > 1 ? "Revised plan addressing the reviewers' concerns." : "Implement the change behind a small, tested module.",
-        plan: `## Approach\n\nAdd the behaviour in a focused module and cover it with tests${t.stageTurn > 1 ? ", now also handling the empty case the reviewers raised" : ""}.\n\n## Risks\n\n- Existing callers rely on the current behaviour.\n\n## Verification\n\n- Unit tests for the new paths\n- Full test suite stays green`,
-        steps: ((): unknown[] => {
-          const steps = ["Write failing tests for the new behaviour", "Implement the module", "Wire it into the callers", "Update the README"];
-          // When the prompt offers per-step instructions, write them for the stages it names.
-          const offer = /A step can also be an object[^\n]*?for these stages: ([^.]*)\./.exec(t.text)?.[1];
-          if (!offer) return steps;
-          const keys = [...offer.matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => m[1]!);
-          return steps.map((step) => ({ step, briefs: Object.fromEntries(keys.map((k) => [k, `${k.includes("review") ? "Check" : "Do"} "${step}" (from the plan).`])) }));
-        })(),
-        // Brief every stage the prompt lists as briefable.
+      const offer = /A step can also be an object[^\n]*?for these stages: ([^.]*)\./.exec(t.text)?.[1];
+      const keys = offer ? [...offer.matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => m[1]!) : [];
+      const steps = ["Verify the subject against the address", "Read the city directories for its occupants", "Find newspaper coverage of its opening and its end", "Write the article"];
+      const result = await t.hooks.tool(t.runId, "decay_plan", {
+        summary: t.stageTurn > 1 ? "Revised plan addressing the reviewers' concerns." : "Verify the subject, read directories and newspapers, then write.",
+        plan: `## What it is\n\nConfirm the name against the address first.\n\n## Sources\n\n- City directories for occupants by year\n- Newspapers for the opening and the end\n\n## Outline\n\nOpening · the building · decline · now`,
+        steps: keys.length ? steps.map((step) => ({ step, briefs: Object.fromEntries(keys.map((k) => [k, `${k.includes("review") ? "Check" : "Do"} "${step}" (from the plan).`])) })) : steps,
         briefs: Object.fromEntries(
-          [...(/\(briefs\)[^\n]*|keyed by stage id \(([^)]*)\)/.exec(t.text)?.[1] ?? "").matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => [
-            m[1],
-            `Focus for ${m[1]}: keep to the plan's steps and call out anything that deviates.`,
-          ]),
+          [...(/keyed by stage id \(([^)]*)\)/.exec(t.text)?.[1] ?? "").matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => [m[1], `Focus for ${m[1]}: keep to the plan and cite every claim.`]),
         ),
       });
-      tool("gauntlet_plan", {}, result);
-      t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.008 * t.turn, tokens: 900 * t.turn });
+      tool("decay_plan", {}, result);
+      cost(0.008, 900);
       return { lastText: "Plan posted." };
     }
-    // A worker whose issue ends a line with "?" asks the human before starting.
-    if (!reviewer && t.turn === 1 && /## The issue[\s\S]*\?\s*$/m.test(t.text) && t.text.includes("gauntlet_ask")) {
-      await stream("The issue leaves an important choice open, so I'm asking before I start.");
-      const result = await t.hooks.tool(t.runId, "gauntlet_ask", {
-        question: "Should failed attempts be retried immediately, or only after a backoff delay?",
-        context: "The issue does not say. Immediate retries are simpler; backoff is kinder to the receiving server.",
-        options: ["Exponential backoff", "Immediate retry", "Make it configurable"],
+    // A writer whose brief ends a line with "?" asks the human before starting.
+    const brief = /## The subject\n([\s\S]*?)(?=\n## |$)/.exec(t.text)?.[1] ?? "";
+    if (!reviewer && t.turn === 1 && /\?\s*$/m.test(brief) && t.text.includes("decay_ask")) {
+      await stream("The brief leaves the subject ambiguous, so I'm asking before I start.");
+      const result = await t.hooks.tool(t.runId, "decay_ask", {
+        question: "Is the page about the building, or about the business that occupied it?",
+        context: "The name is the business's, but the address and footprint are the building's.",
+        options: ["The building", "The business", "Both, as two pages"],
       });
-      tool("gauntlet_ask", {}, result);
+      tool("decay_ask", {}, result);
       return { lastText: "Waiting for the human's answer." };
     }
-    // Inside a loop: "## Current item: 2 of 5" and the item quoted below it.
     const item = /^## Current item: (\d+) of (\d+)[^\n]*\n\n[^\n]*\n\n> ([^\n]*)/m.exec(t.text);
     if (!reviewer) {
-      await stream(item ? `Working on item ${item[1]} of ${item[2]}: ${item[3]}` : `Working on round ${t.stageTurn}. Reading the issue and the PR log first.`);
-      tool("read", { path: "README.md" }, "(file contents)");
+      await stream(item ? `Working on item ${item[1]} of ${item[2]}: ${item[3]}` : `Round ${t.stageTurn}: researching, then writing the bundle.`);
+      tool("webfetch", { url: "https://example.org/directory-1925" }, "(directory page)");
       if (t.stageTurn === 1 && t.turn === 1) {
-        // Spawn a pretend sub-agent so the UI has something to show.
         const sub = `${t.sessionId}_explore`;
-        t.hooks.session({ sessionId: sub, runId: t.runId, stage: t.stage, parentId: t.sessionId, title: "explore: find call sites", state: "busy" });
-        t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: sub, kind: "tool", title: "grep", body: "3 matches", data: { input: { pattern: "TODO" } } });
+        t.hooks.session({ sessionId: sub, runId: t.runId, stage: t.stage, parentId: t.sessionId, title: "search: newspapers", state: "busy" });
+        t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: sub, kind: "tool", title: "websearch", body: "3 results", data: { input: { query: "opening 1925" } } });
         t.hooks.session({ sessionId: sub, runId: t.runId, stage: t.stage, state: "done", costUsd: 0.002 });
       }
-      mkdirSync(t.directory, { recursive: true });
-      const file = join(t.directory, `${t.stage}.md`);
-      appendFileSync(file, item ? `- item ${item[1]}: ${item[3]}\n` : `- ${t.stage} round ${t.stageTurn}\n`);
-      tool("edit", { path: `${t.stage}.md` }, "1 line added");
+      const only = item ? /\*\*(.+?)\*\*/.exec(item[3]!)?.[1] : undefined;
+      writeMockArticle(t.directory, { round: t.stageTurn, only });
+      tool("edit", { path: "bundle.json" }, "article written");
       if (delayMs) await sleep(delayMs);
-      const result = await t.hooks.tool(t.runId, "gauntlet_submit", {
+      const result = await t.hooks.tool(t.runId, "decay_submit", {
         summary: item
           ? `Item ${item[1]}: ${item[3]}${t.turn > 1 ? " (addressed the review)" : ""}.`
-          : `Round ${t.stageTurn}: updated \`${t.stage}.md\`${t.stageTurn > 1 ? " and addressed the reviewers' findings" : ""}.`,
+          : `Round ${t.stageTurn}: wrote the article from the 1925 directory and the newspaper reports${t.stageTurn > 1 ? ", and addressed the findings" : ""}.`,
       });
-      tool("gauntlet_submit", {}, result);
-      t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.01 * t.turn, tokens: 1200 * t.turn });
+      tool("decay_submit", {}, result);
+      cost(0.01, 1200);
       return { lastText: "Done. Submitted for review." };
     }
 
-    await stream(`Reviewing the diff adversarially (look ${t.stageTurn}).`);
-    tool("read", { path: "diff" }, "(diff)");
+    await stream(`Checking each citation against its source (look ${t.stageTurn}).`);
+    tool("webfetch", { url: "https://news.example.com/1990/demolition" }, "(article)");
     if (delayMs) await sleep(delayMs);
-    // Loop reviewers fail each item's first look (their session is per item); others fail once.
     const pass = item ? t.turn > 1 : t.stageTurn > 1;
     const fixTodos = /`todos`: when you send the work back/.test(t.text);
-    const result = await t.hooks.tool(t.runId, "gauntlet_verdict", pass
-      ? { verdict: "pass", summary: "The previous findings are fixed and I could not find new problems." }
-      : {
-          verdict: "fail",
-          summary: "The change does not handle the empty case.",
-          findings: [
-            { severity: "major", file: `${t.stage}.md`, line: 1, issue: "Empty input is not handled.", suggestion: "Add a guard and a test." },
-            { severity: "nit", issue: "Wording in the summary is vague." },
-          ],
-          ...(fixTodos ? { todos: ["Handle empty input in the parser", "Add a regression test for empty input"] } : {}),
-        });
-    tool("gauntlet_verdict", {}, result);
-    t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.005 * t.turn, tokens: 800 * t.turn });
+    const result = await t.hooks.tool(
+      t.runId,
+      "decay_verdict",
+      pass
+        ? { verdict: "pass", summary: "Every claim I checked is supported by its source, and the timeline ends where the sources say." }
+        : {
+            verdict: "fail",
+            summary: "The demolition date isn't supported by the source cited for it.",
+            findings: [
+              { severity: "major", file: "bundle.json", path: "pages[0].conditions[2]", issue: "The 1990 demolition is cited to the 1925 directory, which can't show it.", suggestion: "Cite the 1990 newspaper report." },
+              { severity: "nit", issue: "The summary could name the street." },
+            ],
+            ...(fixTodos ? { todos: ["Cite the demolition to the newspaper report", "Name the street in the summary"] } : {}),
+          },
+    );
+    tool("decay_verdict", {}, result);
+    cost(0.005, 800);
     return { lastText: pass ? "Verdict: pass." : "Verdict: fail. See findings." };
   };
 }
 
-/** Mock merge agent: keep both sides of every conflict (ours, then theirs) and stage the files. */
-export async function mockResolveConflicts(t: MockTurn, delayMs = 0): Promise<Partial<TurnResult>> {
-  const run = (args: string[]) => {
-    const p = Bun.spawnSync(["git", ...args], { cwd: t.directory });
-    return new TextDecoder().decode(p.stdout);
-  };
-  const files = run(["diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
-  t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "text", body: `Resolving ${files.length} conflicted file(s) by keeping both sides.` });
-  if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
-  for (const f of files) {
-    const path = join(t.directory, f);
-    const text = readFileSync(path, "utf8");
-    const resolved = text.replace(/^<{7}[^\n]*\n([\s\S]*?)^={7}\n([\s\S]*?)^>{7}[^\n]*\n/gm, (_m, ours: string, theirs: string) => ours + theirs);
-    writeFileSync(path, resolved);
-    run(["add", "--", f]);
-    t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "tool", title: "edit", body: "kept both sides", data: { input: { path: f } } });
-  }
-  t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.004 * t.turn, tokens: 900 * t.turn });
-  return { lastText: files.map((f) => `- ${f}: kept both changes, ours first.`).join("\n") };
-}
+const PROSE = (name: string) =>
+  [
+    `**${name}** stood on the main commercial street of the city for most of the twentieth century. It first appears in the 1925 city directory, which lists it at its address with the name it kept for decades.[cite:polk-1925]`,
+    `## Opening\n\nThe opening was reported in the local newspaper, which described a crowd at the doors on the first evening and named the builder and the first manager. The report gives the date as the spring of 1925, consistent with the directory, and notes that the building had been under construction for about a year before that.[cite:times-1925]`,
+    `## The building\n\nThe building was three storeys of brick with a stone front, one of several of its kind built on the street in the 1920s. The directory lists shops on the ground floor and offices above, and the tenants changed every few years while the building itself stayed in use.[cite:polk-1925] Later directories show the same pattern through the 1950s, with a dry cleaner, a jeweler and an insurance agent among the longer-lasting tenants.[cite:polk-1925]`,
+    `## Decline\n\nLike the rest of the street, the building lost its tenants in the 1960s and 1970s as shopping moved to the suburbs. By 1972 the directory lists no occupant at the address, and the building is not mentioned again until the report of its demolition.[cite:polk-1925] The exact date it closed is not documented; the directory gives only the year in which it is first missing.`,
+    `## Demolition\n\nThe newspaper reported the demolition in 1990, as part of the city's clearance of vacant buildings along the street. The site has been an empty lot since then, and the parcel is now owned by the city.[cite:news-1990] No photograph of the demolition itself has been found, but earlier views of the street show the building's front.`,
+    `## Note on the evidence\n\nThe opening year rests on the directory and the newspaper together; the closing is bracketed by the first directory that omits the building, so it is approximate.[cite:polk-1925]`,
+  ].join("\n\n");
 
-/** Mock merger for merge tasks: merge each branch in order, keeping both sides of any conflict. */
-export async function mockMerge(t: MockTurn, branches: string[], delayMs = 0): Promise<Partial<TurnResult>> {
-  const g = (args: string[]) => {
-    const p = Bun.spawnSync(["git", "-c", "user.name=Gauntlet mock", "-c", "user.email=mock@localhost", ...args], { cwd: t.directory });
-    return { code: p.exitCode, out: new TextDecoder().decode(p.stdout) };
-  };
-  const notes: string[] = [];
-  for (const b of branches) {
-    if (g(["merge-base", "--is-ancestor", b, "HEAD"]).code === 0) {
-      notes.push(`- \`${b}\`: already merged`);
-      continue;
-    }
-    t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "tool", title: "shell", body: `git merge --no-ff ${b}`, data: { input: { command: `git merge --no-ff ${b}` } } });
-    if (g(["merge", "--no-ff", "--no-edit", b]).code === 0) {
-      notes.push(`- \`${b}\`: merged cleanly`);
-      continue;
-    }
-    const files = g(["diff", "--name-only", "--diff-filter=U"]).out.split("\n").filter(Boolean);
-    for (const f of files) {
-      const path = join(t.directory, f);
-      const text = readFileSync(path, "utf8");
-      writeFileSync(path, text.replace(/^<{7}[^\n]*\n([\s\S]*?)^={7}\n([\s\S]*?)^>{7}[^\n]*\n/gm, (_m, ours: string, theirs: string) => ours + theirs));
-      g(["add", "--", f]);
-    }
-    g(["commit", "--no-edit"]);
-    notes.push(`- \`${b}\`: merged; resolved conflicts in ${files.map((f) => `\`${f}\``).join(", ")} by keeping both sides`);
-    if (delayMs) await new Promise((r) => setTimeout(r, delayMs / 2));
+/** The mock writer's bundle: fills the subject pages (or one of them) with a cited article. */
+export function writeMockArticle(dir: string, opts: { round: number; only?: string }) {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "bundle.json");
+  let b: { sources?: Record<string, unknown>[]; pages: Record<string, any>[] } & Record<string, unknown>;
+  try {
+    b = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    b = { decaynet_bundle: 1, sources: [], pages: [{ name: "Example Building", kind: "building" }] };
   }
-  const result = await t.hooks.tool(t.runId, "gauntlet_submit", { summary: `Merged ${branches.length} branch(es):\n\n${notes.join("\n")}` });
-  t.hooks.activity({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "tool", title: "gauntlet_submit", body: result });
-  t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.006 * t.turn, tokens: 1000 * t.turn });
-  return { lastText: "All branches merged." };
+  if (!Array.isArray(b.pages) || !b.pages.length) b.pages = [{ name: "Example Building", kind: "building" }];
+  const sources = [
+    { key: "polk-1925", title: "Polk's City Directory, 1925", kind: "directory", published: "1925", url: "https://example.org/directory-1925", notes: "Lists the building at its address." },
+    { key: "times-1925", title: "New building opens on the main street", kind: "newspaper", publisher: "Example Times", published: "1925-04", url: "https://example.org/times-1925-04" },
+  ];
+  // The second domain only arrives in the second round: the check sends the first one back.
+  if (opts.round > 1) sources.push({ key: "news-1990", title: "City clears vacant buildings", kind: "newspaper", publisher: "Example News", published: "1990", url: "https://news.example.com/1990/demolition" });
+  const have = new Set((b.sources ?? []).map((s) => s.key));
+  b.sources = [...(b.sources ?? []), ...sources.filter((s) => !have.has(s.key))];
+  const body = (name: string) => (opts.round > 1 ? PROSE(name) : PROSE(name).replace(/\[cite:news-1990\]/g, "[cite:polk-1925]"));
+  for (const p of b.pages) {
+    if (opts.only && String(p.name).toLowerCase() !== opts.only.toLowerCase()) continue;
+    const name = String(p.name ?? "Example Building");
+    p.kind ??= "building";
+    p.summary = `${p.kind === "building" ? "Commercial building" : "Subject"} that opened in 1925, stood vacant from the 1970s and was demolished in 1990.`;
+    p.from = "1925";
+    p.until = "1990";
+    p.article = { body: body(name), status: "draft" };
+    p.conditions = [
+      { status: "active", from: "1925", until: "1972", source: "polk-1925" },
+      { status: "vacant", from: "1972", until: "1990", confidence: "approximate", source: "polk-1925" },
+      { status: "demolished", from: "1990", source: opts.round > 1 ? "news-1990" : "polk-1925" },
+    ];
+    p.names = [{ name, type: "official", from: "1925", source: "polk-1925" }];
+    p.facts = [{ key: "floors", value: 3, source: "polk-1925" }];
+    p.banners = ["researched-by-agent"];
+  }
+  writeFileSync(file, JSON.stringify(b, null, 2) + "\n");
+  const images = join(dir, "images.md");
+  writeFileSync(
+    images,
+    `## Image 1\n\n![${b.pages[0]!.name}, c. 1930](https://example.org/photos/front-1930.jpg)\n\n**Source URL**: https://example.org/record/front-1930\n**Taken Date**: c. 1930\n**Description**: Postcard view of the front from the street, Example Historical Society, no. 1234. Public domain.\n`,
+  );
 }

@@ -30,7 +30,7 @@ async function setup(yaml: string) {
       return base(t);
     },
   });
-  const engine = new Engine({ store: new Store(), backend, pipelines, dataDir: join(root, "data"), defaultRepo: repo });
+  const engine = new Engine({ store: new Store(), backend, pipelines, dataDir: join(root, "data"), articlesDir: join(root, "articles") });
   await engine.start();
   cleanups.push(() => engine.stop());
   return { engine, store: engine.store, prompts };
@@ -151,10 +151,10 @@ test("the plan's steps feed the loop; a later reviewer's todos come back as fix 
     ["fix", "done"],
     ["fix", "done"],
   ]);
-  expect(items[0]!.text).toBe("Write failing tests for the new behaviour");
+  expect(items[0]!.text).toBe("Verify the subject against the address");
   expect(items.slice(4).map((i) => [i.text, i.by])).toEqual([
-    ["Handle empty input in the parser", "final"],
-    ["Add a regression test for empty input", "final"],
+    ["Cite the demolition to the newspaper report", "final"],
+    ["Name the street in the summary", "final"],
   ]);
 
   // The planner is told its steps are the loop's items; the final reviewer about todos.
@@ -318,14 +318,14 @@ test("the planner writes each step's instructions, limited to the stages it may 
   expect(done.status).toBe("succeeded");
   const items = done.meta!.loops!.build!.items;
   expect(items).toHaveLength(3); // max_plan_steps cut the mock's 4 steps
-  expect(items[1]!.briefs).toEqual({ dev: 'Do "Implement the module" (from the plan).' });
+  expect(items[1]!.briefs).toEqual({ dev: 'Do "Read the city directories for its occupants" (from the plan).' });
   expect(items[1]!.briefsBy).toBe("plan");
 
   const planPrompt = prompts.find((p) => p.stage === "plan")!.text;
   expect(planPrompt).toContain("for these stages: `dev`.");
   expect(planPrompt).toContain("Write at most 3 steps.");
   const dev2 = prompts.find((p) => p.stage === "dev" && p.text.includes("## Current item: 2 of 3"))!.text;
-  expect(dev2).toContain('### Your instructions for this item (from the plan)\n\nDo "Implement the module" (from the plan).');
+  expect(dev2).toContain('### Your instructions for this item (from the plan)\n\nDo "Read the city directories for its occupants" (from the plan).');
   // The reviewer isn't in briefs_for: it gets the item, but no per-item instructions.
   const review2 = prompts.find((p) => p.stage === "review" && p.text.includes("## Current item: 2 of 3"))!.text;
   expect(review2).not.toContain("Your instructions for this item");
@@ -367,7 +367,7 @@ stages:
   expect(items[1]!.briefsBy).toBe("agent");
   expect(Object.keys(items[1]!.briefs!)).toEqual(["dev", "review"]);
   const dev2 = prompts.find((p) => p.stage === "dev" && p.text.includes("## Current item: 2 of 2"))!.text;
-  expect(dev2).toContain('### Your instructions for this item (from the briefing agent)\n\nFor "Add the API": build only this item');
+  expect(dev2).toContain('### Your instructions for this item (from the briefing agent)\n\nFor "Add the API": research and write only this item');
   // The loop's prompt is for the briefing agent, not shown to the developer.
   expect(dev2).not.toContain("Tell the developer which files to touch.");
   expect(store.log(run.id).some((e) => e.stage === "build" && e.body.includes("- **dev**: For \"Add the API\""))).toBe(true);

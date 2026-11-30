@@ -39,6 +39,17 @@ function clean(raw: Record<string, unknown>): Settings {
   out.defaultVariant = out.defaultModel ? str(raw.defaultVariant) : undefined;
   const cap = Number(raw.maxCostUsd);
   out.maxCostUsd = raw.maxCostUsd === null || raw.maxCostUsd === undefined || raw.maxCostUsd === "" || !(cap > 0) ? undefined : cap;
+  const conc = Number(raw.maxConcurrent);
+  if (raw.maxConcurrent !== null && raw.maxConcurrent !== undefined && raw.maxConcurrent !== "") {
+    if (!Number.isInteger(conc) || conc < 1 || conc > 50) throw new Error("runs at once must be a whole number from 1 to 50");
+    out.maxConcurrent = conc;
+  }
+  const url = str(raw.decaynetUrl);
+  if (url) {
+    if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new Error(`the Decaynet site "${url}" must be an http(s) address, like https://history.example.org`);
+    out.decaynetUrl = url.replace(/\/+$/, "");
+  }
+  out.siteName = str(raw.siteName);
   for (const k of Object.keys(out) as (keyof Settings)[]) if (out[k] === undefined) delete out[k];
   return out;
 }

@@ -1,0 +1,106 @@
+{
+  "decaynet_bundle": 1,
+  "exported": "2026-11-28T19:23:09.185Z",
+  "site": "Decaynet NWI",
+  "sources": [
+    {
+      "key": "b69f6042-e6ee-4840-a116-e2de12f33d7d",
+      "id": "b69f6042-e6ee-4840-a116-e2de12f33d7d",
+      "title": "Gary Man Sentenced to Life in Prison For Drug Conspiracy and Murder",
+      "kind": "website",
+      "publisher": "U.S. Attorney's Office, Northern District of Indiana",
+      "published": "2023-10-18",
+      "url": "https://www.justice.gov/usao-ndin/pr/gary-man-sentenced-life-prison-drug-conspiracy-and-murder",
+      "archive_url": "https://web.archive.org/web/20260523234426/https://www.justice.gov/usao-ndin/pr/gary-man-sentenced-life-prison-drug-conspiracy-and-murder",
+      "notes": "Retrieved 2026-11-28. Federal conviction and life sentence for Devontae Martin."
+    },
+    {
+      "key": "19c62f7e-2820-4452-ad61-b8dbf019632d",
+      "id": "19c62f7e-2820-4452-ad61-b8dbf019632d",
+      "title": "Car Wash Owner Shot And Killed Outside Business In Gary, Indiana",
+      "kind": "newspaper",
+      "publisher": "CBS Chicago",
+      "published": "2017-07-31",
+      "url": "https://www.cbsnews.com/chicago/news/gary-indiana-car-wash-shooting-kevin-hood/",
+      "archive_url": "https://web.archive.org/web/20261128181702/https://www.cbsnews.com/chicago/news/gary-indiana-car-wash-shooting-kevin-hood/",
+      "notes": "Retrieved 2026-11-28. Kevin Hood, 43, father of five, shot outside Shine On Hand Car Wash & Detail at 15th and Massachusetts weeks after its grand opening."
+    },
+    {
+      "key": "80c7f3ec-9dc6-44c4-a8d0-d064bcc69e30",
+      "id": "80c7f3ec-9dc6-44c4-a8d0-d064bcc69e30",
+      "title": "Kevin Hood, age 43",
+      "kind": "website",
+      "publisher": "Gun Memorial",
+      "published": "2017-07-28",
+      "url": "https://gunmemorial.org/2017/07/28/kevin-hood",
+      "archive_url": "https://web.archive.org/web/20261128181754/https://gunmemorial.org/2017/07/28/kevin-hood",
+      "notes": "Retrieved 2026-11-28. Memorial entry with date and links to local coverage."
+    }
+  ],
+  "pages": [
+    {
+      "id": "db794836-1162-47d6-b829-5ad9f93a690a",
+      "slug": "shooting-of-kevin-hood",
+      "name": "Shooting Of Kevin Hood",
+      "kind": "event",
+      "summary": "July 28, 2017 robbery and shooting of car-wash owner Kevin Hood outside Shine On Hand Car Wash & Detail in Gary",
+      "from": "2017-07-28",
+      "until": "2017-07-28",
+      "event_type": "crime",
+      "article": {
+        "body": "**The shooting of Kevin Hood** took place on the evening of Friday, July 28, 2017, outside Shine On Hand Car Wash & Detail near 15th Avenue and Massachusetts Street in Gary, Indiana. Hood, the 43-year-old owner of the car wash and a father of five, was shot during an armed robbery and pronounced dead less than 30 minutes later.[cite:19c62f7e-2820-4452-ad61-b8dbf019632d]\n\n## The car wash\n\nHood had opened the Massachusetts Street car wash only weeks before and was still celebrating its grand opening when he was killed. It was the newest of three Shine On locations he operated; the earlier one at 2777 W. 11th Avenue had become a U-Haul dealer in 2015. The new business was a small, locally owned service in a city where such neighborhood businesses had become scarce.[cite:19c62f7e-2820-4452-ad61-b8dbf019632d]\n\n## The robbery\n\nOn the night of July 28, Hood was outside the business when he was confronted. He was shot at least once and died at the scene or shortly after; CBS Chicago reported that he was pronounced dead less than 30 minutes later.[cite:19c62f7e-2820-4452-ad61-b8dbf019632d] The Times of Northwest Indiana places the killing outside the car wash in the 15th and Massachusetts area.[cite:a87a4ad7-61e1-4219-979c-e05ba6f4331e]\n\n## The federal case\n\nThe killing was prosecuted federally as part of a drug conspiracy. A federal jury convicted Devontae Martin and Taquan Clarke in May 2023. According to the indictment and the Seventh Circuit's opinion, the two drove to Hood's car wash to rob him of money and cocaine; Martin carried an AK-47-style rifle and Clarke a pistol, and Hood was shot during a physical fight.[cite:08cab84a-7493-4d0a-a26a-dc7292fbc7cd][cite:a87a4ad7-61e1-4219-979c-e05ba6f4331e]\n\nMartin was sentenced to life in prison in October 2023, and Clarke received a 40-year sentence.[cite:b69f6042-e6ee-4840-a116-e2de12f33d7d] Martin appealed, and the Seventh Circuit affirmed the sentence in December 2024.[cite:a87a4ad7-61e1-4219-979c-e05ba6f4331e]\n\nThe prosecution was one of several federal cases in Gary that year, and it drew attention to the drug trade that had grown around some of the city's car washes.[cite:a87a4ad7-61e1-4219-979c-e05ba6f4331e]\n\n## Aftermath\n\nThe car wash closed after Hood's death. The case became one of the most closely followed in Gary's federal court in the 2020s, and it exposed a drug operation run from another Gary car wash by Teddia Caldwell, described in the Seventh Circuit opinion as the leader of the distribution network in which Martin was a key player.[cite:a87a4ad7-61e1-4219-979c-e05ba6f4331e]\n\nHood is remembered as an entrepreneur who kept opening businesses in a city where many had closed. The event is dated July 28, 2017, and its location is the car wash at 15th and Massachusetts.[cite:19c62f7e-2820-4452-ad61-b8dbf019632d]",
+        "status": "draft"
+      },
+      "names": [
+        {
+          "name": "Shooting of Kevin Hood",
+          "type": "common",
+          "from": "2017-07-28",
+          "until": "2017-07-28",
+          "source": "19c62f7e-2820-4452-ad61-b8dbf019632d"
+        }
+      ],
+      "conditions": [
+        {
+          "status": "active",
+          "description": "The robbery and shooting outside the car wash.",
+          "from": "2017-07-28",
+          "until": "2017-07-28",
+          "source": "19c62f7e-2820-4452-ad61-b8dbf019632d"
+        }
+      ],
+      "facts": [
+        {
+          "key": "casualties",
+          "value": 1
+        }
+      ],
+      "links": [
+        {
+          "predicate": "affected",
+          "target": "kevin-hood",
+          "from": "2017-07-28",
+          "until": "2017-07-28",
+          "source": "80c7f3ec-9dc6-44c4-a8d0-d064bcc69e30"
+        },
+        {
+          "predicate": "occurred_at",
+          "target": "shine-on-carwash-2-7b09",
+          "from": "2017-07-28",
+          "until": "2017-07-28"
+        },
+        {
+          "predicate": "participant",
+          "target": "devontae-martin",
+          "direction": "in",
+          "from": "2017-07-28",
+          "until": "2017-07-28",
+          "source": "b69f6042-e6ee-4840-a116-e2de12f33d7d"
+        }
+      ],
+      "banners": [
+        "researched-by-agent"
+      ]
+    }
+  ]
+}

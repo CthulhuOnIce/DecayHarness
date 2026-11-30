@@ -1,0 +1,377 @@
+{
+  "decaynet_bundle": 1,
+  "exported": "2026-11-28T19:23:46.882Z",
+  "site": "Decaynet NWI",
+  "sources": [
+    {
+      "key": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+      "id": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+      "title": "OpenHistoricalMap (retrieved 2026-11-01)",
+      "kind": "website",
+      "publisher": "OpenHistoricalMap contributors",
+      "url": "https://www.openhistoricalmap.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.37589, 41.55123, -87.29407, 41.60766]."
+    },
+    {
+      "key": "4c3796e7-a96a-4c85-8bfc-23fcc25ff1f0",
+      "id": "4c3796e7-a96a-4c85-8bfc-23fcc25ff1f0",
+      "title": "Wikidata (retrieved 2026-11-02)",
+      "kind": "website",
+      "publisher": "Wikimedia Foundation",
+      "url": "https://www.wikidata.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.34861, 41.59996, -87.32046, 41.60579]."
+    },
+    {
+      "key": "090dc132-8ee9-4ab1-8cdf-15c02c312469",
+      "id": "090dc132-8ee9-4ab1-8cdf-15c02c312469",
+      "title": "Demolition has begun on Gary's storied Genesis Convention Center",
+      "kind": "newspaper",
+      "author": "Lee Bey",
+      "publisher": "Chicago Sun Times",
+      "published": "2026-11-02",
+      "url": "https://chicago.suntimes.com/architecture-design/2026/11/02/demolition-gary-genesis-convention-center",
+      "archive_url": "https://web.archive.org/web/20261103062020/https://chicago.suntimes.com/architecture-design/2026/11/02/demolition-gary-genesis-convention-center"
+    },
+    {
+      "key": "6244ce5f-fb96-44fa-a6e9-07e9d63bc8de",
+      "id": "6244ce5f-fb96-44fa-a6e9-07e9d63bc8de",
+      "title": "Want to buy the Genesis Center?",
+      "kind": "newspaper",
+      "author": "Crusader Staff Report",
+      "publisher": "Chicago Crusader",
+      "published": "2018-03-21",
+      "url": "https://chicagocrusader.com/want-to-buy-the-genesis-center/",
+      "archive_url": "https://web.archive.org/web/20251214101011/https://chicagocrusader.com/want-to-buy-the-genesis-center/"
+    },
+    {
+      "key": "eacbc9c8-9f66-4eb6-948f-273f7016235a",
+      "id": "eacbc9c8-9f66-4eb6-948f-273f7016235a",
+      "title": "Tech company that proposed smart device manufacturing in Gary defaults on $2.5M purchase of convention center",
+      "kind": "newspaper",
+      "author": "Post Tribune",
+      "publisher": "Chicago Tribune",
+      "published": "2021-07-28",
+      "url": "https://www.chicagotribune.com/2021/07/28/tech-company-that-proposed-smart-device-manufacturing-in-gary-defaults-on-25m-purchase-of-convention-center/",
+      "archive_url": "https://web.archive.org/web/20261103142348/https://www.chicagotribune.com/2021/07/28/tech-company-that-proposed-smart-device-manufacturing-in-gary-defaults-on-25m-purchase-of-convention-center/"
+    },
+    {
+      "key": "18f026df-ca10-4506-af77-d4b32f9e24a9",
+      "id": "18f026df-ca10-4506-af77-d4b32f9e24a9",
+      "title": "Wikidata (retrieved 2026-11-01)",
+      "kind": "website",
+      "publisher": "Wikimedia Foundation",
+      "url": "https://www.wikidata.org",
+      "notes": "CC0. Imported via the Decaynet import page for bbox [-87.37589, 41.55123, -87.29407, 41.60766]."
+    }
+  ],
+  "pages": [
+    {
+      "id": "ef849378-0106-4cf4-b150-338374c91dd4",
+      "slug": "genesis-convention-center",
+      "name": "Genesis Convention Center",
+      "kind": "building",
+      "summary": "convention center and arena in Gary, Indiana, U.S",
+      "from": "1981",
+      "until": "2026",
+      "article": {
+        "body": "The **Genesis Convention Center** was an 83,000-square-foot multi-purpose arena and convention complex located at 1 Genesis Center Plaza in downtown [Gary, Indiana](https://wikipedia.org). Commissioned by Gary’s first Black mayor, Richard G. Hatcher, and completed in 1981, the facility was designed as a modern architectural anchor to catalyze economic revitalization amid the severe decline of the local steel industry. \n\nThe building served as Northwest Indiana's premier hub for professional sports, major concerts, political rallies, and civic pageants for nearly four decades. Following years of worsening structural deterioration and unsustainable operational deficits, the facility officially closed in 2020 and underwent complete demolition in late 2026 to make way for downtown redevelopment.\n\n## Architecture and Design\n\nThe building was designed by prominent Chicago architect **Wendell Campbell**, a trailblazer who co-founded the National Organization of Minority Architects (NOMA). \n\n* **Futuristic Aesthetic:** Campbell utilized a \"spaceship-like\" brutalist and modernist aesthetic composed of sweeping curves, stark right angles, and bold projecting forms.\n* **Steel Facade:** The exterior was clad heavily in steel panels—a deliberate stylistic choice meant to honor and celebrate Gary's identity as a powerhouse American steel town.\n* **Urban Footprint:** The massive complex spanned across Washington Street between 4th and 5th Avenues. Decades after construction, the city discovered that the public streets running directly underneath the building had never been legally vacated, requiring a unanimous correction by the Gary Common Council in 2018.\n\n## Facility Specifications\n\nThe convention center's interior layout was highly flexible, accommodating large athletic crowds as well as intimate community gatherings.\n\n* **The Main Arena Floor:** The core of the facility featured a 24,472-square-foot multi-purpose arena floor bounded by a soaring 49-foot ceiling. \n* **Capacity:** The arena configured to seat **6,500 people for basketball games** and up to **7,000 people for concerts** and multi-purpose events.\n* **Indiana Hall:** A separate, secondary wing within the complex that functioned as a combined theater and grand ballroom, capable of seating roughly 1,200 patrons for banquets or private events.\n\n## Notable History and Tenants\n\nDuring its peak eras in the 1980s and 1990s, the Genesis Convention Center established itself as a mandatory cultural stop in the Chicago metropolitan area.\n\n* **Music and Entertainment:** The arena famously hosted legendary musical icons, including a landmark 1982 concert by Prince (alongside opening acts The Time and Vanity 6), as well as performances by Whitney Houston, Public Enemy, George Clinton, and Peabo Bryson.\n* **Athletics:** A young Michael Jordan played in several Chicago Bulls pre-season exhibition games on the arena floor during the 1980s. The venue later became the permanent home court for minor league basketball franchises, most notably the **Gary Steelheads** (playing across the IBL, CBA, and USBL lines from 2000 to 2008) and the **Gary Splash** (2010 to 2013).\n* **Civic and Politics:** In November 2018, former President Barack Obama drew a capacity crowd of 7,000 people to the arena for a major political rally. Poignantly, the building's final massive public gathering was the December 2019 funeral service for its original visionary, Mayor Richard Hatcher.\n\n## Decline and Demolition\n\nBy the 2010s, the facility struggled under the weight of delayed maintenance and shifting regional demographics. An official city audit revealed that the building was a severe taxpayer burden, recouping a mere 33 cents for every dollar spent and racking up an $8 million operational shortfall over a single five-year stretch. \n\nFollowing its 2020 closure and a failed private acquisition attempt by tech firm Akyumen, the abandoned building suffered rapid structural degradation, internal plumbing theft, and rampant vandalism. In October 2026, the administration of Mayor Eddie Melton contracted McDonagh Demolition to raze the 83,000-square-foot complex. The space is being cleared to anchor a transit-oriented, walkable downtown civic plaza and mixed-use residential zone.\n",
+        "status": "featured"
+      },
+      "conditions": [
+        {
+          "status": "demolished",
+          "from": "2026",
+          "source": "090dc132-8ee9-4ab1-8cdf-15c02c312469"
+        },
+        {
+          "status": "proposed",
+          "from": "1973",
+          "until": "1981",
+          "source": "090dc132-8ee9-4ab1-8cdf-15c02c312469"
+        },
+        {
+          "status": "active",
+          "from": "1981",
+          "until": "2010s",
+          "source": "090dc132-8ee9-4ab1-8cdf-15c02c312469"
+        },
+        {
+          "status": "declining",
+          "from": "2010s",
+          "until": "2020-10",
+          "source": "6244ce5f-fb96-44fa-a6e9-07e9d63bc8de"
+        },
+        {
+          "status": "vacant",
+          "from": "2020-10",
+          "until": "2021-01",
+          "source": "eacbc9c8-9f66-4eb6-948f-273f7016235a"
+        },
+        {
+          "status": "abandoned",
+          "from": "2021-01",
+          "until": "2026",
+          "source": "eacbc9c8-9f66-4eb6-948f-273f7016235a"
+        }
+      ],
+      "facts": [
+        {
+          "key": "wikidata",
+          "value": "Q5532805",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        },
+        {
+          "key": "website",
+          "value": "https://www.genesisconventioncenter.com/",
+          "source": "18f026df-ca10-4506-af77-d4b32f9e24a9"
+        },
+        {
+          "key": "architect",
+          "value": "Wendell Campbell"
+        }
+      ],
+      "links": [
+        {
+          "predicate": "depicts",
+          "target": "image-genesis-convention-center-dd5f9",
+          "direction": "in",
+          "confidence": "speculative",
+          "source": "4c3796e7-a96a-4c85-8bfc-23fcc25ff1f0"
+        },
+        {
+          "predicate": "occurred_at",
+          "target": "miss-usa-2002",
+          "direction": "in",
+          "from": "2002-03-01",
+          "until": "2002-03-01"
+        },
+        {
+          "predicate": "occupies",
+          "target": "akyumen-technologies",
+          "direction": "in",
+          "from": "2021-01",
+          "until": "2022-02"
+        },
+        {
+          "predicate": "depicts",
+          "target": "images-2024-780713",
+          "direction": "in",
+          "from": "2024-11-01",
+          "until": "2024-11-01"
+        },
+        {
+          "predicate": "depicts",
+          "target": "genesis-convention-center-hallway-2024-44ea5c",
+          "direction": "in",
+          "from": "2024-11-01",
+          "until": "2024-11-01"
+        },
+        {
+          "predicate": "affected",
+          "target": "akyumen-purchase-of-the-genesis-convention-center",
+          "direction": "in",
+          "from": "2021-01",
+          "until": "2022-02"
+        }
+      ],
+      "shapes": [
+        {
+          "role": "footprint",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  -87.338733,
+                  41.603393
+                ],
+                [
+                  -87.338733,
+                  41.603311
+                ],
+                [
+                  -87.33889,
+                  41.603193
+                ],
+                [
+                  -87.338851,
+                  41.603164
+                ],
+                [
+                  -87.338951,
+                  41.60309
+                ],
+                [
+                  -87.338978,
+                  41.60311
+                ],
+                [
+                  -87.339013,
+                  41.603129
+                ],
+                [
+                  -87.339057,
+                  41.603136
+                ],
+                [
+                  -87.339099,
+                  41.603131
+                ],
+                [
+                  -87.339138,
+                  41.603117
+                ],
+                [
+                  -87.33948,
+                  41.602854
+                ],
+                [
+                  -87.339494,
+                  41.602828
+                ],
+                [
+                  -87.339497,
+                  41.6028
+                ],
+                [
+                  -87.33949,
+                  41.602773
+                ],
+                [
+                  -87.339472,
+                  41.602748
+                ],
+                [
+                  -87.339429,
+                  41.602718
+                ],
+                [
+                  -87.339522,
+                  41.602646
+                ],
+                [
+                  -87.33939,
+                  41.602549
+                ],
+                [
+                  -87.339295,
+                  41.602622
+                ],
+                [
+                  -87.338994,
+                  41.602403
+                ],
+                [
+                  -87.339087,
+                  41.602332
+                ],
+                [
+                  -87.338957,
+                  41.602237
+                ],
+                [
+                  -87.338867,
+                  41.602307
+                ],
+                [
+                  -87.338823,
+                  41.602275
+                ],
+                [
+                  -87.338786,
+                  41.60226
+                ],
+                [
+                  -87.338744,
+                  41.602254
+                ],
+                [
+                  -87.338703,
+                  41.602259
+                ],
+                [
+                  -87.338667,
+                  41.602271
+                ],
+                [
+                  -87.338332,
+                  41.602534
+                ],
+                [
+                  -87.338318,
+                  41.602564
+                ],
+                [
+                  -87.338316,
+                  41.602598
+                ],
+                [
+                  -87.338327,
+                  41.602629
+                ],
+                [
+                  -87.338355,
+                  41.602656
+                ],
+                [
+                  -87.338392,
+                  41.602682
+                ],
+                [
+                  -87.338294,
+                  41.602758
+                ],
+                [
+                  -87.338249,
+                  41.602725
+                ],
+                [
+                  -87.338085,
+                  41.602852
+                ],
+                [
+                  -87.338663,
+                  41.603271
+                ],
+                [
+                  -87.338663,
+                  41.603344
+                ],
+                [
+                  -87.338599,
+                  41.603393
+                ],
+                [
+                  -87.338733,
+                  41.603393
+                ]
+              ]
+            ]
+          },
+          "from": "1981",
+          "until": "2026",
+          "source": "c6817213-6137-44e2-9502-bbcf31fa86ae",
+          "note": "Imported: ohm:way/199613609, wikidata:Q5532805"
+        }
+      ],
+      "tags": [
+        {
+          "tag": "entertainment",
+          "source": "c6817213-6137-44e2-9502-bbcf31fa86ae"
+        }
+      ],
+      "external_ids": [
+        {
+          "source": "ohm",
+          "id": "way/199613609",
+          "url": "https://www.openhistoricalmap.org/way/199613609"
+        },
+        {
+          "source": "wikidata",
+          "id": "Q5532805",
+          "url": "https://www.wikidata.org/wiki/Q5532805"
+        }
+      ]
+    }
+  ]
+}

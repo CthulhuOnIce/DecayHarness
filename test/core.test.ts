@@ -14,7 +14,7 @@ import {
   setStageField,
 } from "../src/core/yamlio";
 
-const example = readFileSync(join(import.meta.dir, "../pipelines/adversarial-feature.yaml"), "utf8");
+const example = readFileSync(join(import.meta.dir, "fixtures/round-trip.yaml"), "utf8");
 
 describe("schema", () => {
   test("example pipeline is valid with no errors", () => {
@@ -29,7 +29,8 @@ describe("schema", () => {
     const { pipeline } = loadPipeline("name: x\nstages:\n  a: { type: agent, prompt: hi }\n");
     const a = pipeline!.stages.a!;
     expect(a.type === "agent" && a.role).toBe("worker");
-    expect(pipeline!.workspace.worktree).toBe(true);
+    expect(pipeline!.article.revisions).toBe(true);
+    expect(pipeline!.article.place).toBe(true);
     expect(pipeline!.limits.max_steps).toBe(60);
   });
 

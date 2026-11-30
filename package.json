@@ -1,11 +1,11 @@
 {
-  "name": "gauntlet",
+  "name": "decayharness",
   "version": "0.1.0",
-  "description": "Adversarial multi-agent pipelines for OpenCode 2.x with a simulated PR log and a mobile web UI.",
+  "description": "Agent pipelines that research and write Decaynet page bundles in parallel, with a web UI to run them and view the articles.",
   "type": "module",
   "private": true,
   "bin": {
-    "gauntlet": "./src/cli.ts"
+    "decayharness": "./src/cli.ts"
   },
   "scripts": {
     "dev": "bun run --watch src/cli.ts serve",

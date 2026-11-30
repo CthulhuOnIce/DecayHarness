@@ -1,0 +1,29 @@
+# One agent orchestrates freely: given a topic (a street, a neighbourhood, an
+# event, a list of leads), it works out which articles are needed, checks
+# what the Decaynet site already has, starts a run of the Article pipeline for
+# each, follows them, and starts more where there are gaps. Its articles run
+# in parallel, each with its own writer and reviewers. Use it with a batch in
+# the "orchestrated" style, or as a single run whose brief is the topic.
+name: Orchestrated topic
+description: An orchestrator decides which articles a topic needs and runs them in parallel.
+
+guides: [research-rules.md]
+
+limits: { max_steps: 20 }
+
+stages:
+  orchestrate:
+    type: agent
+    title: Orchestrator
+    role: orchestrator
+    child_pipeline: article
+    max_children: 12
+    prompt: |
+      Work out which Decaynet articles the topic needs. Search the site first
+      (decay_search, decay_nearby) so you don't start an article the site
+      already has; rewrite an existing page by its slug instead. Start the
+      articles, wait for them, read what came back, and start more where
+      there are gaps or the links don't meet.
+    on: { done: done }
+
+  done: { type: end, title: Topic covered, status: success }

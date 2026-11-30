@@ -1,5 +1,5 @@
 /**
- * Minimal MCP (streamable HTTP, JSON responses) exposing Gauntlet's tools.
+ * Minimal MCP (streamable HTTP, JSON responses) exposing DecayHarness's tools.
  * Each run gets its own endpoint, /mcp/<runId>, registered with OpenCode for
  * the run's directory, so a tool call always knows which run it belongs to.
  * Only one stage of a run is active at a time, which identifies the caller.
@@ -12,30 +12,30 @@ const finding = {
   type: "object",
   properties: {
     severity: { type: "string", enum: ["blocker", "major", "minor", "nit"] },
-    file: { type: "string", description: "Path relative to the repository root" },
-    line: { type: "integer" },
+    file: { type: "string", description: "bundle.json or images.md" },
+    path: { type: "string", description: "Where in the bundle, e.g. pages[0].conditions[2]" },
     issue: { type: "string", description: "What is wrong and why it matters" },
     suggestion: { type: "string", description: "How to fix it" },
   },
   required: ["severity", "issue"],
 } as const;
 
-/** Tool names here are unprefixed; OpenCode exposes them as gauntlet_<name>. */
+/** Tool names here are unprefixed; OpenCode exposes them as decay_<name>. */
 export const TOOLS = [
   {
     name: "submit",
-    title: "Submit work for review",
-    description: `Finish your stage: post your submission to the pull request log. Workers only. Call once, when the work is complete, then end your turn. (${TOOL_NAMES.submit})`,
+    title: "Submit the article",
+    description: `Finish your stage: the article in bundle.json (and images.md) is saved as a revision and your summary is posted to the conversation. Writers only. Call once, when the article is complete, then end your turn. A bundle that isn't valid JSON is refused. (${TOOL_NAMES.submit})`,
     inputSchema: {
       type: "object",
-      properties: { summary: { type: "string", description: "What you changed and why; how you verified it; anything reviewers should check" } },
+      properties: { summary: { type: "string", description: "What you wrote and changed; what each key source established; what you couldn't verify; anything reviewers should check" } },
       required: ["summary"],
     },
   },
   {
     name: "verdict",
     title: "Post a review verdict",
-    description: `Finish your review: post a verdict to the pull request log. Reviewers only. Call once, then end your turn. (${TOOL_NAMES.verdict})`,
+    description: `Finish your review: post a verdict to the conversation. Reviewers only. Call once, then end your turn. (${TOOL_NAMES.verdict})`,
     inputSchema: {
       type: "object",
       properties: {
@@ -54,11 +54,11 @@ export const TOOLS = [
   {
     name: "plan",
     title: "Publish the plan",
-    description: `Finish planning: post the plan to the pull request log. Planners only. Every later stage works from it. Call once, then end your turn. (${TOOL_NAMES.plan})`,
+    description: `Finish planning: post the plan to the conversation. Planners only. Every later stage works from it. Call once, then end your turn. (${TOOL_NAMES.plan})`,
     inputSchema: {
       type: "object",
       properties: {
-        plan: { type: "string", description: "The plan in markdown: approach, files to change, risks, verification" },
+        plan: { type: "string", description: "The plan in markdown: what the subject is, the sources to read and what each should settle, open questions, the article's outline" },
         steps: {
           type: "array",
           items: {
@@ -74,9 +74,9 @@ export const TOOLS = [
               },
             ],
           },
-          description: "Ordered, concrete implementation steps. Where your instructions allow it, a step can be { step, briefs } with per-stage instructions for that step.",
+          description: "Ordered, concrete steps. Where your instructions allow it, a step can be { step, briefs } with per-stage instructions for that step.",
         },
-        summary: { type: "string", description: "One or two sentences for the PR log" },
+        summary: { type: "string", description: "One or two sentences for the conversation" },
         briefs: {
           type: "object",
           additionalProperties: { type: "string" },
@@ -94,9 +94,9 @@ export const TOOLS = [
       type: "object",
       properties: {
         answer: { type: "string", description: "The answer in markdown: direct answer first, then evidence and reasoning" },
-        sources: { type: "array", items: { type: "string" }, description: "File paths, commands or URLs the answer is based on" },
+        sources: { type: "array", items: { type: "string" }, description: "URLs (with titles and dates) the answer is based on" },
         confidence: { type: "string", enum: ["high", "medium", "low"] },
-        summary: { type: "string", description: "One sentence for the PR log" },
+        summary: { type: "string", description: "One sentence for the conversation" },
       },
       required: ["answer"],
     },
@@ -109,7 +109,7 @@ export const TOOLS = [
       type: "object",
       properties: {
         briefs: { type: "object", additionalProperties: { type: "string" }, description: "Instructions for this item, keyed by stage id" },
-        summary: { type: "string", description: "One sentence for the PR log" },
+        summary: { type: "string", description: "One sentence for the conversation" },
       },
       required: ["briefs"],
     },
@@ -117,7 +117,7 @@ export const TOOLS = [
   {
     name: "ask",
     title: "Ask the human",
-    description: `Pause and ask the human a question on the pull request, when you are blocked on a decision only they can make. After calling it, end your turn; the answer arrives as your next message. (${TOOL_NAMES.ask})`,
+    description: `Pause and ask the human a question in the conversation, when you are blocked on a decision only they can make. After calling it, end your turn; the answer arrives as your next message. (${TOOL_NAMES.ask})`,
     inputSchema: {
       type: "object",
       properties: {
@@ -130,9 +130,106 @@ export const TOOLS = [
   },
   {
     name: "log",
-    title: "Read the pull request log",
-    description: `Read the full pull request log for this run: the issue, submissions, verdicts, command output and human comments. (${TOOL_NAMES.log})`,
+    title: "Read the conversation",
+    description: `Read this run's whole conversation: the brief, plans, submissions, revisions, checks, verdicts and human comments. (${TOOL_NAMES.log})`,
     inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "nearby",
+    title: "What's around the subject",
+    description: `What the Decaynet site's map shows around the subject's footprint (or a lon/lat) in a year: the streets, the pages that cover the spot, the pages nearby with their condition and tenant. Needs a Decaynet site in Settings. (${TOOL_NAMES.nearby})`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        year: { type: "string", description: "A year (1925) or a date (1925-07-01); default: today and the subject's own years" },
+        lon: { type: "number" },
+        lat: { type: "number" },
+        radius: { type: "number", description: "Meters around the footprint (default 200, at most 1000)" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "spawn",
+    title: "Start an article",
+    description: `Orchestrators only: start a run that researches, writes and reviews one article on its own. (${TOOL_NAMES.spawn})`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The article's subject, as a reader would name it" },
+        brief: { type: "string", description: "What it is, what you know, what to find out, which other articles it should link to" },
+        kind: { type: "string", description: "A page kind id (building, organization, person, event…)" },
+        address: { type: "string" },
+        slug: { type: "string", description: "An existing site page to rewrite (its bundle becomes the starting point)" },
+        suggestion: { type: "integer", description: "The number of a suggested subject from your brief" },
+        pipeline: { type: "string", description: "The pipeline it runs (default: your stage's child_pipeline)" },
+      },
+    },
+  },
+  {
+    name: "runs",
+    title: "Your articles",
+    description: `Orchestrators: the articles you started, with their status, revision and latest check. (${TOOL_NAMES.runs})`,
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "read",
+    title: "Read one of your articles",
+    description: `Orchestrators: one of your articles' bundle and images, as they are now. (${TOOL_NAMES.read})`,
+    inputSchema: { type: "object", properties: { run: { type: "string", description: "Its run id (or title)" } }, required: ["run"] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "wait",
+    title: "Wait for your articles",
+    description: `Orchestrators: wait for the articles you started, then end your turn; you're woken with how they went. (${TOOL_NAMES.wait})`,
+    inputSchema: { type: "object", properties: { for: { type: "string", enum: ["all", "any"], description: "all (default): until every one has finished; any: until the next one does" } } },
+  },
+  {
+    name: "done",
+    title: "Finish orchestrating",
+    description: `Orchestrators: finish your stage with a summary of the articles you started and how they went. (${TOOL_NAMES.done})`,
+    inputSchema: {
+      type: "object",
+      properties: { summary: { type: "string" }, leave_running: { type: "boolean", description: "Finish even though some articles are still working" } },
+      required: ["summary"],
+    },
+  },
+  {
+    name: "check",
+    title: "Check the bundle",
+    description: `Run the built-in checks on bundle.json and images.md as they are now: the site's vocabulary, citations, dates, the condition timeline, the source mix and the pipeline's own rules. Lists what to fix. Any agent, any time. (${TOOL_NAMES.check})`,
+    inputSchema: { type: "object", properties: { stage: { type: "string", description: "Optional: the id of a check stage whose rules to use (default: the pipeline's first check stage)" } } },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "vocabulary",
+    title: "The site's vocabulary",
+    description: `The Decaynet site's ids: page kinds (and how their lifespans read), conditions, link types (and which kinds they join), fact keys (and units), event types, article statuses, name types, source kinds. (${TOOL_NAMES.vocabulary})`,
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "search",
+    title: "Search the site's pages",
+    description: `Find existing pages on the Decaynet site by any name they've had, to link to them by slug and to avoid making a duplicate. Needs a Decaynet site in Settings. (${TOOL_NAMES.search})`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "A name, or part of one" },
+        kinds: { type: "array", items: { type: "string" }, description: "Optional: only these page kinds" },
+      },
+      required: ["query"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "page",
+    title: "Read a site page",
+    description: `Read an existing page on the Decaynet site as a bundle (its article, names, conditions, facts, links, shapes and sources). Needs a Decaynet site in Settings. (${TOOL_NAMES.page})`,
+    inputSchema: { type: "object", properties: { slug: { type: "string", description: "The page's slug" } }, required: ["slug"] },
     annotations: { readOnlyHint: true },
   },
 ];
@@ -165,9 +262,10 @@ async function one(msg: unknown, call: (name: string, args: Record<string, unkno
       return reply({
         protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "gauntlet", title: "Gauntlet", version },
+        serverInfo: { name: "decay", title: "DecayHarness", version },
         instructions:
-          "Gauntlet runs this pipeline. Finish your stage exactly once with submit (workers), verdict (reviewers), plan (planners) or answer (researchers). Use ask to pause for a human decision; log reads the PR log.",
+          "DecayHarness runs this pipeline, which writes a Decaynet article (bundle.json, images.md). Finish your stage exactly once with submit (writers), verdict (reviewers), plan (planners) or answer (researchers). " +
+          "check validates the bundle, vocabulary lists the site's ids, search and page look up the site's existing pages, ask pauses for a human decision, log reads the conversation.",
       });
     }
     case "ping":
@@ -176,7 +274,7 @@ async function one(msg: unknown, call: (name: string, args: Record<string, unkno
       return reply({ tools: TOOLS });
     case "tools/call": {
       const name = String(m.params?.name ?? "");
-      if (!TOOLS.some((t) => t.name === name || `gauntlet_${t.name}` === name)) return rpcError(id, -32602, `unknown tool ${name}`);
+      if (!TOOLS.some((t) => t.name === name || `decay_${t.name}` === name)) return rpcError(id, -32602, `unknown tool ${name}`);
       try {
         const text = await call(name, (m.params?.arguments ?? {}) as Record<string, unknown>);
         return reply({ content: [{ type: "text", text }], isError: false });

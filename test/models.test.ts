@@ -36,12 +36,12 @@ async function setup(yaml: string, opts: { script?: MockScript; settings?: Setti
     script:
       opts.script ??
       (async (t) => {
-        await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+        await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
       }),
   });
   const create = backend.createSession.bind(backend);
   backend.createSession = async (s) => (specs.push(s), create(s));
-  const engine = new Engine({ store: new Store(), backend, pipelines, dataDir: join(root, "data"), defaultRepo: repo, settings: opts.settings });
+  const engine = new Engine({ store: new Store(), backend, pipelines, dataDir: join(root, "data"), articlesDir: join(root, "articles"), settings: opts.settings });
   await engine.start();
   cleanups.push(() => engine.stop());
   return { engine, specs, root };
@@ -127,7 +127,7 @@ describe("models in runs", () => {
     // A pipeline's own limit takes precedence over the default.
     const { engine: e2 } = await setup(TWO.replace("name: two", "name: two\nlimits: { max_cost_usd: 5 }"), { script: async (t) => {
       t.hooks.session({ sessionId: t.sessionId, runId: t.runId, stage: t.stage, costUsd: 0.75 });
-      await t.hooks.tool(t.runId, "gauntlet_submit", { summary: "ok" });
+      await t.hooks.tool(t.runId, "decay_submit", { summary: "ok" });
     }, settings });
     const r2 = await e2.createRun({ pipelineId: "p", title: "t", issue: "i" });
     expect((await until(e2, r2.id, "succeeded", "failed")).status).toBe("succeeded");

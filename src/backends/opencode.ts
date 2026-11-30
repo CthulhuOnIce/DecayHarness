@@ -4,8 +4,8 @@
  *
  * - One OpenCode session per agent stage (or per visit for `context: fresh`).
  * - Per-session permission rules enforce read-only reviewers.
- * - Gauntlet's MCP endpoint is registered for each run's directory so agents
- *   get gauntlet_submit / gauntlet_verdict / gauntlet_log.
+ * - DecayHarness's MCP endpoint is registered for each run's article folder so
+ *   agents get decay_submit / decay_verdict / decay_check / decay_log.
  * - Sub-agent sessions (parentID) are attributed to their parent's stage.
  */
 import { OpenCode, type OpenCodeClient, type OpenCodeEvent } from "@opencode/client";
@@ -31,7 +31,7 @@ interface Waiter {
   resolve: (r: TurnResult) => void;
 }
 
-const MCP_SERVER = "gauntlet";
+const MCP_SERVER = "decay";
 const MAX_TOOL_OUTPUT = 4000;
 
 export class OpencodeBackend implements AgentBackend {
@@ -77,7 +77,7 @@ export class OpencodeBackend implements AgentBackend {
       agent: spec.agent ?? null,
       model: withVariant(parseModel(spec.model), spec.variant),
       permissions: spec.permissions.length ? spec.permissions : null,
-      metadata: { gauntlet: { runId: spec.runId, stage: spec.stage } },
+      metadata: { decayharness: { runId: spec.runId, stage: spec.stage } },
     });
     this.owners.set(info.id, { runId: spec.runId, stage: spec.stage });
     return info.id;

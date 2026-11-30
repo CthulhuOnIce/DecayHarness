@@ -5,11 +5,17 @@ import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "hono/bun";
-import { TERMINAL } from "../core/types";
-import { hasErrors, loadPipeline } from "../core/yamlio";
-import type { Engine } from "../engine/engine";
+import { rmSync } from "node:fs";
+import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
+import { parseBundleText } from "../core/bundle";
+import { SEVERITIES, type Severity, checkBundle } from "../core/checks";
+import { CheckRulesSchema } from "../core/schema";
+import { type RunListItem, TERMINAL } from "../core/types";
+import { loadPipeline } from "../core/yamlio";
+import type { BatchItem, Engine } from "../engine/engine";
+import { slugify } from "../engine/article";
 import { exportFilename, exportMarkdown } from "../engine/export";
-import { diff, removeWorktree } from "../engine/workspace";
+import { buildPlace } from "../engine/place";
 import { isAllowedAddress } from "./access";
 import { handleMcp } from "./mcp";
 
@@ -36,7 +42,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
   app.use("*", async (c, next) => {
     if (!opts.trustAll) {
       const ip = remote(c);
-      if (!ip || !isAllowedAddress(ip, opts.allow)) return c.text("Gauntlet only answers on localhost and Tailscale.", 403);
+      if (!ip || !isAllowedAddress(ip, opts.allow)) return c.text("DecayHarness only answers on localhost and Tailscale.", 403);
     }
     await next();
   });
@@ -65,13 +71,13 @@ export function createApp(engine: Engine, opts: AppOptions) {
     if (!opts.token) return next();
     const q = c.req.query("token");
     if (q && timingSafe(q, opts.token)) {
-      setCookie(c, "gauntlet_token", q, { httpOnly: true, sameSite: "Strict", path: "/", maxAge: 60 * 60 * 24 * 365 });
+      setCookie(c, "decayharness_token", q, { httpOnly: true, sameSite: "Strict", path: "/", maxAge: 60 * 60 * 24 * 365 });
       const url = new URL(c.req.url);
       url.searchParams.delete("token");
       return c.redirect(url.pathname + url.search);
     }
     const bearer = c.req.header("authorization")?.replace(/^Bearer /i, "");
-    const cookie = getCookie(c, "gauntlet_token");
+    const cookie = getCookie(c, "decayharness_token");
     if ((bearer && timingSafe(bearer, opts.token)) || (cookie && timingSafe(cookie, opts.token))) return next();
     // The app shell, its assets and icons hold no data, so they load without the
     // token; the UI then asks for it. This also lets a home-screen web app (which
@@ -94,7 +100,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     // Outside the API an error is a bug, not a bad request: make it visible.
     if (!c.req.path.startsWith("/api/")) {
       console.error(`${c.req.method} ${c.req.path} failed:`, err);
-      return c.text(`Gauntlet: ${msg}`, 500);
+      return c.text(`DecayHarness: ${msg}`, 500);
     }
     const status = /not found/i.test(msg) ? 404 : 400;
     if (status === 400 && !(err instanceof Error && err.message)) console.error(err);
@@ -104,81 +110,29 @@ export function createApp(engine: Engine, opts: AppOptions) {
   const api = new Hono<Env>();
 
   api.get("/info", (c) =>
-    c.json({ version: opts.version, backend: engine.backend.name, pipelinesDir: engine.pipelines.dir }),
+    c.json({
+      version: opts.version,
+      backend: engine.backend.name,
+      pipelinesDir: engine.pipelines.dir,
+      maxConcurrent: engine.maxConcurrent(),
+      running: engine.store.runsWithStatus("running").length,
+    }),
   );
 
-  // models & settings ---------------------------------------------------
+  // models, settings, vocabulary ------------------------------------------
   api.get("/models", async (c) => c.json(await engine.models(c.req.query("refresh") === "1")));
   api.get("/settings", (c) => c.json(engine.settings.get()));
   api.put("/settings", async (c) => c.json(engine.updateSettings(await c.req.json())));
+  api.get("/vocabulary", async (c) => c.json(await engine.vocabulary(c.req.query("refresh") === "1")));
 
-  // sequences: phases of runs that merge one phase at a time ------------
-  const seqs = engine.sequences;
-  api.get("/sequences", (c) => c.json(seqs.list()));
-  api.post("/sequences", async (c) => c.json(seqs.create(await c.req.json()), 201));
-  api.get("/sequences/:id", (c) => {
-    const d = seqs.get(c.req.param("id"));
-    if (!d) return c.json({ error: "sequence not found" }, 404);
-    const status = Object.fromEntries(d.runs.filter((r) => r.status === "queued").map((r) => [r.id, engine.pipelineStatus(r)]));
-    return c.json({ ...d, pipelineStatus: status });
-  });
-  // Bring every queued run of a sequence up to date with its pipeline.
-  api.post("/sequences/:id/refresh", async (c) => {
-    const d = seqs.get(c.req.param("id"));
-    if (!d) return c.json({ error: "sequence not found" }, 404);
-    const updated: string[] = [];
-    const failed: { runId: string; title: string; error: string }[] = [];
-    for (const r of d.runs.filter((x) => x.status === "queued" && engine.pipelineStatus(x) === "changed")) {
-      try {
-        await engine.updateQueuedRun(r.id, {});
-        updated.push(r.id);
-      } catch (err) {
-        failed.push({ runId: r.id, title: r.title, error: (err as Error).message });
-      }
-    }
-    return c.json({ updated, failed });
-  });
-  api.patch("/sequences/:id", async (c) => c.json(seqs.update(c.req.param("id"), await c.req.json())));
-  api.delete("/sequences/:id", (c) => (seqs.remove(c.req.param("id")), c.json({ ok: true })));
-  api.post("/sequences/:id/phases", async (c) => c.json(seqs.addPhase(c.req.param("id"), String((await c.req.json<{ name?: string }>()).name ?? ""))));
-  api.patch("/sequences/:id/phases/:i", async (c) => c.json(seqs.renamePhase(c.req.param("id"), Number(c.req.param("i")), String((await c.req.json<{ name?: string }>()).name ?? ""))));
-  api.delete("/sequences/:id/phases/:i", (c) => c.json(seqs.removePhase(c.req.param("id"), Number(c.req.param("i")))));
-  api.post("/sequences/:id/runs", async (c) => {
-    const b = await c.req.json<{ phase: number; pipelineId: string; title: string; issue?: string; model?: string; variant?: string }>();
-    if (!b.pipelineId || !b.title?.trim()) throw new Error("pipelineId and title are required");
-    return c.json(await seqs.addRun(c.req.param("id"), Number(b.phase ?? 0), { pipelineId: b.pipelineId, title: b.title, issue: b.issue ?? "", model: b.model, variant: b.variant }), 201);
-  });
-  api.post("/sequences/:id/runs/:runId/move", async (c) => c.json(seqs.moveRun(c.req.param("id"), c.req.param("runId"), Number((await c.req.json<{ phase: number }>()).phase))));
-  api.post("/sequences/:id/runs/:runId/skip", async (c) => (await seqs.skipRun(c.req.param("id"), c.req.param("runId")), c.json(seqs.get(c.req.param("id")))));
-  api.post("/sequences/:id/runs/:runId/rerun", async (c) => c.json(await seqs.rerunRun(c.req.param("id"), c.req.param("runId"))));
-  api.post("/sequences/:id/start", async (c) => (await seqs.start(c.req.param("id")), c.json(seqs.get(c.req.param("id")))));
-  api.post("/sequences/:id/pause", (c) => c.json(seqs.pause(c.req.param("id"))));
-  api.post("/sequences/:id/cancel", async (c) => c.json(await seqs.cancel(c.req.param("id"))));
-  api.post("/sequences/:id/retry-merge", async (c) => (await seqs.retryMerge(c.req.param("id")), c.json(seqs.get(c.req.param("id")))));
-  api.post("/sequences/:id/mark-merged", async (c) => (await seqs.markMerged(c.req.param("id")), c.json(seqs.get(c.req.param("id")))));
-
-  // merge runs: merge tasks run by a merge pipeline in the repository -----
-  api.post("/merge-runs", async (c) => c.json(await engine.createMergeRun(await c.req.json()), 201));
-
-  // merges (legacy merge jobs) -------------------------------------------
-  api.get("/merges", (c) => c.json(engine.merges.list()));
-  api.get("/merges/candidates", async (c) => c.json(await engine.merges.candidates(c.req.query("repo") || undefined, c.req.query("run") || undefined)));
-  api.post("/merges", async (c) => c.json(await engine.createMerge(await c.req.json()), 201));
-  api.get("/merges/:id", (c) => {
-    const m = engine.merges.get(c.req.param("id"));
-    return m ? c.json(m) : c.json({ error: "merge not found" }, 404);
-  });
-  api.post("/merges/:id/agent", async (c) => {
-    const b = await c.req.json<{ model?: string; variant?: string }>().catch(() => ({}) as { model?: string; variant?: string });
-    return c.json(engine.merges.resolveWithAgent(c.req.param("id"), b));
-  });
-  api.post("/merges/:id/continue", async (c) => c.json(await engine.merges.continueManual(c.req.param("id"))));
-  api.post("/merges/:id/skip", async (c) => c.json(await engine.merges.skip(c.req.param("id"))));
-  api.post("/merges/:id/cancel", async (c) => c.json(await engine.merges.cancel(c.req.param("id"))));
-  api.post("/merges/:id/apply", async (c) => c.json(await engine.merges.apply(c.req.param("id"))));
-  api.delete("/merges/:id", async (c) => {
-    await engine.merges.remove(c.req.param("id"), c.req.query("branch") === "1");
-    return c.json({ ok: true });
+  // Check any bundle (the viewer uses this for files that aren't runs).
+  api.post("/check", async (c) => {
+    const b = await c.req.json<{ bundle: unknown; images?: string; seed?: unknown; rules?: unknown }>();
+    const { fail_on, ...rest } = (b.rules ?? {}) as Record<string, unknown>;
+    if (fail_on !== undefined && !(SEVERITIES as readonly string[]).includes(String(fail_on))) throw new Error(`fail_on must be one of ${SEVERITIES.join(", ")}`);
+    const rules = { ...CheckRulesSchema.parse(rest), ...(fail_on ? { fail_on: fail_on as Severity } : {}) };
+    const report = checkBundle({ bundle: b.bundle, images: b.images ?? "", seed: b.seed, vocabulary: await engine.vocabulary(), rules });
+    return c.json({ ...report, bundle: undefined });
   });
 
   // pipelines -----------------------------------------------------------
@@ -214,33 +168,49 @@ export function createApp(engine: Engine, opts: AppOptions) {
     return c.json({ ok: true });
   });
 
-  // runs ----------------------------------------------------------------
-  api.get("/runs", (c) => {
-    const merged = engine.mergedRuns();
-    return c.json(
-      engine.store
-        .listRuns(Number(c.req.query("limit") ?? 100))
-        .map((r) => ({ ...r, merge: merged.get(r.id), ...(r.status === "queued" ? { pipelineStatus: engine.pipelineStatus(r) } : {}) })),
-    );
-  });
+  // runs (one article each) -----------------------------------------------
+  const listItem = (r: ReturnType<typeof engine.store.listRuns>[number]): RunListItem => ({ ...r, ...(r.status === "queued" ? { pipelineStatus: engine.pipelineStatus(r) } : {}) });
+  // Lists leave out the seed bundle (it can be big): the run page has it.
+  const light = (r: RunListItem): RunListItem => (r.meta?.seed ? { ...r, meta: { ...r.meta, seed: undefined, seedImages: undefined } } : r);
 
-  // Change a queued run before it starts: refresh or switch its pipeline, edit title, issue, model.
+  api.get("/runs", (c) => c.json(engine.store.listRuns(Number(c.req.query("limit") ?? 200)).map(listItem).map(light)));
+
+  // Change a queued run before it starts: refresh or switch its pipeline, edit title, brief, model.
   api.patch("/runs/:id", async (c) => {
     const b = await c.req.json<{ pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null }>();
     return c.json(await engine.updateQueuedRun(c.req.param("id"), b));
   });
 
   api.post("/runs", async (c) => {
-    const b = await c.req.json<{ pipelineId: string; title: string; issue?: string; repo?: string; model?: string; variant?: string; deferred?: boolean }>();
+    const b = await c.req.json<{
+      pipelineId: string;
+      title: string;
+      issue?: string;
+      model?: string;
+      variant?: string;
+      deferred?: boolean;
+      batchId?: string;
+      seed?: unknown;
+      seedImages?: string;
+      subject?: { name: string; kind?: string; address?: string; notes?: string };
+    }>();
     if (!b.pipelineId || !b.title?.trim()) throw new Error("pipelineId and title are required");
+    if (typeof b.seed === "string") {
+      const parsed = parseBundleText(b.seed);
+      if (!parsed.bundle) throw new Error(`the starting bundle is ${parsed.error}`);
+      b.seed = parsed.bundle;
+    }
     const run = await engine.createRun({
       pipelineId: b.pipelineId,
       title: b.title,
       issue: b.issue ?? "",
-      repo: b.repo || undefined,
       model: b.model || undefined,
       variant: b.variant || undefined,
       deferred: !!b.deferred,
+      batchId: b.batchId || null,
+      seed: b.seed ?? undefined,
+      seedImages: b.seedImages || undefined,
+      subjects: b.subject?.name ? [b.subject] : undefined,
     });
     return c.json(run, 201);
   });
@@ -248,34 +218,86 @@ export function createApp(engine: Engine, opts: AppOptions) {
   api.get("/runs/:id", (c) => {
     const d = engine.detail(c.req.param("id"));
     if (!d) return c.json({ error: "run not found" }, 404);
-    return c.json({ ...d, merge: engine.mergedRuns().get(d.run.id) ?? null, ...(d.run.status === "queued" ? { pipelineStatus: engine.pipelineStatus(d.run) } : {}) });
+    return c.json({ ...d, ...(d.run.status === "queued" ? { pipelineStatus: engine.pipelineStatus(d.run) } : {}) });
   });
 
+  // ?files=1 also deletes the article folder.
   api.delete("/runs/:id", async (c) => {
     const run = engine.store.getRun(c.req.param("id"));
     if (!run) return c.json({ error: "run not found" }, 404);
-    if (!TERMINAL.includes(run.status)) throw new Error("cancel the run before deleting it");
-    if (run.workspace !== run.repo && existsSync(run.workspace)) await removeWorktree(run.repo, run.workspace);
+    if (!TERMINAL.includes(run.status) && run.status !== "queued") throw new Error("cancel the run before deleting it");
+    const removeFiles = c.req.query("files") === "1" && !!run.workspace;
+    if (removeFiles) rmSync(run.workspace, { recursive: true, force: true });
     engine.store.deleteRun(run.id);
-    return c.json({ ok: true, branchKept: run.branch });
+    return c.json({ ok: true, folderKept: removeFiles ? null : run.workspace || null });
   });
 
-  // The PR conversation as markdown. ?diff=1 appends the changes; ?inline=1 shows instead of downloading.
+  // The article: as it is in its folder now, or revision ?rev=N; with its check.
+  api.get("/runs/:id/article", async (c) => {
+    const run = engine.store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    const rev = c.req.query("rev");
+    const files = engine.articleFiles(run, rev ? Number(rev) : undefined);
+    const seedOnly = files.source === "none" && run.meta?.seed !== undefined;
+    const bundle = seedOnly ? JSON.stringify(run.meta!.seed, null, 2) : files.bundle;
+    const images = seedOnly ? (run.meta?.seedImages ?? "") : files.images;
+    const report = bundle ? await engine.checkRun(run, engine.rulesFor(engineRunPipeline(run)), { bundle, images }) : null;
+    return c.json({ ...files, bundle, images, source: seedOnly ? "seed" : files.source, report: report && { ...report, bundle: undefined } });
+  });
+
+  // Where the subject is and what the site's map shows around it. ?refresh=1 rebuilds it from the bundle as it is now.
+  api.get("/runs/:id/place", async (c) => {
+    const run = engine.store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    if (!run.workspace) return c.json(await buildPlace({ site: engine.settings.get().decaynetUrl ?? null, bundle: run.meta?.seed ?? { pages: [] }, subject: run.meta?.subjects?.[0] }));
+    return c.json(await engine.placeFor(run, c.req.query("refresh") === "1"));
+  });
+  // The same for any bundle (the viewer).
+  api.post("/place", async (c) => {
+    const b = await c.req.json<{ bundle: unknown; at?: string[] }>();
+    const bundle = typeof b.bundle === "string" ? parseBundleText(b.bundle).bundle : b.bundle;
+    if (!bundle) throw new Error("the bundle can't be read");
+    return c.json(await buildPlace({ site: engine.settings.get().decaynetUrl ?? null, bundle, at: b.at }));
+  });
+
+  api.put("/runs/:id/article", async (c) => {
+    const b = await c.req.json<{ bundle?: string; images?: string; note?: string }>();
+    return c.json(engine.saveArticle(c.req.param("id"), b, b.note));
+  });
+
+  const download = (body: string, type: string, name: string, inline: boolean) =>
+    new Response(body, { headers: { "content-type": `${type}; charset=utf-8`, "content-disposition": `${inline ? "inline" : "attachment"}; filename="${name}"` } });
+  const articleName = (run: { title: string; id: string }, bundle: string) => {
+    const slug = parseBundleText(bundle).bundle?.pages[0]?.slug;
+    return typeof slug === "string" && slug ? slugify(slug, 60) : `${slugify(run.title, 50)}-${run.id.slice(-6)}`;
+  };
+
+  api.get("/runs/:id/bundle.json", (c) => {
+    const run = engine.store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    const rev = c.req.query("rev");
+    const f = engine.articleFiles(run, rev ? Number(rev) : undefined);
+    if (f.source === "none") return c.json({ error: "the run has no article yet" }, 404);
+    return download(f.bundle, "application/json", `${articleName(run, f.bundle)}.json`, c.req.query("inline") === "1");
+  });
+
+  api.get("/runs/:id/images.md", (c) => {
+    const run = engine.store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    const rev = c.req.query("rev");
+    const f = engine.articleFiles(run, rev ? Number(rev) : undefined);
+    return download(f.images ? f.images + "\n" : "", "text/markdown", `${articleName(run, f.bundle)}.md`, c.req.query("inline") === "1");
+  });
+
+  // The conversation as markdown. ?bundle=1 appends the article; ?inline=1 shows instead of downloading.
   api.get("/runs/:id/export.md", async (c) => {
     const d = engine.detail(c.req.param("id"));
     if (!d) return c.json({ error: "run not found" }, 404);
-    const withDiff = c.req.query("diff") === "1" && existsSync(d.run.workspace);
     const stages = (loadPipeline(d.run.pipelineYaml).doc.toJS()?.stages ?? {}) as Record<string, { title?: string }>;
     const titles = Object.fromEntries(Object.entries(stages).map(([id, s]) => [id, s?.title ?? id]));
-    const md = exportMarkdown(
-      { ...d, merge: engine.mergedRuns().get(d.run.id) ?? null },
-      { titles, diff: withDiff ? await diff(d.run.workspace, d.run.baseCommit) : null },
-    );
-    const name = exportFilename(d.run.title, d.run.id);
-    return c.body(md, 200, {
-      "content-type": "text/markdown; charset=utf-8",
-      "content-disposition": `${c.req.query("inline") === "1" ? "inline" : "attachment"}; filename="${name}"`,
-    });
+    const f = c.req.query("bundle") === "1" ? engine.articleFiles(d.run) : null;
+    const md = exportMarkdown(d, { titles, bundle: f?.bundle || null, images: f?.images || null });
+    return download(md, "text/markdown", exportFilename(d.run.title, d.run.id), c.req.query("inline") === "1");
   });
 
   api.get("/runs/:id/activity", (c) => {
@@ -290,19 +312,13 @@ export function createApp(engine: Engine, opts: AppOptions) {
     );
   });
 
-  api.get("/runs/:id/diff", async (c) => {
-    const run = engine.store.getRun(c.req.param("id"));
-    if (!run) return c.json({ error: "run not found" }, 404);
-    if (!existsSync(run.workspace)) return c.json({ files: [], additions: 0, deletions: 0, patch: "" });
-    return c.json(await diff(run.workspace, run.baseCommit));
-  });
-
   api.post("/runs/:id/pause", async (c) => {
     const { hard } = await c.req.json<{ hard?: boolean }>().catch(() => ({ hard: false }));
     return c.json(engine.pause(c.req.param("id"), !!hard));
   });
   api.post("/runs/:id/resume", (c) => c.json(engine.resume(c.req.param("id"))));
-  api.post("/runs/:id/start", async (c) => c.json(await engine.startRun(c.req.param("id"))));
+  // Start a queued run; ?now=1 ignores the limit on runs at once.
+  api.post("/runs/:id/start", async (c) => c.json(await engine.startRun(c.req.param("id"), { force: c.req.query("now") === "1" })));
   api.post("/runs/:id/cancel", async (c) => c.json(await engine.cancel(c.req.param("id"))));
   api.post("/runs/:id/comment", async (c) => {
     const { body } = await c.req.json<{ body: string }>();
@@ -323,14 +339,100 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const { answer } = await c.req.json<{ answer: string }>();
     return c.json(engine.answerQuestion(c.req.param("id"), String(answer ?? "")));
   });
-  api.post("/asks/:id/workspace", async (c) => {
-    const { choice } = await c.req.json<{ choice: "switch" | "stash" | "recheck" | "cancel" }>();
-    if (!["switch", "stash", "recheck", "cancel"].includes(choice)) throw new Error("choice must be switch, stash, recheck or cancel");
-    return c.json(engine.answerWorkspace(c.req.param("id"), choice));
-  });
   api.post("/asks/:id/permission", async (c) => {
     const { allow } = await c.req.json<{ allow: boolean }>();
     return c.json(await engine.answerPermission(c.req.param("id"), !!allow));
+  });
+
+  // batches: many articles at once ------------------------------------------
+  const batchRuns = (id: string) => engine.store.runsInBatch(id).map(listItem).map(light);
+  api.get("/batches", (c) =>
+    c.json(
+      engine.store.listBatches().map((b) => {
+        const runs = engine.store.runsInBatch(b.id);
+        const counts: Record<string, number> = {};
+        for (const r of runs) counts[r.status] = (counts[r.status] ?? 0) + 1;
+        return { ...b, total: runs.length, counts, costUsd: runs.reduce((n, r) => n + r.costUsd, 0) };
+      }),
+    ),
+  );
+  // What a batch would be made of: subjects (one a line) or the pages of a bundle.
+  const draftItems = async (b: { subjects?: string; bundle?: unknown; instructions?: string }) => {
+    if (b.bundle !== undefined && b.bundle !== null && b.bundle !== "") {
+      const input = typeof b.bundle === "string" ? parseBundleText(b.bundle) : { bundle: b.bundle, error: null };
+      if (!input.bundle) throw new Error(`the bundle is ${input.error}`);
+      return itemsFromBundle(input.bundle, { instructions: b.instructions });
+    }
+    const vocab = await engine.vocabulary();
+    return subjectsFromText(b.subjects ?? "", vocab.kinds.map((k) => k.id));
+  };
+  api.post("/batches/preview", async (c) => {
+    const items = await draftItems(await c.req.json());
+    return c.json(items.map((i) => ({ title: i.title, issue: i.issue, subject: i.subject, seeded: !!i.seed })));
+  });
+  api.post("/batches", async (c) => {
+    const b = await c.req.json<{
+      name?: string;
+      pipelineId: string;
+      style?: "parallel" | "together" | "orchestrated";
+      notes?: string;
+      model?: string;
+      variant?: string;
+      subjects?: string;
+      bundle?: unknown;
+      instructions?: string;
+      start?: boolean;
+    }>();
+    if (!b.pipelineId) throw new Error("pipelineId is required");
+    if (b.style && !["parallel", "together", "orchestrated"].includes(b.style)) throw new Error("style is parallel, together or orchestrated");
+    const items: BatchItem[] = (await draftItems(b)).map((i) => ({ title: i.title, issue: i.issue, seed: i.seed, subject: i.subject }));
+    const res = await engine.createBatch({ name: b.name ?? "", pipelineId: b.pipelineId, style: b.style, notes: b.notes, model: b.model || undefined, variant: b.variant || undefined, items, start: b.start !== false });
+    return c.json({ batch: res.batch, runs: res.runs.map(listItem).map(light), errors: res.errors }, 201);
+  });
+  api.get("/batches/:id", (c) => {
+    const batch = engine.store.getBatch(c.req.param("id"));
+    if (!batch) return c.json({ error: "batch not found" }, 404);
+    return c.json({ batch, runs: batchRuns(batch.id) });
+  });
+  api.patch("/batches/:id", async (c) => {
+    const b = await c.req.json<{ name?: string; notes?: string }>();
+    const batch = engine.store.updateBatch(c.req.param("id"), { name: b.name?.trim() || undefined, notes: b.notes });
+    if (!batch) return c.json({ error: "batch not found" }, 404);
+    engine.bus.emit({ type: "batch", batch });
+    return c.json(batch);
+  });
+  // The runs stay (they leave the batch); ?runs=1 deletes the finished and queued ones too.
+  api.delete("/batches/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!engine.store.getBatch(id)) return c.json({ error: "batch not found" }, 404);
+    if (c.req.query("runs") === "1") {
+      for (const r of engine.store.runsInBatch(id)) if (TERMINAL.includes(r.status) || r.status === "queued") engine.store.deleteRun(r.id);
+    }
+    engine.store.deleteBatch(id);
+    engine.bus.emit({ type: "batch-deleted", id });
+    return c.json({ ok: true });
+  });
+  api.post("/batches/:id/start", async (c) => c.json({ queued: await engine.startBatch(c.req.param("id")) }));
+  api.post("/batches/:id/cancel", async (c) => c.json({ cancelled: await engine.cancelBatch(c.req.param("id")) }));
+  api.post("/batches/:id/rerun", async (c) => c.json((await engine.rerunFailed(c.req.param("id"))).map(listItem).map(light)));
+
+  // exports: finished articles as one Decaynet import file --------------------
+  /** ?runs=a,b,c, or every run of ?batch=… that succeeded (?all=1: every run that has an article). */
+  const exportIds = (q: Record<string, string>): string[] => {
+    if (q.runs) return q.runs.split(",").map((x) => x.trim()).filter(Boolean);
+    if (q.batch) return engine.store.runsInBatch(q.batch).filter((r) => q.all === "1" ? !!r.workspace : r.status === "succeeded").map((r) => r.id);
+    throw new Error("say which runs: ?runs=a,b or ?batch=<id>");
+  };
+  const exportName = (q: Record<string, string>) => (q.batch ? slugify(engine.store.getBatch(q.batch)?.name ?? "batch", 50) : "decayharness-export");
+  api.get("/export/bundle.json", (c) => {
+    const q = c.req.query();
+    const { bundle, notes, skipped } = engine.exportBundle(exportIds(q));
+    if (q.report === "1") return c.json({ pages: bundle.pages.length, sources: bundle.sources?.length ?? 0, notes, skipped });
+    return download(JSON.stringify(bundle, null, 2) + "\n", "application/json", `${exportName(q)}.json`, q.inline === "1");
+  });
+  api.get("/export/images.md", (c) => {
+    const q = c.req.query();
+    return download(engine.exportImages(exportIds(q)), "text/markdown", `${exportName(q)}-images.md`, q.inline === "1");
   });
 
   // live events -----------------------------------------------------------
@@ -418,10 +520,16 @@ export function createApp(engine: Engine, opts: AppOptions) {
       return c.html(await Bun.file(index).text());
     });
   } else {
-    app.get("/", (c) => c.text("Gauntlet API is running. Build the web UI with `bun run build`."));
+    app.get("/", (c) => c.text("DecayHarness API is running. Build the web UI with `bun run build`."));
   }
 
   return app;
+
+  function engineRunPipeline(run: { pipelineYaml: string }) {
+    const { pipeline } = loadPipeline(run.pipelineYaml);
+    if (!pipeline) throw new Error("the run's pipeline snapshot is invalid");
+    return pipeline;
+  }
 }
 
 function timingSafe(a: string, b: string): boolean {

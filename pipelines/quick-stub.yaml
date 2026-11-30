@@ -1,0 +1,33 @@
+# A short, sourced stub: one writer, the built-in checks, no review. Cheap
+# enough to run over a long list of subjects to get every page started.
+name: Quick stub
+description: A short cited stub, checked but not reviewed.
+
+guides: [research-rules.md]
+
+limits: { max_steps: 16 }
+
+stages:
+  write:
+    type: agent
+    title: Writer
+    role: worker
+    prompt: |
+      Write a short stub for the subject in bundle.json: what it is, where,
+      when it began (and ended), its condition timeline, and one or two
+      paragraphs of cited prose. Mark it with the "stub" banner as well.
+    on: { submitted: check }
+
+  check:
+    type: check
+    title: Bundle check
+    rules:
+      min_words: 100
+      min_sources: 1
+      min_domains: 1
+      require_conditions: false
+    max_visits: 4
+    on: { pass: done, fail: write, exhausted: stuck }
+
+  done: { type: end, title: Ready to import, status: success }
+  stuck: { type: end, title: Needs a person, status: failure }

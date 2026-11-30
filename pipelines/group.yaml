@@ -1,0 +1,62 @@
+# One writer, several articles: the run's subjects (a block of buildings, a
+# business and its building, an event and its people) are written one at a
+# time by the same writer, who keeps one session and so remembers the
+# sources and the pages it already wrote. Each page is checked and reviewed on
+# its own, then the whole bundle once more. Use it with a batch in the
+# "together" style.
+name: Group of articles (one writer)
+description: The same writer covers every subject in turn, with a review per page and one at the end.
+
+guides: [research-rules.md]
+
+limits: { max_steps: 120 }
+
+stages:
+  pages:
+    type: loop
+    title: Pages
+    items: subjects
+    sessions: shared        # one writer, one memory, across every page
+    item_briefs: none
+    prompt: Link the pages to each other wherever they're related, by the same names.
+    on: { next: write, done: check_all }
+
+  write:
+    type: agent
+    title: Writer
+    role: worker
+    prompt: |
+      Research and write the current page in bundle.json (the bundle holds
+      every page of the group; leave the others as they are). Reuse sources
+      you already found.
+    on: { submitted: page_review }
+
+  page_review:
+    type: agent
+    title: Page reviewer
+    role: reviewer
+    prompt: Fact-check the current page against its sources.
+    max_visits: 3
+    on: { pass: pages, fail: write, exhausted: pages }
+
+  check_all:
+    type: check
+    title: Bundle check
+    rules: { min_words: 250 }
+    max_visits: 4
+    on: { pass: review_all, fail: pages, exhausted: stuck }
+
+  review_all:
+    type: agent
+    title: Group reviewer
+    role: reviewer
+    context: fresh
+    prompt: |
+      Review the group as a whole: do the pages agree with each other (names,
+      dates, who occupied what), do their links meet, and is anything missing?
+      If you fail it, give `todos`: each becomes a fix for the writer.
+    max_visits: 2
+    on: { pass: done, fail: pages, exhausted: stuck }
+
+  done: { type: end, title: Ready to import, status: success }
+  stuck: { type: end, title: Needs a person, status: failure }

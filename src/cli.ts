@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** gauntlet — adversarial multi-agent pipelines for OpenCode 2.x */
+/** decayharness — agent pipelines that research and write Decaynet page bundles, in parallel */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,61 +16,75 @@ import { contextLabel, priceLabel, searchModels } from "./core/models";
 import type { ModelCatalog } from "./core/types";
 import { tailscaleAddress } from "./server/access";
 import { createApp } from "./server/app";
+import { checkBundle, formatReport } from "./core/checks";
+import { DEFAULT_VOCABULARY, fromDecaynet } from "./core/vocabulary";
 
 const ROOT = resolve(import.meta.dir, "..");
 const VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version as string;
 
-const HELP = `gauntlet ${VERSION}
+const HELP = `decayharness ${VERSION}
+
+Agent pipelines that research and write Decaynet articles (page bundles),
+many at once, and a viewer for any bundle.
 
 Usage:
-  gauntlet serve [options]          Start the server and web UI
-  gauntlet validate <file.yaml>     Check a pipeline file
-  gauntlet run <pipeline> --title T [--issue TEXT|@file] [--repo DIR]
-                                    Start a run on a running server
-  gauntlet runs                     List runs on a running server
-  gauntlet models [search words]    List OpenCode models with prices (e.g. gauntlet models flash 1017)
-  gauntlet export <run> [--diff] [-o file.md]
-                                    Write a run's PR conversation as markdown
+  decayharness serve [options]        Start the server and web UI
+  decayharness check <bundle.json> [--images images.md] [--site URL] [--min-words N]
+                                      Check a bundle the way a check stage does (offline:
+                                      the built-in vocabulary, or --site's)
+  decayharness validate <file.yaml>   Check a pipeline file
+  decayharness run <pipeline> --title T [--issue TEXT|@file] [--seed @bundle.json]
+                                      Start one article on a running server
+  decayharness batch <pipeline> (--subjects @file | --bundle @export.json) [--name N] [--queue]
+                                      Start many articles: one per subject line
+                                      ("Name | kind | address | notes"), or one rewrite
+                                      per page of an exported bundle
+  decayharness runs                   List runs on a running server
+  decayharness bundle <run> [-o file.json]
+                                      Write a run's article (its bundle)
+  decayharness export <run> [--bundle] [-o file.md]
+                                      Write a run's conversation as markdown
+  decayharness models [search words]  List OpenCode models with prices
 
 Serve options:
-  --port N                 Port (default 7317)
+  --port N                 Port (default 7319)
   --host H                 auto | localhost | tailscale | <ip>  (default auto:
                            localhost plus this machine's Tailscale address)
   --data DIR               Data directory (default ${defaultDataDir()})
   --pipelines DIR          Pipeline YAML directory (default <data>/pipelines)
-  --repo DIR               Default repository for runs (default: current dir)
+  --articles DIR           Where article folders go (default <data>/articles)
   --backend B              opencode | mock (default opencode)
   --opencode-url URL       OpenCode service URL (default: discover the local service)
   --opencode-password PW   OpenCode service password (or OPENCODE_SERVER_PASSWORD)
   --ensure-opencode        Start the OpenCode service if it is not running
-  --token T                Also require this token (or GAUNTLET_TOKEN)
+  --token T                Also require this token (or DECAYHARNESS_TOKEN)
   --allow CIDR             Extra network allowed besides localhost/Tailscale (repeatable)
   --mock-delay MS          Pace of the mock backend (default 1500)
 
 Client options:
-  --server URL             Gauntlet server (default http://127.0.0.1:7317)
+  --server URL             DecayHarness server (default http://127.0.0.1:7319)
 `;
 
 function defaultDataDir(): string {
-  if (process.env.GAUNTLET_HOME) return process.env.GAUNTLET_HOME;
-  if (process.platform === "win32") return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "gauntlet");
-  return join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "gauntlet");
+  if (process.env.DECAYHARNESS_HOME) return process.env.DECAYHARNESS_HOME;
+  if (process.platform === "win32") return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "decayharness");
+  return join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "decayharness");
 }
 
 async function serve(argv: string[]) {
   const { values: v } = parseArgs({
     args: argv,
     options: {
-      port: { type: "string", default: process.env.GAUNTLET_PORT ?? "7317" },
-      host: { type: "string", default: process.env.GAUNTLET_HOST ?? "auto" },
+      port: { type: "string", default: process.env.DECAYHARNESS_PORT ?? "7319" },
+      host: { type: "string", default: process.env.DECAYHARNESS_HOST ?? "auto" },
       data: { type: "string" },
       pipelines: { type: "string" },
-      repo: { type: "string" },
-      backend: { type: "string", default: process.env.GAUNTLET_BACKEND ?? "opencode" },
+      articles: { type: "string" },
+      backend: { type: "string", default: process.env.DECAYHARNESS_BACKEND ?? "opencode" },
       "opencode-url": { type: "string", default: process.env.OPENCODE_URL },
       "opencode-password": { type: "string", default: process.env.OPENCODE_SERVER_PASSWORD },
       "ensure-opencode": { type: "boolean", default: false },
-      token: { type: "string", default: process.env.GAUNTLET_TOKEN },
+      token: { type: "string", default: process.env.DECAYHARNESS_TOKEN },
       allow: { type: "string", multiple: true, default: [] },
       "mock-delay": { type: "string", default: "1500" },
     },
@@ -87,13 +101,16 @@ async function serve(argv: string[]) {
     backend = new OpencodeBackend({ url: v["opencode-url"], password: v["opencode-password"], ensure: v["ensure-opencode"] });
   else throw new Error(`unknown backend ${v.backend}`);
 
-  const store = new Store(join(dataDir, "gauntlet.db"));
+  const store = new Store(join(dataDir, "decayharness.db"));
+  const articlesDir = resolve(v.articles ?? join(dataDir, "articles"));
+  mkdirSync(articlesDir, { recursive: true });
   const engine = new Engine({
     store,
     backend,
     pipelines,
     dataDir,
-    defaultRepo: resolve(v.repo ?? process.cwd()),
+    articlesDir,
+    guidesDir: join(ROOT, "guides"),
     mcpBaseUrl: () => `http://127.0.0.1:${port}`,
     settings: new SettingsStore(join(dataDir, "settings.json")),
   });
@@ -112,12 +129,13 @@ async function serve(argv: string[]) {
     }),
   );
 
-  console.log(`gauntlet ${VERSION} · bun ${Bun.version} · ${process.platform} · backend: ${backend.name}${backend instanceof OpencodeBackend ? ` (${backend.baseUrl})` : ""}`);
+  console.log(`decayharness ${VERSION} · bun ${Bun.version} · ${process.platform} · backend: ${backend.name}${backend instanceof OpencodeBackend ? ` (${backend.baseUrl})` : ""}`);
   for (const h of hosts) console.log(`  http://${h.includes(":") ? `[${h}]` : h}:${port}/`);
   if (!hosts.some((h) => h !== "127.0.0.1")) console.log("  (no Tailscale address found; reachable from this machine only)");
-  console.log(`  data: ${dataDir}\n  pipelines: ${pipelines.dir}`);
+  console.log(`  data: ${dataDir}\n  pipelines: ${pipelines.dir}\n  articles: ${articlesDir}`);
   const st = engine.settings.get();
-  console.log(`  default model: ${st.defaultModel ?? "none set (OpenCode's own default) — set one in Settings"}${st.maxCostUsd ? ` · cost cap $${st.maxCostUsd}/run` : ""}`);
+  console.log(`  default model: ${st.defaultModel ?? "none set (OpenCode's own default) — set one in Settings"}${st.maxCostUsd ? ` · cost cap $${st.maxCostUsd}/run` : ""} · ${engine.maxConcurrent()} runs at once`);
+  console.log(`  vocabulary: ${st.decaynetUrl ? `from ${st.decaynetUrl}` : "built-in (set a Decaynet site in Settings to use its own)"}`);
 
   const shutdown = async () => {
     console.log("\nstopping…");
@@ -172,7 +190,7 @@ function seedExamples(dir: string) {
 }
 
 function validate(file: string | undefined) {
-  if (!file) throw new Error("usage: gauntlet validate <file.yaml>");
+  if (!file) throw new Error("usage: decayharness validate <file.yaml>");
   const { pipeline, diagnostics } = loadPipeline(readFileSync(file, "utf8"));
   for (const d of diagnostics) {
     const where = d.line ? `${file}:${d.line}:${d.col}` : file;
@@ -183,17 +201,60 @@ function validate(file: string | undefined) {
   process.exit(errors ? 1 : 0);
 }
 
-async function client(cmd: "run" | "runs" | "models" | "export", argv: string[]) {
+async function check(argv: string[]) {
   const { values: v, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
-      server: { type: "string", default: process.env.GAUNTLET_SERVER ?? "http://127.0.0.1:7317" },
+      images: { type: "string" },
+      site: { type: "string" },
+      "min-words": { type: "string" },
+      "fail-on": { type: "string" },
+      seed: { type: "string" },
+      json: { type: "boolean", default: false },
+    },
+  });
+  const file = positionals[0];
+  if (!file) throw new Error("usage: decayharness check <bundle.json> [--images images.md] [--site URL] [--min-words N] [--seed seed.json]");
+  let vocabulary = DEFAULT_VOCABULARY;
+  if (v.site) {
+    const res = await fetch(`${v.site.replace(/\/+$/, "")}/api/vocabulary`);
+    if (!res.ok) throw new Error(`${v.site} answered ${res.status} for its vocabulary`);
+    vocabulary = fromDecaynet(await res.json(), v.site);
+  }
+  const images = v.images ?? (existsSync(file.replace(/\.json$/i, ".md")) ? file.replace(/\.json$/i, ".md") : undefined);
+  const report = checkBundle({
+    bundle: readFileSync(file, "utf8"),
+    images: images ? readFileSync(images, "utf8") : null,
+    seed: v.seed ? JSON.parse(readFileSync(v.seed, "utf8")) : undefined,
+    vocabulary,
+    rules: {
+      ...(v["min-words"] ? { min_words: Number(v["min-words"]) } : {}),
+      ...(v["fail-on"] ? { fail_on: v["fail-on"] as "major" } : {}),
+      ...(images ? {} : { images: "off" as const }),
+      ...(v.seed ? { preserve: ["id", "slug", "shapes"] as ("id" | "slug" | "shapes")[] } : {}),
+    },
+  });
+  if (v.json) console.log(JSON.stringify({ ...report, bundle: undefined }, null, 2));
+  else console.log(`${file}${images ? ` + ${images}` : ""} (vocabulary: ${vocabulary.origin})\n\n${formatReport(report, { max: 500 })}`);
+  process.exit(report.ok ? 0 : 1);
+}
+
+async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "batch", argv: string[]) {
+  const { values: v, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      server: { type: "string", default: process.env.DECAYHARNESS_SERVER ?? "http://127.0.0.1:7319" },
       title: { type: "string" },
       issue: { type: "string", default: "" },
-      repo: { type: "string" },
-      token: { type: "string", default: process.env.GAUNTLET_TOKEN },
-      diff: { type: "boolean", default: false },
+      seed: { type: "string" },
+      subjects: { type: "string" },
+      bundle: { type: "string" },
+      name: { type: "string" },
+      notes: { type: "string" },
+      queue: { type: "boolean", default: false },
+      token: { type: "string", default: process.env.DECAYHARNESS_TOKEN },
       out: { type: "string", short: "o" },
     },
   });
@@ -205,17 +266,25 @@ async function client(cmd: "run" | "runs" | "models" | "export", argv: string[])
     if (!res.ok) throw new Error((body as { error?: string }).error ?? res.statusText);
     return body;
   };
-  if (cmd === "export") {
-    const id = positionals[0];
-    if (!id) throw new Error("usage: gauntlet export <run id> [--diff] [-o file.md]");
-    const res = await fetch(`${v.server}/api/runs/${encodeURIComponent(id)}/export.md${v.diff ? "?diff=1" : ""}`, { headers });
+  const fileArg = (x: string | undefined) => (x === undefined ? undefined : x.startsWith("@") ? readFileSync(x.slice(1), "utf8") : x);
+  const save = async (path: string, fallback: string) => {
+    const res = await fetch(`${v.server}${path}`, { headers });
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.statusText);
     const text = await res.text();
     if (v.out) {
       await Bun.write(v.out, text);
       console.log(`wrote ${v.out}`);
-    } else process.stdout.write(text);
-    return;
+    } else if (fallback) process.stdout.write(text);
+  };
+  if (cmd === "export") {
+    const id = positionals[0];
+    if (!id) throw new Error("usage: decayharness export <run id> [--bundle] [-o file.md]");
+    return save(`/api/runs/${encodeURIComponent(id)}/export.md${v.bundle !== undefined ? "?bundle=1" : ""}`, "stdout");
+  }
+  if (cmd === "bundle") {
+    const id = positionals[0];
+    if (!id) throw new Error("usage: decayharness bundle <run id> [-o file.json]");
+    return save(`/api/runs/${encodeURIComponent(id)}/bundle.json`, "stdout");
   }
   if (cmd === "models") {
     const cat = (await call("/api/models?refresh=1")) as ModelCatalog;
@@ -235,13 +304,23 @@ async function client(cmd: "run" | "runs" | "models" | "export", argv: string[])
     return;
   }
   const pipelineId = positionals[0];
-  if (!pipelineId || !v.title) throw new Error("usage: gauntlet run <pipeline> --title T [--issue TEXT|@file]");
-  const issue = v.issue!.startsWith("@") ? readFileSync(v.issue!.slice(1), "utf8") : v.issue!;
+  if (cmd === "batch") {
+    if (!pipelineId || (!v.subjects && !v.bundle)) throw new Error("usage: decayharness batch <pipeline> (--subjects @file | --bundle @export.json) [--name N] [--notes TEXT] [--queue]");
+    const res = (await call("/api/batches", {
+      method: "POST",
+      body: JSON.stringify({ pipelineId, name: v.name, notes: fileArg(v.notes), subjects: fileArg(v.subjects), bundle: fileArg(v.bundle), start: !v.queue }),
+    })) as { batch: { id: string; name: string }; runs: unknown[]; errors: string[] };
+    console.log(`batch ${res.batch.id} "${res.batch.name}": ${res.runs.length} article${res.runs.length === 1 ? "" : "s"}${v.queue ? " queued" : ", starting as slots free up"}`);
+    for (const e of res.errors) console.error(`  skipped: ${e}`);
+    console.log(`${v.server}/batches/${res.batch.id}`);
+    return;
+  }
+  if (!pipelineId || !v.title) throw new Error("usage: decayharness run <pipeline> --title T [--issue TEXT|@file] [--seed @bundle.json]");
   const run = (await call("/api/runs", {
     method: "POST",
-    body: JSON.stringify({ pipelineId, title: v.title, issue, repo: v.repo ? resolve(v.repo) : undefined }),
-  })) as { id: string; branch: string | null };
-  console.log(`started ${run.id}${run.branch ? ` on ${run.branch}` : ""}\n${v.server}/runs/${run.id}`);
+    body: JSON.stringify({ pipelineId, title: v.title, issue: fileArg(v.issue) ?? "", seed: fileArg(v.seed) }),
+  })) as { id: string; status: string; workspace: string };
+  console.log(`${run.status === "queued" ? "queued" : "started"} ${run.id}${run.workspace ? ` in ${run.workspace}` : ""}\n${v.server}/runs/${run.id}`);
 }
 
 async function main() {
@@ -251,10 +330,14 @@ async function main() {
       return serve(rest);
     case "validate":
       return validate(rest[0]);
+    case "check":
+      return check(rest);
     case "run":
     case "runs":
     case "models":
     case "export":
+    case "bundle":
+    case "batch":
       return client(cmd, rest);
     case undefined:
     case "-h":
@@ -272,7 +355,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`gauntlet: ${(err as Error).message}`);
+  console.error(`decayharness: ${(err as Error).message}`);
   process.exit(1);
 });
 

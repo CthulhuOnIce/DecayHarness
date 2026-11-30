@@ -3,6 +3,7 @@
  * the CLI and the web editor. Browser-safe (no Bun/Node imports).
  */
 import { z } from "zod";
+import { PRESERVABLE, SEVERITIES } from "./checks";
 
 export const STAGE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 export const OUTCOME_ID = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -10,9 +11,16 @@ export const OUTCOME_ID = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Outcomes every stage can produce besides its own. */
 export const UNIVERSAL_OUTCOMES = ["error", "exhausted"] as const;
 
-export const AGENT_ROLES = ["worker", "reviewer", "planner", "researcher"] as const;
+/**
+ * worker: researches and writes the article (decay_submit).
+ * reviewer: judges it (decay_verdict). planner: plans it (decay_plan).
+ * researcher: answers a question (decay_answer).
+ * orchestrator: decides which articles to write and starts a run for each (decay_spawn … decay_done).
+ */
+export const AGENT_ROLES = ["worker", "reviewer", "planner", "researcher", "orchestrator"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
-export const INCLUDE = ["issue", "plan", "log", "diff"] as const;
+/** What DecayHarness puts in each agent turn: the brief, the plan, the conversation, the current bundle. */
+export const INCLUDE = ["issue", "plan", "log", "bundle"] as const;
 
 const stageId = z.string().regex(STAGE_ID, "stage ids are lowercase letters, digits, - or _, starting with a letter");
 const outcomeId = z.string().regex(OUTCOME_ID, "outcomes are lowercase letters, digits, - or _");
@@ -71,16 +79,22 @@ export const AgentStage = z.object({
   context: z.enum(["persistent", "fresh"]).optional(),
   /** Times to nudge an agent that goes idle without calling its tool. */
   nudges: z.number().int().min(0).max(20).default(3),
-  /** Let the agent pause and ask the human a question on the PR (gauntlet_ask). */
+  /** Let the agent pause and ask the human a question in the conversation (decay_ask). */
   ask_human: z.boolean().default(true),
   /** Questions allowed per visit before the agent must decide for itself. */
   max_questions: z.number().int().min(1).max(50).default(5),
-  /** What Gauntlet injects into each turn. */
+  /** What DecayHarness puts in each turn. */
   include: z.array(z.enum(INCLUDE)).default([...INCLUDE]),
+  /** Include the pipeline's guides on this agent's first turn. */
+  guides: z.boolean().default(true),
   /** Planners: the only stages it may write briefs for (default: every agent stage). */
   briefs_for: z.array(stageId).optional(),
   /** Planners: the most steps its plan may have. */
   max_plan_steps: z.number().int().positive().max(50).optional(),
+  /** Orchestrators: the pipeline each article it starts runs (default: article). */
+  child_pipeline: z.string().optional(),
+  /** Orchestrators: the most articles it may start. */
+  max_children: z.number().int().positive().max(200).default(20),
 });
 
 export const CommandStage = z.object({
@@ -94,6 +108,38 @@ export const CommandStage = z.object({
   pass_codes: z.array(z.number().int()).default([0]),
   /** Bytes of output kept on the PR log (tail). */
   output_limit: z.number().int().positive().default(12000),
+});
+
+/** Built-in checks of the bundle: the site's vocabulary, citations, dates, research rules. */
+export const CheckRulesSchema = z
+  .object({
+    min_words: z.number().int().min(0),
+    min_sources: z.number().int().min(0),
+    min_domains: z.number().int().min(0),
+    require_source_kinds: z.array(z.string()),
+    source_kinds_for: z.array(z.string()),
+    require_summary: z.boolean(),
+    require_lifespan: z.boolean(),
+    require_names: z.boolean(),
+    require_conditions: z.boolean(),
+    banner: z.string().nullable(),
+    article_statuses: z.array(z.string()),
+    ids_only: z.boolean(),
+    preserve: z.array(z.enum(PRESERVABLE)),
+    images: z.enum(["off", "optional", "required"]),
+    placeholders: z.boolean(),
+    site: z.string().nullable(),
+  })
+  .partial()
+  .strict();
+
+export const CheckStage = z.object({
+  type: z.literal("check"),
+  ...StageBase,
+  /** Rules on top of the defaults (see DEFAULT_RULES). */
+  rules: CheckRulesSchema.default({}),
+  /** Findings at or above this severity fail the check. */
+  fail_on: z.enum(SEVERITIES).default("major"),
 });
 
 export const GateStage = z.object({
@@ -112,7 +158,8 @@ export const LoopStage = z.object({
   type: z.literal("loop"),
   ...StageBase,
   /** The work items: the plan's steps (from the latest planner), or a fixed list. */
-  items: z.union([z.literal("plan"), z.array(z.string().min(1)).min(1)]).default("plan"),
+  /** plan: the latest plan's steps; subjects: one item per subject of the run (one writer, several articles); or a fixed list. */
+  items: z.union([z.literal("plan"), z.literal("subjects"), z.array(z.string().min(1)).min(1)]).default("plan"),
   /** per_item: body agents start a fresh session for every item. shared: they keep one. */
   sessions: z.enum(["per_item", "shared"]).default("per_item"),
   /** Most items it will take on, fix steps added by reviewers included. */
@@ -145,10 +192,11 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, GateStage, LoopStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
+export type CheckStage = z.infer<typeof CheckStage>;
 export type GateStage = z.infer<typeof GateStage>;
 export type LoopStage = z.infer<typeof LoopStage>;
 export type EndStage = z.infer<typeof EndStage>;
@@ -159,24 +207,27 @@ export const Pipeline = z.object({
   description: z.string().optional(),
   /** First stage. Defaults to the first stage listed. */
   start: stageId.optional(),
-  workspace: z
+  article: z
     .object({
-      /** Repository to work in. Relative paths resolve against the pipeline file. */
-      dir: z.string().optional(),
-      /** Give each run its own git worktree and branch. */
-      worktree: z.boolean().default(true),
-      /** Ref the run branches from. */
-      base: z.string().default("HEAD"),
-      branch_prefix: z.string().default("gauntlet/"),
       /**
-       * Where run worktrees go. Relative paths resolve against the repository.
-       * Default: a folder next to the repository, "<repo>.worktrees".
+       * Where run folders go (one per article: bundle.json, images.md). Relative
+       * paths resolve against the pipeline file. Default: <data>/articles.
        */
-      worktrees_dir: z.string().optional(),
-      /** Commit the worktree after each worker submission. */
-      auto_commit: z.boolean().default(true),
+      dir: z.string().optional(),
+      /** Snapshot the bundle as a revision after each worker submission. */
+      revisions: z.boolean().default(true),
+      /**
+       * Work out where the subject is (its footprint, or its address) and, with a
+       * Decaynet site, what was around it: written to PLACE.md and given to agents.
+       */
+      place: z.boolean().default(true),
     })
     .prefault({}),
+  /**
+   * House rules every agent reads on its first turn: markdown files (relative
+   * to the pipeline file, or DecayHarness's guides/ folder) or inline text.
+   */
+  guides: z.array(z.string().min(1)).default([]),
   opencode: z
     .object({
       model: z.string().optional(),
@@ -218,8 +269,10 @@ export function stageOutcomes(stage: Stage): string[] {
       if (stage.role === "worker") return ["submitted", ...UNIVERSAL_OUTCOMES];
       if (stage.role === "planner") return ["planned", ...UNIVERSAL_OUTCOMES];
       if (stage.role === "researcher") return ["answered", ...UNIVERSAL_OUTCOMES];
+      if (stage.role === "orchestrator") return ["done", ...UNIVERSAL_OUTCOMES];
       return [...stage.verdicts, ...UNIVERSAL_OUTCOMES];
     case "command":
+    case "check":
       return ["pass", "fail", ...UNIVERSAL_OUTCOMES];
     case "gate":
       return ["pass", "fail", "exhausted"];

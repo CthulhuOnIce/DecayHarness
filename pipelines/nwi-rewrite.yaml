@@ -1,0 +1,86 @@
+# Rewrite an existing Decaynet NWI page (from an export or a work queue) to
+# the research standard: the four research passes one at a time (Sanborn,
+# internet, city directories, parcel record), each reviewed, then the prose,
+# strict checks that keep the page's id, slug and footprint, a final
+# fact-check, and a person's approval. Start it from a batch made from an
+# export, one run per page.
+name: NWI rewrite (four passes)
+description: Sanborn, internet, directory and parcel passes; strict checks; fact-check; approval.
+
+guides: [research-rules.md, nwi-research.md]
+
+limits: { max_steps: 90 }
+
+stages:
+  passes:
+    type: loop
+    title: Research passes
+    items:
+      - "Sanborn pass: find the volume and sheet covering the address for the years that matter, read the footprint, label, height, material and use, and record it as a map source (or cite the index that proves the gap)."
+      - "Internet pass: search the exact name and every address variant; newspapers, nominations, assessor, current imagery, archives. At least two independent domains."
+      - "City-directory pass: read annual and reverse directories for the address and the name in consecutive years; record each year's entry as a directory source."
+      - "Parcel pass: find the county parcel record (parcel number, owner of record, acreage, class), or record the search and the nearest parcel."
+    sessions: shared
+    item_briefs: none
+    prompt: Record what each pass finds in bundle.json (sources, and the facts and conditions they support) before moving on.
+    on: { next: research, done: write }
+
+  research:
+    type: agent
+    title: Researcher-writer
+    role: worker
+    prompt: Do the current research pass and record its results in bundle.json.
+    on: { submitted: pass_review }
+
+  pass_review:
+    type: agent
+    title: Pass reviewer
+    role: reviewer
+    prompt: Check that the current pass was really done and its sources say what the bundle records.
+    max_visits: 3
+    on: { pass: passes, fail: research, exhausted: passes }
+
+  write:
+    type: agent
+    title: Writer
+    role: worker
+    prompt: |
+      Write the article from what the passes found: 400+ words of cited prose,
+      the name and condition timelines complete, the lifespan correct. Keep
+      the page's id, slug and footprint exactly.
+    on: { submitted: check }
+
+  check:
+    type: check
+    title: NWI check
+    rules:
+      min_words: 400
+      min_domains: 2
+      require_source_kinds: [map, directory, public_record]
+      require_names: true
+      preserve: [id, slug, shapes, links]
+      ids_only: true
+      site: Decaynet NWI
+    max_visits: 6
+    on: { pass: review, fail: write, exhausted: approve }
+
+  review:
+    type: agent
+    title: Fact-checker
+    role: reviewer
+    context: fresh
+    prompt: |
+      Audit the rewrite against the research rules. Open the sources; fail
+      unsupported claims, mapping dates used as history, a subject confused
+      with its tenant, or a timeline that doesn't end at the real fate. Give
+      `todos` when you fail it.
+    max_visits: 3
+    on: { pass: approve, fail: write, exhausted: approve }
+
+  approve:
+    type: gate
+    title: Approve
+    prompt: Read the article (the Article tab). Approve it for import, or send it back with what to fix.
+    on: { pass: done, fail: write }
+
+  done: { type: end, title: Approved, status: success }
