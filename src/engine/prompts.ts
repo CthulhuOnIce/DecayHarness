@@ -18,6 +18,9 @@ export const TOOL_NAMES = {
   search: "decay_search",
   page: "decay_page",
   nearby: "decay_nearby",
+  sources: "decay_sources",
+  source: "decay_source",
+  fetch: "decay_fetch",
   spawn: "decay_spawn",
   runs: "decay_runs",
   read: "decay_read",
@@ -59,6 +62,10 @@ export interface PromptInput {
   place?: string;
   /** Orchestrators: the articles started so far. */
   children?: string;
+  /** Library sources handed to this run (first turn). */
+  sourcePack?: string;
+  /** Guidance for the kinds of page the article is about (first turn). */
+  kinds?: string;
   /** The run's current plan (latest plan entry), if any. */
   plan?: LogEntry | null;
   /** Every stage execution so far (planners see the run's history). */
@@ -124,7 +131,7 @@ function itemSection(l: NonNullable<PromptInput["loop"]>, role: AgentStage["role
 }
 
 const ROLE_JOB: Record<AgentStage["role"], string> = {
-  worker: "You research and write the article: you edit the bundle and the images file.",
+  worker: "You research and write the article (a place, an organization, a person, an event, a document: whatever the subject is): you edit the bundle and the images file.",
   reviewer: "You check the article adversarially against its sources and the rules. You don't edit it.",
   planner: "You plan the research and the article for the agents after you. You don't write it.",
   researcher: "You research a question and answer it with sources. You don't edit the article.",
@@ -161,7 +168,12 @@ export function composePrompt(i: PromptInput): string {
     );
     if (i.stage.include.includes("issue")) parts.push(`## The subject\n\n**${i.run.title}**\n\n${i.run.issue.trim() || "_(No brief beyond the title.)_"}`);
     for (const g of i.guides ?? []) parts.push(`## Guide: ${g.title}\n\n${truncateMiddle(g.text.trim(), MAX_GUIDE)}`);
+    if (i.kinds && i.stage.role !== "researcher") parts.push(`## Writing this kind of page\n\n${i.kinds.trim()}`);
     if (i.place) parts.push(`## Where the subject is (PLACE.md)\n\n${i.place.replace(/^# .*\n+/, "").trim()}`);
+    if (i.sourcePack)
+      parts.push(
+        `## Sources handed to this article\n\nThese are in the library already (with their saved text where shown): start from them. Read one with \`${TOOL_NAMES.source}\` (its id).\n\n${i.sourcePack}`,
+      );
     if (i.format && (i.stage.role === "worker" || i.stage.role === "reviewer")) parts.push(`## Reference: the bundle format\n\n${i.format.replace(/^# .*\n+/, "").trim()}`);
     if (i.stage.role === "planner") parts.push(describePipeline(i.pipeline, i.stageId));
     parts.push(protocol(i.stage, briefable(i.pipeline, i.stageId), i.pipeline, i.stageId, i.site));
@@ -304,7 +316,7 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
     parts.push(
       [
         `You are the planner. Do not write the article. Find out what is known about the subject and where the evidence is, then call the \`${TOOL_NAMES.plan}\` tool with:`,
-        "- `plan`: the plan in markdown: what the subject really is (verify the name against the address), the sources to read and what each should settle, the open questions, and the article's outline",
+        "- `plan`: the plan in markdown: what the subject really is (a place: its name against its address; a person or organization: which one, by dates and addresses; an event: when and where), the sources to read and what each should settle, the open questions, and the article's outline",
         "- `steps`: an ordered list of short, concrete steps",
         "- `summary`: one or two sentences for the conversation",
         `- \`briefs\` (optional): instructions for individual stages, keyed by stage id${briefIds.length ? ` (${briefIds.map((b) => `\`${b}\``).join(", ")})` : ""}. ` +
@@ -331,7 +343,7 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
     parts.push(
       [
         `You are a researcher. Do not change the article: your only job is to answer the question in your instructions (and the subject's brief) as well and as truthfully as you can. ` +
-          `Search the web, archives, digitised newspapers, maps and directories, then call the \`${TOOL_NAMES.answer}\` tool with:`,
+          `Search the library, then the web, archives, digitised newspapers, maps and directories, then call the \`${TOOL_NAMES.answer}\` tool with:`,
         "- `answer`: the answer in markdown. Lead with the direct answer, then the evidence and reasoning. Say what you could not verify.",
         "- `sources`: where the answer comes from: URLs, with titles and dates",
         "- `confidence`: `high`, `medium` or `low`",
@@ -366,12 +378,17 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
                 "Each becomes an item the writer does on its own, with its own review, so make each one a concrete, self-contained fix.",
             ]
           : []),
-        "Be adversarial and specific: open the cited sources and check that they say what the article claims. A claim with no source, a date taken from mapping metadata, " +
-          "a subject confused with its tenant, or a status timeline that doesn't end at the subject's real fate are failures. Unverifiable or vague findings waste a round.",
+        "Be adversarial and specific: open the cited sources and check that they say what the article claims. A claim with no source, the wrong subject " +
+          "(a building confused with its tenant, two people or organizations of the same name merged), a date taken from metadata instead of history, or a timeline that doesn't end at the subject's real fate are failures. Unverifiable or vague findings waste a round.",
         `\`${TOOL_NAMES.check}\` runs the built-in checks if you want them.`,
       ].join("\n"),
     );
   }
+  parts.push(
+    `**Search the library before the web.** \`${TOOL_NAMES.sources}\` searches every source earlier articles used, and every source preloaded for this work, ` +
+      `with their saved text: what's there doesn't need finding again. \`${TOOL_NAMES.source}\` reads one. \`${TOOL_NAMES.fetch}\` reads a web page through the shared cache ` +
+      "and keeps it in the library for the next article, so prefer it for pages you'll cite.",
+  );
   if (site)
     parts.push(
       `The Decaynet site is ${site} (read-only). \`${TOOL_NAMES.search}\` finds its existing pages by any name they've had (link to them by slug; don't make a duplicate), ` +

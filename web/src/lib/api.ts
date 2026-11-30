@@ -29,6 +29,53 @@ export interface ArticleFiles {
   report: Omit<CheckReport, "bundle"> | null;
 }
 
+export interface LibrarySource {
+  id: string;
+  title: string;
+  kind: string | null;
+  author: string | null;
+  publisher: string | null;
+  published: string | null;
+  url: string | null;
+  notes: string | null;
+  textLength: number;
+  origin: string;
+  tags: string[];
+  created: number;
+  updated: number;
+  uses: number;
+}
+export interface LibraryHit {
+  source: LibrarySource;
+  snippet: string;
+  usedBy: { runId: string; title: string; page: string | null }[];
+}
+export interface LibraryStats {
+  sources: number;
+  withText: number;
+  textBytes: number;
+  byOrigin: Record<string, number>;
+  byKind: Record<string, number>;
+}
+export interface CacheStats {
+  kind: "site" | "web";
+  entries: number;
+  bytes: number;
+  hits: number;
+  oldest: number | null;
+  newest: number | null;
+  ttlHours: number;
+}
+export interface CacheEntry {
+  url: string;
+  kind: string;
+  status: number;
+  contentType: string | null;
+  bytes: number;
+  fetched: number;
+  hits: number;
+}
+
 export interface BatchDraft {
   title: string;
   issue: string;
@@ -63,7 +110,7 @@ export const api = {
   deletePipeline: (id: string) => call(`/pipelines/${encodeURIComponent(id)}`, { method: "DELETE" }),
   runs: () => call<RunListItem[]>("/runs"),
   run: (id: string) => call<RunDetail>(`/runs/${id}`),
-  createRun: (b: { pipelineId: string; title: string; issue: string; model?: string; variant?: string; deferred?: boolean; seed?: string; subject?: Subject; batchId?: string }) =>
+  createRun: (b: { pipelineId: string; title: string; issue: string; model?: string; variant?: string; deferred?: boolean; seed?: string; subject?: Subject; batchId?: string; slug?: string; sources?: string[] }) =>
     call<Run>("/runs", { method: "POST", json: b }),
   startRun: (id: string, now = false) => call<Run>(`/runs/${id}/start${now ? "?now=1" : ""}`, { method: "POST", json: {} }),
   /** Change a queued run: refresh ({}), switch pipeline, edit title/brief/model. */
@@ -79,12 +126,26 @@ export const api = {
   batches: () => call<BatchSummary[]>("/batches"),
   batch: (id: string) => call<BatchDetail>(`/batches/${id}`),
   previewBatch: (b: { subjects?: string; bundle?: string; instructions?: string }) => call<BatchDraft[]>("/batches/preview", { method: "POST", json: b }),
-  createBatch: (b: { name: string; pipelineId: string; style: BatchStyle; notes?: string; model?: string; variant?: string; subjects?: string; bundle?: string; instructions?: string; start: boolean }) =>
+  createBatch: (b: { name: string; pipelineId: string; style: BatchStyle; notes?: string; model?: string; variant?: string; subjects?: string; bundle?: string; instructions?: string; start: boolean; sources?: string[] }) =>
     call<{ batch: Batch; runs: RunListItem[]; errors: string[] }>("/batches", { method: "POST", json: b }),
   updateBatch: (id: string, b: { name?: string; notes?: string }) => call<Batch>(`/batches/${id}`, { method: "PATCH", json: b }),
   deleteBatch: (id: string, runs = false) => call(`/batches/${id}${runs ? "?runs=1" : ""}`, { method: "DELETE" }),
   batchAction: (id: string, action: "start" | "cancel" | "rerun") => call<unknown>(`/batches/${id}/${action}`, { method: "POST", json: {} }),
   exportReport: (q: string) => call<{ pages: number; sources: number; notes: string[]; skipped: { runId: string; title: string; why: string }[] }>(`/export/bundle.json?${q}&report=1`),
+  library: (q: { q?: string; kind?: string; origin?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
+    return call<{ hits: LibraryHit[]; stats: LibraryStats }>(`/library?${p}`);
+  },
+  librarySource: (id: string) => call<{ source: LibrarySource; text: string; total: number; usedBy: LibraryHit["usedBy"]; asSource: Record<string, unknown> }>(`/library/${encodeURIComponent(id)}`),
+  preload: (b: { urls?: string[]; sources?: Record<string, unknown>[]; bundle?: string; tags?: string[] }) =>
+    call<{ added: LibrarySource[]; fromBundle: number; stats: LibraryStats }>("/library", { method: "POST", json: b }),
+  removeSource: (id: string) => call(`/library/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  clearLibrary: (origin?: string) => call<{ removed: number }>("/library/clear", { method: "POST", json: { origin } }),
+  cache: (q: { kind?: string; q?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
+    return call<{ stats: CacheStats[]; entries: CacheEntry[] }>(`/cache?${p}`);
+  },
+  clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
   models: (refresh = false) => call<ModelCatalog>(`/models${refresh ? "?refresh=1" : ""}`),
   settings: () => call<Settings>("/settings"),
   updateSettings: (s: Record<string, unknown>) => call<Settings>("/settings", { method: "PUT", json: s }),

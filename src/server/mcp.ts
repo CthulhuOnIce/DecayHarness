@@ -151,6 +151,34 @@ export const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "sources",
+    title: "Search the source library",
+    description: `Search every source earlier articles used, and every source preloaded or fetched, with their saved text: full-text, best first. Each hit has its id, where it's cited, and a ready "as a source" entry. Any agent, any time. (${TOOL_NAMES.sources})`,
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", description: "Words to find (names, places, years, publishers)" }, kind: { type: "string", description: "Optional: only this source kind (newspaper, directory, map…)" } },
+      required: ["query"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "source",
+    title: "Read a library source",
+    description: `A library source's details and saved text, 8,000 characters at a time. (${TOOL_NAMES.source})`,
+    inputSchema: { type: "object", properties: { id: { type: "string" }, offset: { type: "integer", description: "Where to start in the text" } }, required: ["id"] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "fetch",
+    title: "Read a web page (cached)",
+    description: `Read a web page as text through DecayHarness's shared cache, and keep it in the source library for later articles. Prefer it to your own fetch tool for pages you'll cite. (${TOOL_NAMES.fetch})`,
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string" }, offset: { type: "integer", description: "Where to start in the text" }, refresh: { type: "boolean", description: "Fetch again even if it's cached" } },
+      required: ["url"],
+    },
+  },
+  {
     name: "spawn",
     title: "Start an article",
     description: `Orchestrators only: start a run that researches, writes and reviews one article on its own. (${TOOL_NAMES.spawn})`,
@@ -236,20 +264,41 @@ export const TOOLS = [
 
 type Json = Record<string, any>;
 
+export interface McpServerDef {
+  name: string;
+  title: string;
+  instructions: string;
+  tools: { name: string; title?: string; description: string; inputSchema: object; annotations?: object }[];
+  /** Also accept tools called with this prefix (decay_submit for submit). */
+  prefix?: string;
+}
+
+/** The agents' server: one per run, at /mcp/<runId>. */
+export const AGENT_SERVER: McpServerDef = {
+  name: "decay",
+  title: "DecayHarness",
+  prefix: "decay_",
+  tools: [],
+  instructions:
+    "DecayHarness runs this pipeline, which writes a Decaynet article (bundle.json, images.md). Finish your stage exactly once with submit (writers), verdict (reviewers), plan (planners) or answer (researchers). " +
+    "sources searches the source library and fetch reads web pages through the shared cache; check validates the bundle; vocabulary lists the site's ids; search, page and nearby look up the site; ask pauses for a human decision; log reads the conversation.",
+};
+
 export async function handleMcp(
   body: unknown,
   call: (name: string, args: Record<string, unknown>) => Promise<string>,
   version: string,
+  server: McpServerDef = { ...AGENT_SERVER, tools: TOOLS },
 ): Promise<{ status: number; body?: unknown }> {
   if (Array.isArray(body)) {
-    const out = (await Promise.all(body.map((m) => one(m, call, version)))).filter((r) => r !== undefined);
+    const out = (await Promise.all(body.map((m) => one(m, call, version, server)))).filter((r) => r !== undefined);
     return out.length ? { status: 200, body: out } : { status: 202 };
   }
-  const r = await one(body, call, version);
+  const r = await one(body, call, version, server);
   return r === undefined ? { status: 202 } : { status: 200, body: r };
 }
 
-async function one(msg: unknown, call: (name: string, args: Record<string, unknown>) => Promise<string>, version: string): Promise<Json | undefined> {
+async function one(msg: unknown, call: (name: string, args: Record<string, unknown>) => Promise<string>, version: string, server: McpServerDef): Promise<Json | undefined> {
   if (!msg || typeof msg !== "object") return rpcError(null, -32600, "invalid request");
   const m = msg as Json;
   const id = m.id;
@@ -262,19 +311,17 @@ async function one(msg: unknown, call: (name: string, args: Record<string, unkno
       return reply({
         protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "decay", title: "DecayHarness", version },
-        instructions:
-          "DecayHarness runs this pipeline, which writes a Decaynet article (bundle.json, images.md). Finish your stage exactly once with submit (writers), verdict (reviewers), plan (planners) or answer (researchers). " +
-          "check validates the bundle, vocabulary lists the site's ids, search and page look up the site's existing pages, ask pauses for a human decision, log reads the conversation.",
+        serverInfo: { name: server.name, title: server.title, version },
+        instructions: server.instructions,
       });
     }
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: TOOLS });
+      return reply({ tools: server.tools });
     case "tools/call": {
       const name = String(m.params?.name ?? "");
-      if (!TOOLS.some((t) => t.name === name || `decay_${t.name}` === name)) return rpcError(id, -32602, `unknown tool ${name}`);
+      if (!server.tools.some((t) => t.name === name || (server.prefix && `${server.prefix}${t.name}` === name))) return rpcError(id, -32602, `unknown tool ${name}`);
       try {
         const text = await call(name, (m.params?.arguments ?? {}) as Record<string, unknown>);
         return reply({ content: [{ type: "text", text }], isError: false });

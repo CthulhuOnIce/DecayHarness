@@ -111,6 +111,8 @@ export interface RunMeta {
   subjects?: Subject[];
   /** An orchestrator run that started this one. */
   parentRunId?: string;
+  /** Library sources handed to the agents on their first turn. */
+  sourceIds?: string[];
   /** An orchestrator's suggested articles (decay_spawn with `suggestion`). */
   suggestions?: { title: string; issue?: string; seed?: unknown; subject?: Subject }[];
   /** Queued for the next free slot (settings.maxConcurrent). */
@@ -334,6 +336,8 @@ export interface Settings {
   decaynetUrl?: string;
   /** The `site` written into exported bundles, e.g. "Decaynet NWI". */
   siteName?: string;
+  /** Hours cached responses stay fresh, by kind: site (the Decaynet API) and web (decay_fetch, preloads). 0: don't cache. */
+  cacheTtlHours?: { site?: number; web?: number };
 }
 
 /** Server -> browser live events (SSE). */

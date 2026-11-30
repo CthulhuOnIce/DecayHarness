@@ -40,9 +40,17 @@ export function subjectsFromText(text: string, kinds: Iterable<string> = KIND_ID
   return out;
 }
 
+const VERIFY: Record<string, string> = {
+  person: "Make sure which person this is (dates, addresses, relatives) before writing: the name is a lead, not a fact.",
+  organization: "Make sure which organization this is (its founding, its addresses) before writing: names get reused.",
+  event: "Pin down when and where it happened from the earliest reliable reports before writing.",
+  media: "Find the item itself (its collection and catalog record) before writing.",
+  default: "Verify the subject before writing: the name is a lead, not a fact (for a place, check the name against the address).",
+};
+
 export function subjectIssue(s: Subject): string {
   const what = [`Write a Decaynet article about **${s.name}**`, s.kind ? ` (a ${s.kind})` : "", s.address ? ` at ${s.address}` : "", "."].join("");
-  return [what, s.notes ? `\n\nWhat's known so far: ${s.notes}` : "", "\n\nVerify the name against the address before writing: the name is a lead, not a fact."].join("");
+  return [what, s.notes ? `\n\nWhat's known so far: ${s.notes}` : "", `\n\n${VERIFY[s.kind ?? ""] ?? VERIFY.default}`].join("");
 }
 
 /** Every source a page uses: in its article's citations and in any `source` on its facts. */

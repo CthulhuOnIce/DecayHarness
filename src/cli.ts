@@ -45,6 +45,9 @@ Usage:
   decayharness export <run> [--with-bundle] [-o file.md]
                                       Write a run's conversation as markdown
   decayharness models [search words]  List OpenCode models with prices
+  decayharness mcp [--server URL] [--token T]
+                                      DecayHarness as an MCP server over stdio (for Claude
+                                      Desktop, Claude Code…): forwards to a running server's /mcp
 
 Serve options:
   --port N                 Port (default 7319)
@@ -324,6 +327,48 @@ async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "ba
   console.log(`${run.status === "queued" ? "queued" : "started"} ${run.id}${run.workspace ? ` in ${run.workspace}` : ""}\n${v.server}/runs/${run.id}`);
 }
 
+/** stdio ⇄ the running server's /mcp: one JSON-RPC message per line each way. */
+async function mcpBridge(argv: string[]) {
+  const { values: v } = parseArgs({
+    args: argv,
+    options: {
+      server: { type: "string", default: process.env.DECAYHARNESS_SERVER ?? "http://127.0.0.1:7319" },
+      token: { type: "string", default: process.env.DECAYHARNESS_TOKEN },
+    },
+  });
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  if (v.token) headers.authorization = `Bearer ${v.token}`;
+  let chain = Promise.resolve();
+  const send = (line: string) => {
+    let id: unknown = null;
+    try {
+      id = (JSON.parse(line) as { id?: unknown }).id ?? null;
+    } catch {}
+    chain = chain.then(async () => {
+      try {
+        const res = await fetch(`${v.server}/mcp`, { method: "POST", headers, body: line });
+        if (res.status === 202) return;
+        const text = await res.text();
+        process.stdout.write(text.replace(/\n/g, " ") + "\n");
+      } catch (err) {
+        if (id !== null) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: `DecayHarness isn't reachable at ${v.server}: ${(err as Error).message}` } }) + "\n");
+      }
+    });
+  };
+  let buf = "";
+  for await (const chunk of process.stdin) {
+    buf += new TextDecoder().decode(chunk as Uint8Array);
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) send(line);
+    }
+  }
+  if (buf.trim()) send(buf.trim());
+  await chain;
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   switch (cmd) {
@@ -333,6 +378,8 @@ async function main() {
       return validate(rest[0]);
     case "check":
       return check(rest);
+    case "mcp":
+      return mcpBridge(rest);
     case "run":
     case "runs":
     case "models":

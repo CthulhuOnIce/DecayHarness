@@ -8,6 +8,7 @@ export type Route =
   | { name: "new-batch"; pipeline?: string; style?: string }
   | { name: "batch"; id: string }
   | { name: "viewer" }
+  | { name: "library"; q?: string }
   | { name: "pipelines" }
   | { name: "settings" }
   | { name: "editor"; id: string; isNew: boolean }
@@ -24,6 +25,7 @@ function parse(loc: Location): Route {
   if (path === "/batches/new") return { name: "new-batch", pipeline: q.get("pipeline") ?? undefined, style: q.get("style") ?? undefined };
   if ((m = /^\/batches\/([^/]+)$/.exec(path))) return { name: "batch", id: decodeURIComponent(m[1]) };
   if (path === "/viewer") return { name: "viewer" };
+  if (path === "/library") return { name: "library", q: q.get("q") ?? undefined };
   if (path === "/pipelines") return { name: "pipelines" };
   if (path === "/settings") return { name: "settings" };
   if ((m = /^\/pipelines\/([^/]+)$/.exec(path))) return { name: "editor", id: decodeURIComponent(m[1]), isNew: q.has("new") };

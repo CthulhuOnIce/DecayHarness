@@ -50,6 +50,17 @@ function clean(raw: Record<string, unknown>): Settings {
     out.decaynetUrl = url.replace(/\/+$/, "");
   }
   out.siteName = str(raw.siteName);
+  if (raw.cacheTtlHours && typeof raw.cacheTtlHours === "object") {
+    const t: { site?: number; web?: number } = {};
+    for (const k of ["site", "web"] as const) {
+      const v = (raw.cacheTtlHours as Record<string, unknown>)[k];
+      if (v === undefined || v === null || v === "") continue;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0 || n > 24 * 3650) throw new Error(`cache hours for ${k} must be a number from 0 to 87600`);
+      t[k] = n;
+    }
+    if (Object.keys(t).length) out.cacheTtlHours = t;
+  }
   for (const k of Object.keys(out) as (keyof Settings)[]) if (out[k] === undefined) delete out[k];
   return out;
 }

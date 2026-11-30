@@ -38,6 +38,8 @@ try {
     await sleep(200);
   }
   await api("/settings", "PUT", { decaynetUrl: `http://127.0.0.1:${SITE}`, siteName: "Decaynet NWI", maxConcurrent: 3, defaultModel: "mock/fast-1" });
+  await api("/library", "POST", { sources: [{ title: "Polk's Gary City Directory, 1925, p. 214", kind: "directory", published: "1925", text: "Broadway 791: Palace Theatre (Gary Theatre Co.). Broadway 737: S. S. Kresge Co., 5-10-25c store. Broadway 504: Gary State Bank." }], tags: ["broadway"] });
+  const ev = await api("/runs", "POST", { pipelineId: "article", title: "Hotel Gary fire", issue: "A fire at the hotel, sometime in the 1930s.", subject: { name: "Hotel Gary fire", kind: "event" }, seed: JSON.stringify({ pages: [{ name: "Hotel Gary fire", kind: "event", event_type: "fire", links: [{ predicate: "occurred_at", target: "Hotel Gary" }] }] }) });
   const run = await api("/runs", "POST", { pipelineId: "article", title: "Palace Theater", issue: "The movie palace on Broadway. The site has a stub with a footprint but no history.", slug: "palace-theater", subject: { name: "Palace Theater", kind: "building", address: "791 Broadway" } });
   const par = await api("/batches", "POST", { name: "Broadway, 700 block", pipelineId: "article", style: "parallel", start: true, subjects: "Kresge Building | building | 737 Broadway\nGary State Bank | building | 504 Broadway\nHotel Gary | building | 4 W 6th Ave\nGary Bus Station | building\nOrpheum Theater | building | 690 Broadway" });
   await api("/batches", "POST", { name: "Kresge and its store", pipelineId: "group", style: "together", start: true, subjects: "Kresge Building | building | 737 Broadway\nS. S. Kresge Company | organization" });
@@ -63,6 +65,8 @@ try {
   const fx = readFileSync(join(root, "test", "fixtures", "christys-motel-court.json"), "utf8");
   await shot(desk, "/viewer", "viewer", { wait: 2500, before: async (p) => (await p.evaluate((t) => sessionStorage.setItem("decayharness.viewer", t), fx), await p.reload({ waitUntil: "networkidle" })) });
   await shot(desk, "/pipelines/group", "editor", { wait: 1500 });
+  await shot(desk, "/library?q=broadway", "library", { wait: 1000 });
+  await shot(desk, `/runs/${ev.id}?tab=article`, "event", { wait: 2500 });
   const phone = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   await shot(phone, `/runs/${run.id}?tab=article`, "phone-article", { wait: 2500 });
   await shot(phone, `/batches/${par.batch.id}`, "phone-batch");

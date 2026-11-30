@@ -234,6 +234,14 @@ export function checkBundle(input: CheckInput): CheckReport {
       if (!p.event_type) add("major", "vocabulary", `${where} is an event without an \`event_type\`.`, { path: `${at}.event_type`, suggestion: `One of ${v.event_types.map((x) => x.id).join(", ")}.` });
       else vocab(v.event_types, p.event_type, "event type", `${at}.event_type`);
     } else if (p.event_type) add("minor", "vocabulary", `${where} has an \`event_type\` but isn't an event.`, { path: `${at}.event_type` });
+    // What each kind needs to be findable on the map and in the timeline.
+    if (subject && kid) {
+      const preds = new Set(linksOf(p).map((l) => (l.predicate ? lookup(v.link_types, l.predicate)?.entry.id : undefined)));
+      if (kid === "event" && !preds.has("occurred_at") && !addressesOf(p).length)
+        add("minor", "links", `${where} doesn't say where it happened.`, { path: `${at}.links`, suggestion: 'Add { "predicate": "occurred_at", "target": "<the place>" } (and "affected" for what it changed).' });
+      if (kid === "media" && !preds.has("depicts") && !preds.has("mentions"))
+        add("minor", "links", `${where} doesn't say what it shows.`, { path: `${at}.links`, suggestion: 'Add { "predicate": "depicts", "target": "<the subject>", "from": "<the period shown>" }.' });
+    }
     if (p.district_type) vocab(v.district_types, p.district_type, "district type", `${at}.district_type`);
 
     // identity

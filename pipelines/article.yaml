@@ -16,10 +16,12 @@ stages:
     title: Planner
     role: planner
     prompt: |
-      Find out what the subject really is before anyone writes: check the name
-      against the address (and the footprint, in PLACE.md), search the
-      Decaynet site for pages that already cover it or its neighbours, and
-      find where the evidence is. Plan the article from that.
+      Find out what the subject really is before anyone writes (a place:
+      its name against its address and footprint, in PLACE.md; a person or
+      organization: which one; an event: when and where). Search the source
+      library and the Decaynet site for what's already known and the pages it
+      should link to, and find where the evidence is. Plan the article from
+      that.
     briefs_for: [write, review]
     on: { planned: write }
 

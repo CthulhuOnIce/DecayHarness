@@ -5,10 +5,17 @@ that happened.
 
 ## Verify the subject before writing
 
-- A name in a brief or a queue is a **lead, not a fact**. Search the exact name
-  with the address and the city; check the map (PLACE.md, the site's pages
-  nearby), the county parcel record, and a historic map. Is it still there?
-  What was on the site, and when?
+- A name in a brief or a queue is a **lead, not a fact**, whatever the subject.
+- **A place:** search the exact name with the address and the city; check the
+  map (PLACE.md, the site's pages nearby), the county parcel record, and a
+  historic map. Is it still there? What was on the site, and when?
+- **A person or an organization:** names recur. Pin down which one by dates,
+  addresses and relatives (directories, censuses, obituaries, filings) before
+  writing, and never merge two on a name alone.
+- **An event:** take the date and place from the earliest reliable reports;
+  later retellings drift.
+- Search the source library (`decay_sources`) first: earlier articles may have
+  read exactly what you need.
 - If the name is wrong, correct the subject and say so in the article and your
   summary. ("Broadway Shopping Mall" turned out to be 737 Broadway, the 1923
   Kresge store, not a building from before 1908.)

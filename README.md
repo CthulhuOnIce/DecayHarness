@@ -1,7 +1,8 @@
 # DecayHarness
 
 Agent pipelines that research and write **Decaynet** articles, many at once,
-and a viewer for any Decaynet page bundle.
+about any subject (a building, a street, a business, a person, an event, a
+photograph), and a viewer for any Decaynet page bundle.
 
 DecayHarness is built on [Gauntlet](https://code.cthulhub.net/7S/Gauntlet)'s
 engine: pipelines are graphs of planner, writer, reviewer and researcher
@@ -34,8 +35,26 @@ writes **wiki articles**: each run produces one Decaynet page bundle
   footprint in any year (`decay_nearby`); link targets are checked against it
   (with the slugs it has); runs can start from one of its pages. Nothing is
   ever written to it.
+- **Any kind of subject.** Agents get the rules for the kinds their article is
+  about (`guides/kinds.md`: which person or organization it really is, where
+  an event happened, what a photograph depicts), and the checks know what each
+  kind needs.
+- **A source library.** Every source any article has cited, plus everything
+  preloaded or read through the cache, is kept with its saved text and
+  searchable (full text). Agents search it before the web (`decay_sources`),
+  so nothing is researched twice; preload URLs, transcriptions or an export's
+  sources, and hand a source pack to an article or a whole batch.
+- **A shared cache.** Every request to the Decaynet site and every page read
+  with `decay_fetch` is kept on disk and shared by all runs, with freshness
+  per kind, stats, and clearing (all, a kind, expired, older than, by URL).
+- **An MCP server.** DecayHarness itself is an MCP server (`/mcp`, or
+  `decayharness mcp` over stdio): Claude or any agent can start articles and
+  batches, follow them, answer their questions, export, search and preload the
+  library, and manage the cache.
 - **The subject on the map.** When a run starts, DecayHarness places the
-  subject (its footprint, or its geocoded address) and asks the site what was
+  subject (its footprint, its geocoded address, or for an event, a business
+  or a person the place it links to: `occurred_at`, `occupies`,
+  `resides_at`…) and asks the site what was
   around it today and in the subject's own years: the streets it fronts, the
   district it's in, the neighbours with their condition and tenant, and any
   page that already covers the spot. Agents get this as `PLACE.md`, so a vague
@@ -117,6 +136,16 @@ at its real footprint, with a citation to a library source the export left out
 flagged in red.
 
 <img src="docs/screenshots/viewer.png" alt="The viewer showing an exported page">
+
+**Not only places.** An event, placed through the hotel it happened at
+(dashed), with the event's own lifespan verbs.
+
+<img src="docs/screenshots/event.png" alt="An event article, placed through its occurred_at link">
+
+**The library.** Search every source by its words; read its saved text; copy
+it as a bundle source; preload more; see and clear the cache.
+
+<img src="docs/screenshots/library.png" alt="Searching the source library">
 
 **Pipelines.** The graph and YAML editors from Gauntlet, with the new stage
 type and roles.
@@ -204,11 +233,64 @@ Command stages get `${bundle}` and `${images}` (and `DECAY_BUNDLE`,
 `DECAY_IMAGES` in the environment), so an external validator such as
 AutoResearch's `validate_bundles.py` can run as a stage.
 
+## The source library and the cache
+
+The library fills itself: every revision's sources go in, matched by URL (or
+title) so one source cited by ten articles is one entry, used ten times. Agents
+are told to search it first:
+
+| Tool | |
+|---|---|
+| `decay_sources` | full-text search (titles, notes, publishers, saved text), with where each is cited and a ready bundle-source entry |
+| `decay_source` | a source's saved text, 8,000 characters at a time |
+| `decay_fetch` | a web page as text through the cache, kept in the library |
+
+**Preloading** (Library › Preload, `POST /api/library`, or the MCP's
+`add_sources`): URLs (read through the cache, their text saved), your own
+entries with text (a transcribed directory page, census notes, an OCR), or
+every source of a bundle. **Hand sources to work** with the *Sources for the
+agents* field on a new article or batch (library ids or URLs): its agents get
+them, with the start of their text, on their first turn.
+
+**The cache** keeps successful responses: the Decaynet site's API (fresh for 6
+hours by default) and web pages (30 days). Library › Cache shows entries, size
+and hits by kind; clear a kind, the expired entries, those older than a week,
+or everything; set how long each kind stays fresh (0 turns it off). The same
+controls are in the API (`GET /api/cache`, `POST /api/cache/clear`) and the
+MCP server.
+
+## DecayHarness as an MCP server
+
+For Claude Desktop, Claude Code or another agent: `POST /mcp` speaks MCP
+(streamable HTTP, JSON responses) behind the same network policy and token as
+the UI, and `decayharness mcp` bridges it to stdio:
+
+```json
+{ "mcpServers": { "decayharness": { "command": "bun", "args": ["/path/to/DecayHarness/src/cli.ts", "mcp"],
+  "env": { "DECAYHARNESS_SERVER": "http://127.0.0.1:7319", "DECAYHARNESS_TOKEN": "" } } } }
+```
+
+```sh
+claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Claude Code
+```
+
+| Tools | |
+|---|---|
+| `status`, `list_pipelines`, `vocabulary`, `settings` | what's going on; change runs at once, the site, the default model, the cost cap |
+| `start_article`, `start_batch`, `list_articles`, `get_article`, `list_batches`, `batch_status` | start and follow work (`get_article` can include the bundle) |
+| `run_action`, `batch_action` | start, start now, pause, interrupt, resume, cancel; start, cancel or re-run a batch |
+| `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it |
+| `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
+| `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
+| `cache_stats`, `clear_cache`, `set_cache_ttl` | the cache |
+| `search_site`, `read_site_page`, `nearby` | the Decaynet site, read-only |
+
 ## What an agent gets
 
-On its first turn: its instructions, the subject's brief, the guides,
-`PLACE.md`, the bundle format card (writers and reviewers), the pipeline
-(planners), and how to finish. Every turn: the conversation since its last
+On its first turn: its instructions, the subject's brief, the guides, the
+rules for the subject's kind, `PLACE.md`, the sources handed to the run, the
+bundle format card (writers and reviewers), the pipeline (planners), and how
+to finish. Every turn: the conversation since its last
 turn, the plan if it changed, and the bundle and images as they are now.
 The exact wording is in `src/engine/prompts.ts`.
 
@@ -218,6 +300,7 @@ The exact wording is in `src/engine/prompts.ts`.
 | `decay_verdict` | reviewers: a verdict with findings (`path` in the bundle) and optional `todos` |
 | `decay_plan`, `decay_answer`, `decay_brief`, `decay_ask`, `decay_log` | as in Gauntlet |
 | `decay_check` | the pipeline's checks on the files as they are |
+| `decay_sources`, `decay_source`, `decay_fetch` | the source library and the cache |
 | `decay_vocabulary` | the site's ids, verbs, link-type kinds and fact units |
 | `decay_search`, `decay_page`, `decay_nearby` | the Decaynet site, read-only |
 | `decay_spawn`, `decay_runs`, `decay_read`, `decay_wait`, `decay_done` | orchestrators |
@@ -232,6 +315,7 @@ decayharness batch article --subjects @subjects.txt --name "Broadway"
 decayharness batch nwi-rewrite --bundle @export.json --name "Rewrite queue"
 decayharness bundle <run> -o palace-theater.json
 decayharness export <run> [--with-bundle] -o conversation.md
+decayharness mcp [--server URL] [--token T]     # MCP over stdio, forwarding to a running server
 decayharness runs | models [words] | validate pipeline.yaml
 ```
 
@@ -247,7 +331,9 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `POST /api/batches/:id/start|cancel|rerun`,
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
-`GET /api/vocabulary`, `GET /api/site/bundle?slug=…`.
+`GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
+`GET /api/library/:id`, `GET /api/cache`, `POST /api/cache/clear`, and the
+MCP endpoint `POST /mcp`.
 
 ## Architecture
 
@@ -255,11 +341,11 @@ ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 src/core/     browser-safe: pipeline schema, YAML, graph checks; bundles, fuzzy dates,
               vocabulary, checks, images file, geometry, place context, batch inputs
 src/engine/   run state machine, scheduler (runs at once), article folders, revisions,
-              batches, exports, prompts, SQLite store
+              batches, exports, prompts, the source library (FTS5), the HTTP cache, SQLite store
 src/backends/ OpenCode 2.x and the mock
-src/server/   Hono API, SSE, MCP endpoint (decay_* tools)
+src/server/   Hono API, SSE, the agents' MCP endpoint (decay_* tools), the control MCP server
 web/          Svelte 5 UI: article renderer, Leaflet map, editors
-guides/       the bundle format card and the research guides agents read
+guides/       the bundle format card, the per-kind rules and the research guides agents read
 ```
 
 ## Development

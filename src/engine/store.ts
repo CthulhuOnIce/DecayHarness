@@ -90,6 +90,58 @@ CREATE TABLE IF NOT EXISTS revisions (
   image_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS revisions_run ON revisions(run_id, n);
+CREATE TABLE IF NOT EXISTS library (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT,
+  author TEXT,
+  publisher TEXT,
+  published TEXT,
+  url TEXT,
+  url_norm TEXT,
+  title_norm TEXT NOT NULL,
+  archive_url TEXT,
+  repository TEXT,
+  call_number TEXT,
+  notes TEXT,
+  text TEXT,
+  origin TEXT NOT NULL,
+  tags TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS library_url ON library(url_norm);
+CREATE INDEX IF NOT EXISTS library_title ON library(title_norm);
+CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(title, notes, text, publisher, author, url, content='library', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS library_ai AFTER INSERT ON library BEGIN
+  INSERT INTO library_fts(rowid, title, notes, text, publisher, author, url) VALUES (new.rowid, new.title, new.notes, new.text, new.publisher, new.author, new.url);
+END;
+CREATE TRIGGER IF NOT EXISTS library_ad AFTER DELETE ON library BEGIN
+  INSERT INTO library_fts(library_fts, rowid, title, notes, text, publisher, author, url) VALUES ('delete', old.rowid, old.title, old.notes, old.text, old.publisher, old.author, old.url);
+END;
+CREATE TRIGGER IF NOT EXISTS library_au AFTER UPDATE ON library BEGIN
+  INSERT INTO library_fts(library_fts, rowid, title, notes, text, publisher, author, url) VALUES ('delete', old.rowid, old.title, old.notes, old.text, old.publisher, old.author, old.url);
+  INSERT INTO library_fts(rowid, title, notes, text, publisher, author, url) VALUES (new.rowid, new.title, new.notes, new.text, new.publisher, new.author, new.url);
+END;
+CREATE TABLE IF NOT EXISTS library_uses (
+  source_id TEXT NOT NULL REFERENCES library(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  page TEXT,
+  ts INTEGER NOT NULL,
+  PRIMARY KEY (source_id, run_id)
+);
+CREATE TABLE IF NOT EXISTS cache (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  url TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  content_type TEXT,
+  body TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  fetched INTEGER NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS cache_kind ON cache(kind, fetched);
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

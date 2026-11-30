@@ -18,6 +18,9 @@ import { exportFilename, exportMarkdown } from "../engine/export";
 import { buildPlace } from "../core/place";
 import { isAllowedAddress } from "./access";
 import { handleMcp } from "./mcp";
+import { CONTROL_SERVER, controlCall } from "./control";
+import { CACHE_KINDS, type CacheKind } from "../engine/cache";
+import type { SourceOrigin } from "../engine/library";
 
 export interface AppOptions {
   version: string;
@@ -195,6 +198,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
       subject?: { name: string; kind?: string; address?: string; notes?: string };
       /** Start from this existing page on the Decaynet site. */
       slug?: string;
+      /** Library source ids or URLs to hand the agents. */
+      sources?: string[];
     }>();
     if (!b.pipelineId || !b.title?.trim()) throw new Error("pipelineId and title are required");
     if (b.slug?.trim() && !b.seed) b.seed = await engine.siteBundle(b.slug.trim());
@@ -214,6 +219,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
       seed: b.seed ?? undefined,
       seedImages: b.seedImages || undefined,
       subjects: b.subject?.name ? [b.subject] : undefined,
+      sources: Array.isArray(b.sources) ? b.sources.map(String) : undefined,
     });
     return c.json(run, 201);
   });
@@ -387,11 +393,12 @@ export function createApp(engine: Engine, opts: AppOptions) {
       bundle?: unknown;
       instructions?: string;
       start?: boolean;
+      sources?: string[];
     }>();
     if (!b.pipelineId) throw new Error("pipelineId is required");
     if (b.style && !["parallel", "together", "orchestrated"].includes(b.style)) throw new Error("style is parallel, together or orchestrated");
     const items: BatchItem[] = (await draftItems(b)).map((i) => ({ title: i.title, issue: i.issue, seed: i.seed, subject: i.subject }));
-    const res = await engine.createBatch({ name: b.name ?? "", pipelineId: b.pipelineId, style: b.style, notes: b.notes, model: b.model || undefined, variant: b.variant || undefined, items, start: b.start !== false });
+    const res = await engine.createBatch({ name: b.name ?? "", pipelineId: b.pipelineId, style: b.style, notes: b.notes, model: b.model || undefined, variant: b.variant || undefined, items, start: b.start !== false, sources: Array.isArray(b.sources) ? b.sources.map(String) : undefined });
     return c.json({ batch: res.batch, runs: res.runs.map(listItem).map(light), errors: res.errors }, 201);
   });
   api.get("/batches/:id", (c) => {
@@ -468,7 +475,64 @@ export function createApp(engine: Engine, opts: AppOptions) {
     }),
   );
 
+  // the source library ------------------------------------------------------
+  api.get("/library", (c) => {
+    const q = c.req.query();
+    return c.json({ hits: engine.library.search(q.q ?? "", { limit: Number(q.limit) || 50, kind: q.kind || undefined, origin: (q.origin || undefined) as SourceOrigin | undefined }), stats: engine.library.stats() });
+  });
+  api.get("/library/:id", (c) => {
+    const s = engine.library.get(c.req.param("id"));
+    if (!s) return c.json({ error: "source not found" }, 404);
+    const t = engine.library.text(s.id, Number(c.req.query("offset") ?? 0), Number(c.req.query("length") ?? 50_000));
+    return c.json({ source: s, text: t?.text ?? "", total: t?.total ?? 0, usedBy: engine.library.usedBy(s.id, 50), asSource: engine.library.asBundleSource(s) });
+  });
+  // Preload: { urls: [...], sources: [{ title, url, text, … }], bundle: <json text>, tags: [...] }
+  api.post("/library", async (c) => {
+    const b = await c.req.json<{ urls?: string[] | string; sources?: Record<string, unknown>[]; bundle?: string; tags?: string[] }>();
+    const urls = Array.isArray(b.urls) ? b.urls : typeof b.urls === "string" ? b.urls.split(/\s+/).filter(Boolean) : [];
+    const added = await engine.preload([...urls, ...((b.sources ?? []) as never[])], Array.isArray(b.tags) ? b.tags : []);
+    let fromBundle = 0;
+    if (b.bundle) {
+      const p = typeof b.bundle === "string" ? parseBundleText(b.bundle) : { bundle: b.bundle, error: null };
+      if (!p.bundle) throw new Error(`the bundle is ${p.error}`);
+      fromBundle = engine.library.harvest(p.bundle, null, "preload");
+    }
+    return c.json({ added, fromBundle, stats: engine.library.stats() }, 201);
+  });
+  api.delete("/library/:id", (c) => c.json({ ok: engine.library.remove(c.req.param("id")) }));
+  api.post("/library/clear", async (c) => {
+    const b = await c.req.json<{ origin?: SourceOrigin }>().catch(() => ({}) as { origin?: SourceOrigin });
+    return c.json({ removed: engine.library.clear({ origin: b.origin }) });
+  });
+
+  // the cache ----------------------------------------------------------------
+  api.get("/cache", (c) => {
+    const q = c.req.query();
+    return c.json({ stats: engine.cache.stats(), entries: engine.cache.list({ kind: (q.kind || undefined) as CacheKind | undefined, q: q.q || undefined, limit: Number(q.limit) || 100 }) });
+  });
+  api.post("/cache/clear", async (c) => {
+    const b = await c.req.json<{ kind?: string; olderThanHours?: number; url?: string; expired?: boolean }>();
+    if (b.kind && !CACHE_KINDS.includes(b.kind as CacheKind)) throw new Error("kind is site or web");
+    return c.json({ removed: engine.cache.clear({ kind: (b.kind || undefined) as CacheKind | undefined, olderThanHours: b.olderThanHours, url: b.url || undefined, expired: !!b.expired }) });
+  });
+
   app.route("/api", api);
+
+  // DecayHarness itself, for other agents and apps (MCP, streamable HTTP; same policy and token as the UI).
+  const control = controlCall(engine);
+  app.post("/mcp", async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400);
+    }
+    const res = await handleMcp(body, control, opts.version, CONTROL_SERVER);
+    if (res.status === 202) return c.body(null, 202);
+    return c.json(res.body as object, 200);
+  });
+  app.get("/mcp", (c) => c.body(null, 405));
+  app.delete("/mcp", (c) => c.body(null, 204));
 
   // web UI ----------------------------------------------------------------
   const webDir = opts.webDir;
@@ -516,7 +580,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     app.use("/*", serveStatic({ root: webDir }));
     // Client-side routes (/runs/:id, /pipelines/:id …) all load the app shell.
     app.get("*", async (c) => {
-      if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/mcp/")) return c.json({ error: "not found" }, 404);
+      if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/mcp")) return c.json({ error: "not found" }, 404);
       // A missing built file (an old cached page asking for a previous build's
       // script) must be a 404: answering with the HTML shell makes the browser
       // refuse it as a script and leaves a blank page.

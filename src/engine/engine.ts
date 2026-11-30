@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
-import { type Bundle, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
+import { type Bundle, type BundleSource, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
 import { parseImageDoc } from "../core/imagedoc";
 import {
@@ -37,6 +37,9 @@ import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
 import { IMAGES_FILE, BUNDLE_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
 import { type Place, buildPlace, formatPlace } from "../core/place";
 import { SettingsStore } from "./settings";
+import { HttpCache } from "./cache";
+import { type LibrarySource, Library } from "./library";
+import { bodyToText } from "./text";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
 import type { PipelineRepo } from "./pipelines";
@@ -83,6 +86,8 @@ export interface CreateRun {
   seedImages?: string;
   /** What the article is about: one page each (several when one writer covers a group). */
   subjects?: Subject[];
+  /** Sources to hand the agents: library ids, or URLs (fetched into the library). */
+  sources?: string[];
   meta?: RunMeta | null;
 }
 
@@ -107,6 +112,8 @@ export interface CreateBatch {
   items: BatchItem[];
   /** Start now (each run waits for a free slot); otherwise the runs stay queued. */
   start?: boolean;
+  /** Sources for every article: library ids, or URLs (fetched into the library). */
+  sources?: string[];
 }
 
 /** Outcome reported by an agent tool call or forced by a human. */
@@ -190,6 +197,11 @@ export class Engine {
   private pumpAgain = false;
   private stopped = false;
   private readonly http: typeof fetch;
+  /** Everything fetched from the site and the web, shared by every run. */
+  readonly cache: HttpCache;
+  /** Every source any article cited, preloaded or fetched, searchable. */
+  readonly library: Library;
+  private siteFetch: typeof fetch;
 
   constructor(private opts: EngineOptions) {
     this.settings = opts.settings ?? new SettingsStore();
@@ -197,6 +209,9 @@ export class Engine {
     this.backend = opts.backend;
     this.pipelines = opts.pipelines;
     this.http = opts.fetch ?? fetch;
+    this.cache = new HttpCache(this.store.db, () => this.http, () => this.settings.get().cacheTtlHours ?? {});
+    this.library = new Library(this.store.db);
+    this.siteFetch = this.cache.fetcher("site");
   }
 
   async start(): Promise<void> {
@@ -272,6 +287,7 @@ export class Engine {
     const { yaml, pipeline } = this.snapshot(input.yaml ?? this.pipelines.read(input.pipelineId), overrides);
     await this.checkModels(pipeline);
     if (input.batchId && !this.store.getBatch(input.batchId)) throw new Error(`batch ${input.batchId} not found`);
+    const sourceIds = input.sources?.length ? (await this.preload(input.sources)).map((x) => x.id) : [];
     const id = newId();
     const now = Date.now();
     const meta: RunMeta = {
@@ -280,6 +296,7 @@ export class Engine {
       ...(input.seed !== undefined ? { seed: input.seed } : {}),
       ...(input.seedImages ? { seedImages: input.seedImages } : {}),
       ...(input.subjects?.length ? { subjects: input.subjects } : {}),
+      ...(sourceIds.length ? { sourceIds: [...new Set([...(input.meta?.sourceIds ?? []), ...sourceIds])] } : {}),
     };
     const run = this.store.insertRun({
       id,
@@ -612,6 +629,9 @@ export class Engine {
     if (name === "search") return this.siteSearch(String(args.query ?? args.q ?? ""), args.kinds);
     if (name === "page") return this.sitePage(String(args.slug ?? ""));
     if (name === "nearby") return this.nearby(run, args);
+    if (name === "sources") return this.searchSourcesTool(String(args.query ?? args.q ?? ""), args.kind ? String(args.kind) : undefined);
+    if (name === "source") return this.readSourceTool(String(args.id ?? ""), Number(args.offset ?? 0));
+    if (name === "fetch") return this.fetchTool(run, String(args.url ?? ""), Number(args.offset ?? 0), args.refresh === true);
     if (name === "runs") return this.childrenStatus(runId) ?? "You haven't started any articles yet.";
     if (name === "read") return this.readChild(runId, String(args.run ?? args.id ?? ""));
 
@@ -972,6 +992,8 @@ export class Engine {
       article: files && { dir: run.workspace, bundle: files.bundle, images: files.images, exists: files.exists },
       guides: firstTurn && stage.guides ? this.guidesText(p) : [],
       place: firstTurn ? this.placeText(run) : undefined,
+      sourcePack: firstTurn ? this.sourcePack(run) : undefined,
+      kinds: firstTurn ? this.kindGuide(run, files?.bundle) : undefined,
       children: stage.role === "orchestrator" ? this.childrenStatus(run.id) : undefined,
       format: firstTurn ? this.formatCard() : undefined,
       site: this.settings.get().decaynetUrl,
@@ -1487,6 +1509,8 @@ export class Engine {
       const stats = cur ? bundleStats(cur) : { words: 0, sources: 0 };
       const imageCount = parseImageDoc(files.images).images.length;
       const rev = this.store.addRevision({ runId: run.id, stage, visit, summary: firstLine(summary), bundle: files.bundle, images: files.images, words: stats.words, sources: stats.sources, imageCount });
+      // Its sources go into the library for every later article.
+      if (cur) this.library.harvest(cur, run.id);
       this.bus.emit({ type: "revision", revision: rev });
       const delta = bundleDelta(prev ? parseBundleText(prev.bundle).bundle : null, cur);
       const imgDelta = prev && prev.images !== files.images ? `\n- images: ${parseImageDoc(prev.images).images.length} → ${imageCount}` : "";
@@ -1539,7 +1563,7 @@ export class Engine {
       const slug = /^\[\[(.+)\]\]$/.exec(t)?.[1];
       const q = slug ? slug.replace(/[-_]+/g, " ") : t;
       try {
-        const res = await this.http(`${site}/api/search?q=${encodeURIComponent(q)}&limit=6`, { signal: AbortSignal.timeout(10_000) });
+        const res = await this.siteFetch(`${site}/api/search?q=${encodeURIComponent(q)}&limit=6`, { signal: AbortSignal.timeout(10_000) });
         if (!res.ok) return;
         const rows = (await res.json()) as Record<string, unknown>[];
         const match = rows.find((r) => (slug ? r.slug === slug : String(r.slug ?? "") === t.toLowerCase() || norm(r.name) === norm(t) || norm(r.matched_name) === norm(t)));
@@ -1570,7 +1594,7 @@ export class Engine {
       } catch {}
     }
     const files = this.articleFiles(run);
-    const place = await buildPlace({ site: this.site(), http: this.http, bundle: parseBundleText(files.bundle).bundle ?? run.meta?.seed ?? { pages: [] }, subject: subjectsOf(run)[0], at });
+    const place = await buildPlace({ site: this.site(), http: this.siteFetch, bundle: parseBundleText(files.bundle).bundle ?? run.meta?.seed ?? { pages: [] }, subject: subjectsOf(run)[0], at });
     if (!at) {
       writeFileSync(file, JSON.stringify(place) + "\n");
       writeFileSync(join(run.workspace, PLACE_FILE), formatPlace(place));
@@ -1697,7 +1721,7 @@ export class Engine {
     if (!site) throw new Error("There's no Decaynet site configured (Settings), so an existing page can't be read.");
     let res: Response;
     try {
-      res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(20_000) });
+      res = await this.siteFetch(`${site}/api/bundle?slugs=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(20_000) });
     } catch (err) {
       throw new Error(`Couldn't read "${slug}" from ${site}: ${(err as Error).message}`);
     }
@@ -1708,13 +1732,13 @@ export class Engine {
   }
 
   /** decay_search: pages on the Decaynet site by any name they've had. */
-  private async siteSearch(query: string, kinds: unknown): Promise<string> {
+  async siteSearch(query: string, kinds: unknown): Promise<string> {
     const site = this.site();
     if (!site) return "No Decaynet site is configured (Settings › Decaynet site), so existing pages can't be searched. Refer to other pages by the name a reader would use.";
     if (query.trim().length < 2) return "Give a `query` of at least two characters.";
     const k = Array.isArray(kinds) ? kinds.map(String).join(",") : typeof kinds === "string" ? kinds : "";
     try {
-      const res = await this.http(`${site}/api/search?q=${encodeURIComponent(query.trim())}&limit=12${k ? `&kinds=${encodeURIComponent(k)}` : ""}`, { signal: AbortSignal.timeout(15_000) });
+      const res = await this.siteFetch(`${site}/api/search?q=${encodeURIComponent(query.trim())}&limit=12${k ? `&kinds=${encodeURIComponent(k)}` : ""}`, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) return `The site answered ${res.status}.`;
       const rows = (await res.json()) as Record<string, unknown>[];
       if (!rows.length) return `No pages on ${site} match "${query}".`;
@@ -1728,12 +1752,12 @@ export class Engine {
   }
 
   /** decay_page: an existing page as a bundle. */
-  private async sitePage(slug: string): Promise<string> {
+  async sitePage(slug: string): Promise<string> {
     const site = this.site();
     if (!site) return "No Decaynet site is configured (Settings › Decaynet site).";
     if (!slug.trim()) return "Give the page's `slug`.";
     try {
-      const res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug.trim())}`, { signal: AbortSignal.timeout(20_000) });
+      const res = await this.siteFetch(`${site}/api/bundle?slugs=${encodeURIComponent(slug.trim())}`, { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) return `The site answered ${res.status} for "${slug}".`;
       const text = JSON.stringify(await res.json(), null, 1);
       return text.length > MAX_BUNDLE_IN_TOOL ? `${text.slice(0, MAX_BUNDLE_IN_TOOL)}\n… (cut at ${MAX_BUNDLE_IN_TOOL} characters)` : text;
@@ -1805,6 +1829,8 @@ export class Engine {
     if (style !== "orchestrated" && !input.items.length) throw new Error("a batch needs at least one article");
     if (style === "orchestrated" && !Object.values(pipeline.stages).some((x) => x.type === "agent" && x.role === "orchestrator"))
       throw new Error(`"${pipeline.name}" has no orchestrator stage; pick an orchestrator pipeline for an orchestrated batch`);
+    const packIds = input.sources?.length ? (await this.preload(input.sources)).map((x) => x.id) : [];
+    const pack = packIds.length ? { sourceIds: packIds } : {};
     const batch = this.store.insertBatch({ id: newId(), name, pipelineId: input.pipelineId, style, notes: input.notes?.trim() ?? "", created: now, updated: now });
     this.bus.emit({ type: "batch", batch });
     const runs: Run[] = [];
@@ -1830,7 +1856,8 @@ export class Engine {
             batchId: batch.id,
             ...(style === "together"
               ? { subjects, seed: seeds.length ? mergeBundles(seeds).bundle : undefined }
-              : { meta: input.items.length ? { suggestions: input.items } : null }),
+              : { meta: input.items.length || packIds.length ? { ...(input.items.length ? { suggestions: input.items } : {}), ...pack } : null }),
+            ...(style === "together" ? { meta: packIds.length ? pack : null } : {}),
           }),
         );
       } catch (err) {
@@ -1854,6 +1881,7 @@ export class Engine {
             seed: it.seed,
             seedImages: it.seedImages,
             subjects: it.subject ? [it.subject] : undefined,
+            meta: packIds.length ? pack : null,
           }),
         );
       } catch (err) {
@@ -1908,7 +1936,7 @@ export class Engine {
         seed: r.meta?.seed,
         seedImages: r.meta?.seedImages,
         subjects: r.meta?.subjects,
-        meta: r.meta?.suggestions ? { suggestions: r.meta.suggestions } : null,
+        meta: r.meta?.suggestions || r.meta?.sourceIds ? { ...(r.meta.suggestions ? { suggestions: r.meta.suggestions } : {}), ...(r.meta.sourceIds ? { sourceIds: r.meta.sourceIds } : {}) } : null,
       });
       this.setRun(r.id, { batchId: null });
       this.log(r.id, { kind: "system", body: `Re-run as ${fresh.id}; this run left the batch "${batch.name}".` });
@@ -2034,16 +2062,151 @@ export class Engine {
   }
 
   /** decay_nearby: what the site's map shows around a point (or the subject) in a year. */
-  private async nearby(run: Run, args: Record<string, unknown>): Promise<string> {
+  async nearby(run: Run | null, args: Record<string, unknown>): Promise<string> {
     if (!this.site()) return "No Decaynet site is configured (Settings › Decaynet site), so the surroundings can't be looked up.";
     const year = String(args.year ?? args.at ?? "").trim();
     const at = /^\d{4}$/.test(year) ? [`${year}-07-01`] : /^\d{4}-\d{2}-\d{2}$/.test(year) ? [year] : undefined;
     const lon = Number(args.lon);
     const lat = Number(args.lat);
     const radius = Math.min(1000, Math.max(30, Number(args.radius) || 200));
-    const bundle = Number.isFinite(lon) && Number.isFinite(lat) && args.lon !== undefined ? { pages: [{ name: "the point you asked about", shapes: [{ role: "point", geometry: { type: "Point", coordinates: [lon, lat] } }] }] } : (parseBundleText(this.articleFiles(run).bundle).bundle ?? { pages: [] });
-    const place = await buildPlace({ site: this.site(), http: this.http, bundle, subject: subjectsOf(run)[0], radius, at });
+    const point = Number.isFinite(lon) && Number.isFinite(lat) && args.lon !== undefined;
+    if (!point && !run) return "Give `lon` and `lat`.";
+    const bundle = point ? { pages: [{ name: "the point you asked about", shapes: [{ role: "point", geometry: { type: "Point", coordinates: [lon, lat] } }] }] } : (parseBundleText(this.articleFiles(run!).bundle).bundle ?? { pages: [] });
+    const place = await buildPlace({ site: this.site(), http: this.siteFetch, bundle, subject: run ? subjectsOf(run)[0] : undefined, radius, at });
     return formatPlace(place);
+  }
+
+  // -------------------------------------------------------------------------
+  // The source library and the cache
+  // -------------------------------------------------------------------------
+
+  /**
+   * Put sources in the library: library ids (kept), URLs (fetched through
+   * the cache, their text saved), or full entries ({ title, url, text, … }).
+   */
+  async preload(entries: (string | (BundleSource & { text?: string }))[], tags: string[] = []): Promise<LibrarySource[]> {
+    const results: (LibrarySource | undefined)[] = new Array(entries.length);
+    const queue = entries.map((e, i) => [e, i] as const);
+    const one = async (e: string | (BundleSource & { text?: string }), i: number) => {
+      const out = { push: (s: LibrarySource) => (results[i] = s) };
+      if (typeof e === "string") {
+        const t = e.trim();
+        if (!t) return;
+        const byId = this.library.get(t);
+        if (byId) return out.push(byId);
+        if (!/^https?:\/\//i.test(t)) throw new Error(`"${t}" is neither a library source id nor an http(s) URL`);
+        const have = this.library.find({ url: t });
+        if (have && have.textLength) return out.push(have);
+        try {
+          const r = await this.cache.get(t, "web");
+          const { title, text } = r.status < 400 ? bodyToText(r.body, r.contentType) : { title: null, text: "" };
+          const s = this.library.upsert({ title: title ?? t, url: t, text, tags, notes: r.status >= 400 ? `Fetch failed: HTTP ${r.status}` : undefined }, "preload");
+          if (s) out.push(s);
+        } catch (err) {
+          const s = this.library.upsert({ title: t, url: t, tags, notes: `Couldn't fetch it: ${(err as Error).message}` }, "preload");
+          if (s) out.push(s);
+        }
+        return;
+      }
+      const s = this.library.upsert({ ...e, tags: [...(e.tags as string[] | undefined ?? []), ...tags] }, "preload");
+      if (s) out.push(s);
+    };
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      for (let q = queue.shift(); q !== undefined; q = queue.shift()) await one(q[0], q[1]);
+    });
+    await Promise.all(workers);
+    return results.filter((x): x is LibrarySource => !!x);
+  }
+
+  /** Guidance for the kinds of page this article is about (guides/kinds.md, by section). */
+  kindGuide(run: Run, bundleText?: string): string | undefined {
+    let text: string;
+    try {
+      text = readFileSync(join(this.guidesDir(), "kinds.md"), "utf8");
+    } catch {
+      return undefined;
+    }
+    const sections = new Map<string, string>();
+    for (const part of text.split(/^## /m).slice(1)) {
+      const nl = part.indexOf("\n");
+      sections.set(part.slice(0, nl).trim(), part.slice(nl + 1).trim());
+    }
+    const kinds = new Set<string>();
+    for (const s of run.meta?.subjects ?? []) if (s.kind) kinds.add(s.kind);
+    const b = parseBundleText(bundleText ?? readArticle(run.workspace).bundle).bundle ?? asBundle(run.meta?.seed ?? { pages: [] });
+    const subjects = new Set((run.meta?.subjects ?? [{ name: run.title }]).map((x) => x.name.toLowerCase()));
+    for (const p of b.pages) if (p.kind && (subjects.has(pageName(p).toLowerCase()) || p === b.pages[0])) kinds.add(String(p.kind));
+    const known = [...kinds].filter((k) => sections.has(k));
+    if (known.length) return known.map((k) => `### ${k}\n\n${sections.get(k)}`).join("\n\n");
+    return (
+      "The kind isn't settled yet: decide it first, from what the subject really is (a building named after a business is a building; the business is an organization). Each kind reads differently:\n\n" +
+      [...sections].map(([k, v]) => `- \`${k}\`: ${v.split("\n")[0]}`).join("\n")
+    );
+  }
+
+  /** The sources handed to a run (its own and its batch's), for its agents' first turn. */
+  private sourcePack(run: Run): string | undefined {
+    const ids = run.meta?.sourceIds ?? [];
+    const list = ids.map((id) => this.library.get(id)).filter((x): x is LibrarySource => !!x);
+    if (!list.length) return undefined;
+    return list
+      .map((s) => {
+        const t = this.library.text(s.id, 0, 400)?.text.replace(/\s+/g, " ").trim();
+        return `- \`${s.id}\` **${s.title}**${s.kind ? ` (${s.kind})` : ""}${s.publisher ? `, ${s.publisher}` : ""}${s.published ? `, ${s.published}` : ""}${s.url ? `\n  ${s.url}` : ""}${s.notes ? `\n  ${s.notes}` : ""}${s.textLength ? `\n  Saved text (${s.textLength.toLocaleString("en-US")} chars): ${t}…` : ""}`;
+      })
+      .join("\n");
+  }
+
+  searchSourcesTool(query: string, kind?: string): string {
+    const hits = this.library.search(query, { limit: 15, kind });
+    const st = this.library.stats();
+    if (!hits.length) return `Nothing in the library (${st.sources} sources) matches "${query}". Search the web, then read pages with decay_fetch: they're kept for the next article.`;
+    return (
+      `${hits.length} of the library's ${st.sources} sources match "${query}" (best first). Read one with decay_source; cite it by adding the "as a source" entry to your bundle's sources.\n\n` +
+      hits
+        .map((h) => {
+          const s = h.source;
+          const used = h.usedBy.length ? `\n  Cited by: ${h.usedBy.slice(0, 4).map((u) => `${u.page ?? u.title}`).join("; ")}${h.usedBy.length > 4 ? "…" : ""}` : "";
+          return (
+            `- \`${s.id}\` **${s.title}**${s.kind ? ` · ${s.kind}` : ""}${s.publisher ? ` · ${s.publisher}` : ""}${s.published ? ` · ${s.published}` : ""}${s.textLength ? ` · ${s.textLength.toLocaleString("en-US")} chars saved` : " · no saved text"}` +
+            `${s.url ? `\n  ${s.url}` : ""}${s.notes ? `\n  Notes: ${s.notes}` : ""}${h.snippet ? `\n  …${h.snippet.replace(/\s+/g, " ")}…` : ""}${used}` +
+            `\n  As a source: ${JSON.stringify(this.library.asBundleSource(s))}`
+          );
+        })
+        .join("\n")
+    );
+  }
+
+  readSourceTool(id: string, offset: number): string {
+    const s = this.library.get(id);
+    if (!s) return `There's no library source "${id}". decay_sources finds them.`;
+    const t = this.library.text(id, Math.max(0, offset || 0), 8000)!;
+    const head = `**${s.title}**${s.url ? ` (${s.url})` : ""}${s.notes ? `\nNotes: ${s.notes}` : ""}\nAs a source: ${JSON.stringify(this.library.asBundleSource(s))}`;
+    if (!t.total) return `${head}\n\nNo saved text.${s.url ? " decay_fetch reads the page (from the cache if it's there)." : ""}`;
+    const end = Math.min(t.total, (offset || 0) + t.text.length);
+    return `${head}\n\nText ${offset || 0}–${end} of ${t.total}${end < t.total ? ` (more: decay_source with offset ${end})` : ""}:\n\n${t.text}`;
+  }
+
+  /** decay_fetch: a web page through the cache, as text, kept in the library. */
+  async fetchTool(_run: Run | null, url: string, offset: number, refresh: boolean): Promise<string> {
+    if (!/^https?:\/\//i.test(url)) return "Give an http(s) `url`.";
+    let r;
+    try {
+      r = await this.cache.get(url, "web", { refresh });
+    } catch (err) {
+      return `Couldn't fetch ${url}: ${(err as Error).message}`;
+    }
+    if (r.status >= 400) return `${url} answered HTTP ${r.status}. Try an archived copy (https://web.archive.org/web/2024/${url}).`;
+    const { title, text } = bodyToText(r.body, r.contentType);
+    const s = this.library.upsert({ title: title ?? url, url, text }, "fetch");
+    const from = Math.max(0, offset || 0);
+    const win = text.slice(from, from + 12_000);
+    const end = from + win.length;
+    return (
+      `${title ? `**${title}**\n` : ""}${url} · ${r.fromCache ? `from the cache (read ${new Date(r.fetched).toISOString().slice(0, 10)})` : "fetched now"} · ${text.length.toLocaleString("en-US")} chars` +
+      (s ? `\nKept in the library as \`${s.id}\`. As a source: ${JSON.stringify(this.library.asBundleSource(s))}` : "") +
+      `\n\nText ${from}–${end}${end < text.length ? ` (more: decay_fetch with offset ${end})` : ""}:\n\n${win}`
+    );
   }
 
   // -------------------------------------------------------------------------

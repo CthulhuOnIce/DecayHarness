@@ -5,7 +5,7 @@
  * /api/geocode). Written into the article folder as PLACE.md for agents (a
  * vague stub gets something to work from) and place.json for the map in the UI.
  */
-import { type Bundle, addressesOf, asBundle, pageName, shapesOf } from "./bundle";
+import { type Bundle, type BundlePage, addressesOf, asBundle, linksOf, pageName, shapesOf } from "./bundle";
 import { tryDate } from "./fuzzydate";
 import { type BBox, type Pos, areaOf, bboxOf, bearing, centerOf, distanceTo, padBBox } from "./geo";
 import type { Subject } from "./types";
@@ -42,8 +42,12 @@ export interface Place {
   bbox: BBox | null;
   areaM2: number | null;
   /** Where the centre came from. */
-  source: "footprint" | "shape" | "geocode" | "none";
+  source: "footprint" | "shape" | "geocode" | "link" | "none";
   geocode?: { query: string; label: string; exact: boolean };
+  /** For a subject without a shape of its own (an event, a business, a person): the linked place it was located by. */
+  via?: { predicate: string; target: string; slug: string | null };
+  /** That linked place's shapes. */
+  linkedShapes?: unknown[];
   subject: { name: string; kind: string | null; shapes: unknown[] };
   snapshots: PlaceSnapshot[];
   /** Everything the snapshots returned, for drawing (GeoJSON). */
@@ -91,7 +95,21 @@ export async function buildPlace(opts: { site: string | null; http?: Http; bundl
     const area = shapes.reduce((n: number, g) => n + areaOf(g), 0);
     place.areaM2 = area > 0 ? Math.round(area) : null;
     place.source = shapesOf(page!).some((s) => s.role === "footprint") ? "footprint" : "shape";
-  } else {
+  }
+  // No shape of its own: an event happened somewhere, a business occupied somewhere, a person lived somewhere.
+  const placeKind = !kind || ["building", "site", "space", "parcel", "district", "street", "infrastructure", "water", "landform"].includes(kind);
+  const viaLink = async () => {
+    if (place.center || !page) return;
+    const hit = await linkedPlace(page, b.pages, site ? get : null);
+    if (!hit) return;
+    place.center = centerOf(hit.shapes);
+    place.bbox = bboxOf(hit.shapes);
+    place.source = "link";
+    place.via = { predicate: hit.predicate, target: hit.target, slug: hit.slug };
+    place.linkedShapes = hit.shapes;
+  };
+  if (!shapes.length && !placeKind) await viaLink().catch((err) => notes.push(`Couldn't follow its links: ${(err as Error).message}`));
+  if (!shapes.length && !place.center) {
     const address = (page ? addressesOf(page)[0]?.raw : undefined) ?? opts.subject?.address;
     if (address && site) {
       try {
@@ -108,8 +126,10 @@ export async function buildPlace(opts: { site: string | null; http?: Http; bundl
         notes.push(`Couldn't geocode "${address}": ${(err as Error).message}`);
       }
     } else if (address) notes.push(`There is no footprint, and without a Decaynet site the address "${address}" can't be placed on the map.`);
-    else notes.push("The bundle has no footprint or address, so there is nothing to place on the map.");
+    else if (placeKind) notes.push("The bundle has no footprint or address, so there is nothing to place on the map.");
   }
+  if (!shapes.length && placeKind) await viaLink().catch(() => {});
+  if (!place.center && !placeKind) notes.splice(0, notes.length, `Nothing to place it by yet: give it an address, or link it to a place (${LINK_ORDER.slice(0, 3).join(", ")}…).`);
   if (!place.center || !place.bbox) return place;
   if (!site) {
     notes.push("No Decaynet site is configured (Settings), so the surroundings aren't known. Configure one to see the streets and pages around the subject.");
@@ -166,6 +186,34 @@ export async function buildPlace(opts: { site: string | null; http?: Http; bundl
   return place;
 }
 
+/** Links that say where a subject was, best first. */
+export const LINK_ORDER = ["occurred_at", "occupies", "resides_at", "located_in", "part_of", "affected", "depicts", "located_on", "owns"];
+
+/** The first linked place with a shape: a page in the bundle, else (with a site) the site's page. */
+async function linkedPlace(page: BundlePage, pages: BundlePage[], get: ((path: string) => Promise<unknown>) | null): Promise<{ predicate: string; target: string; slug: string | null; shapes: unknown[] } | null> {
+  const norm = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const links = linksOf(page)
+    .filter((l) => l.target && l.predicate && LINK_ORDER.includes(String(l.predicate).replace(/\s+/g, "_")))
+    .sort((a, b) => LINK_ORDER.indexOf(String(a.predicate)) - LINK_ORDER.indexOf(String(b.predicate)));
+  for (const l of links) {
+    const local = pages.find((p) => p !== page && (norm(p.slug) === norm(l.target) || norm(pageName(p)) === norm(l.target)));
+    const own = local ? shapesOf(local).map((s) => s.geometry).filter(Boolean) : [];
+    if (own.length) return { predicate: String(l.predicate), target: l.target!, slug: (local?.slug as string) ?? null, shapes: own };
+    if (!get) continue;
+    const looksSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(l.target!);
+    let slug: string | null = looksSlug ? l.target! : null;
+    if (!slug) {
+      const hits = (await get(`/api/search?q=${encodeURIComponent(l.target!)}&limit=5`)) as Json[];
+      slug = hits.find((h) => norm(h.name) === norm(l.target) || norm(h.matched_name) === norm(l.target))?.slug ?? null;
+    }
+    if (!slug) continue;
+    const bundle = asBundle(await get(`/api/bundle?slugs=${encodeURIComponent(slug)}`));
+    const sh = bundle.pages[0] ? shapesOf(bundle.pages[0]).map((s) => s.geometry).filter(Boolean) : [];
+    if (sh.length) return { predicate: String(l.predicate), target: l.target!, slug, shapes: sh };
+  }
+  return null;
+}
+
 /** Today; the year it began; the middle of its life; the year before it ended. At most four. */
 function snapshotDates(page: Json | undefined, kind: string | null, now: Date): { at: string; label: string }[] {
   const out: { at: string; label: string }[] = [{ at: now.toISOString().slice(0, 10), label: "today" }];
@@ -205,7 +253,15 @@ export function formatPlace(p: Place): string {
     lines.push(
       [
         `Centre: ${lat.toFixed(6)}, ${lon.toFixed(6)} (latitude, longitude)` +
-          (p.source === "footprint" ? ", from the page's footprint" : p.source === "shape" ? ", from the page's shape" : p.source === "geocode" ? `, geocoded from "${p.geocode?.query}" (${p.geocode?.label})` : "") +
+          (p.source === "footprint"
+            ? ", from the page's footprint"
+            : p.source === "shape"
+              ? ", from the page's shape"
+              : p.source === "geocode"
+                ? `, geocoded from "${p.geocode?.query}" (${p.geocode?.label})`
+                : p.source === "link"
+                  ? `, from the place it's linked to: ${p.via?.predicate} **${p.via?.target}**${p.via?.slug ? ` (\`${p.via.slug}\`)` : ""}`
+                  : "") +
           (p.areaM2 ? ` · footprint about ${p.areaM2.toLocaleString("en-US")} m² (${Math.round(p.areaM2 * 10.7639).toLocaleString("en-US")} sq ft)` : ""),
         `OpenStreetMap today: https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&mlon=${lon.toFixed(6)}#map=19/${lat.toFixed(6)}/${lon.toFixed(6)}`,
       ].join("\n"),

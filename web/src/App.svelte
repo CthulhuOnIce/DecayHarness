@@ -13,6 +13,7 @@
   import BatchPage from "./routes/BatchPage.svelte";
   import Batches from "./routes/Batches.svelte";
   import NewBatch from "./routes/NewBatch.svelte";
+  import Library from "./routes/Library.svelte";
 
   onMount(() => live.start());
   let token = $state("");
@@ -36,7 +37,9 @@
           ? "batches"
           : router.route.name === "viewer"
             ? "viewer"
-            : "runs",
+            : router.route.name === "library"
+              ? "library"
+              : "runs",
   );
 </script>
 
@@ -48,6 +51,7 @@
   <nav>
     <a href="/" class:active={section === "runs"}><Icon name="runs" /><span>Articles</span></a>
     <a href="/batches" class:active={section === "batches"}><Icon name="layout" /><span>Batches</span></a>
+    <a href="/library" class:active={section === "library"}><Icon name="search" /><span>Library</span></a>
     <a href="/viewer" class:active={section === "viewer"}><Icon name="eye" /><span>Viewer</span></a>
     <a href="/pipelines" class:active={section === "pipelines"}><Icon name="graph" /><span>Pipelines</span></a>
     <a href="/settings" class:active={section === "settings"}><Icon name="settings" /><span>Settings</span></a>
@@ -91,6 +95,8 @@
       <NewBatch pipeline={router.route.pipeline} style={router.route.style} />
     {:else if router.route.name === "batch"}
       <BatchPage id={router.route.id} />
+    {:else if router.route.name === "library"}
+      <Library q={router.route.q} />
     {:else if router.route.name === "viewer"}
       {#await import("./routes/Viewer.svelte")}
         <div class="page empty"><div class="spinner" style="margin:auto"></div></div>

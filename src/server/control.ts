@@ -1,0 +1,399 @@
+/**
+ * DecayHarness as an MCP server for other agents and apps (Claude Desktop,
+ * Claude Code, another orchestrator): start and follow articles and batches,
+ * answer what they ask, read and export their bundles, search and preload the
+ * source library, manage the cache, and look things up on the Decaynet site.
+ *
+ * Served at POST /mcp (same network policy and token as the UI), and over
+ * stdio by `decayharness mcp`, which forwards to a running server.
+ */
+import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
+import { parseBundleText } from "../core/bundle";
+import { SEVERITIES, type Severity, checkBundle, formatReport } from "../core/checks";
+import { CheckRulesSchema } from "../core/schema";
+import { type BatchStyle, type Run, TERMINAL } from "../core/types";
+import { describeVocabulary } from "../core/vocabulary";
+import type { Engine } from "../engine/engine";
+import { CACHE_KINDS, type CacheKind } from "../engine/cache";
+import type { SourceOrigin } from "../engine/library";
+import type { McpServerDef } from "./mcp";
+
+const S = (description: string, extra: object = {}) => ({ type: "string", description, ...extra });
+const N = (description: string) => ({ type: "number", description });
+const B = (description: string) => ({ type: "boolean", description });
+const obj = (properties: Record<string, object>, required: string[] = []) => ({ type: "object", properties, required });
+const RO = { readOnlyHint: true };
+
+export const CONTROL_TOOLS: McpServerDef["tools"] = [
+  { name: "status", description: "What DecayHarness is doing: runs by status, what's waiting on a person, the library and the cache, the Decaynet site and limits.", inputSchema: obj({}), annotations: RO },
+  { name: "list_pipelines", description: "The pipelines articles can run, with their descriptions.", inputSchema: obj({}), annotations: RO },
+  {
+    name: "list_articles",
+    description: "Article runs, newest first, with status, stage, latest check, words and sources.",
+    inputSchema: obj({ status: S("Only this status: queued, running, waiting, paused, succeeded, failed, cancelled"), batch: S("Only this batch's runs"), limit: N("Most to list (default 30)") }),
+    annotations: RO,
+  },
+  {
+    name: "get_article",
+    description: "One article run: its status, latest check (with findings), revisions, the end of its conversation, and optionally the bundle itself.",
+    inputSchema: obj({ run: S("Run id"), bundle: B("Include bundle.json and images.md"), revision: N("A revision number instead of the folder as it is now") }, ["run"]),
+    annotations: RO,
+  },
+  {
+    name: "start_article",
+    description: "Start (or queue) one article: a subject and what's known about it, optionally starting from an existing site page or a bundle, with sources handed to the agents.",
+    inputSchema: obj(
+      {
+        pipeline: S("Pipeline id (default: article)"),
+        title: S("The subject, as a reader would name it"),
+        brief: S("What it is, what's known, where to look (markdown)"),
+        kind: S("A page kind: building, organization, person, event, media…"),
+        address: S("For a place, or where a subject was"),
+        slug: S("Rewrite this existing page of the Decaynet site"),
+        seed: S("Start from this bundle (JSON text)"),
+        sources: { type: "array", items: { type: "string" }, description: "Library source ids or URLs to hand the agents (URLs are fetched into the library)" },
+        batch: S("Add it to this batch"),
+        queue: B("Don't start it yet"),
+        model: S("provider/model for its agents"),
+      },
+      ["title"],
+    ),
+  },
+  {
+    name: "start_batch",
+    description:
+      "Start many articles: subjects one a line ('Name | kind | address | notes') or a Decaynet export (one rewrite per page). style: parallel (a run each, several at once), together (one writer, one bundle), orchestrated (an orchestrator decides; subjects are suggestions, notes the topic).",
+    inputSchema: obj(
+      {
+        name: S("The batch's name"),
+        pipeline: S("Pipeline id (default: article / group / orchestrated by style)"),
+        style: S("parallel | together | orchestrated", { enum: ["parallel", "together", "orchestrated"] }),
+        subjects: S("One subject a line"),
+        bundle: S("A Decaynet export (JSON text): one rewrite per page"),
+        notes: S("Added to every brief (orchestrated: the topic)"),
+        sources: { type: "array", items: { type: "string" }, description: "Library source ids or URLs for every article" },
+        queue: B("Create the runs but don't start them"),
+        model: S("provider/model for its agents"),
+      },
+      ["name"],
+    ),
+  },
+  { name: "batch_status", description: "A batch: every article's status and check, and what the export would hold.", inputSchema: obj({ batch: S("Batch id") }, ["batch"]), annotations: RO },
+  { name: "list_batches", description: "Batches, newest first, with counts by status.", inputSchema: obj({}), annotations: RO },
+  {
+    name: "run_action",
+    description: "start (queued: when a slot frees), start_now (ignore the limit), pause (after this stage), interrupt, resume, or cancel a run.",
+    inputSchema: obj({ run: S("Run id"), action: S("start | start_now | pause | interrupt | resume | cancel", { enum: ["start", "start_now", "pause", "interrupt", "resume", "cancel"] }) }, ["run", "action"]),
+  },
+  { name: "batch_action", description: "start (queue every not-started run), cancel (every unfinished run), or rerun (a fresh run for each failed one).", inputSchema: obj({ batch: S("Batch id"), action: S("start | cancel | rerun", { enum: ["start", "cancel", "rerun"] }) }, ["batch", "action"]) },
+  { name: "waiting", description: "Everything waiting on a person: agents' questions (with suggested answers), approval gates, permission requests.", inputSchema: obj({}), annotations: RO },
+  { name: "answer", description: "Answer an agent's question (its ask id from `waiting`). The agent continues with it.", inputSchema: obj({ ask: S("Ask id"), answer: S("The answer") }, ["ask", "answer"]) },
+  { name: "decide", description: "Approve or send back at an approval gate (its ask id from `waiting`).", inputSchema: obj({ ask: S("Ask id"), approve: B("true: approve; false: send it back"), comment: S("Shown to the agents; when sending back, what to fix") }, ["ask", "approve"]) },
+  { name: "comment", description: "Post a comment to a run's conversation; every agent sees it on its next turn.", inputSchema: obj({ run: S("Run id"), text: S("The comment (markdown)") }, ["run", "text"]) },
+  {
+    name: "check_bundle",
+    description: "Check any bundle the way a check stage does (the site's vocabulary, citations, dates, timelines, rules).",
+    inputSchema: obj({ bundle: S("Bundle JSON text"), images: S("Optional images.md"), rules: { type: "object", description: "Optional rules: min_words, min_domains, require_source_kinds, fail_on…" } }, ["bundle"]),
+    annotations: RO,
+  },
+  {
+    name: "export_bundle",
+    description: "Finished articles as one Decaynet import bundle (JSON text): a batch's succeeded runs, or the runs you list.",
+    inputSchema: obj({ batch: S("Batch id"), runs: { type: "array", items: { type: "string" }, description: "Run ids instead of a batch" }, all: B("With a batch: every run that has an article, finished or not") }),
+    annotations: RO,
+  },
+  {
+    name: "search_sources",
+    description: "Search the source library (every source articles used, preloaded or fetched; full text), best first.",
+    inputSchema: obj({ query: S("Words to find"), kind: S("Only this source kind"), limit: N("Most to list (default 15)") }, ["query"]),
+    annotations: RO,
+  },
+  { name: "read_source", description: "A library source's details and saved text, 8,000 characters at a time.", inputSchema: obj({ id: S("Source id"), offset: N("Where to start") }, ["id"]), annotations: RO },
+  {
+    name: "add_sources",
+    description:
+      "Preload the library so agents don't research it again: URLs (fetched through the cache, their text saved), entries ({ title, url, kind, author, publisher, published, notes, text }), or a bundle's sources. Hand them to runs with start_article/start_batch `sources`.",
+    inputSchema: obj({
+      urls: { type: "array", items: { type: "string" } },
+      sources: { type: "array", items: { type: "object" }, description: "Source entries; `text` is the content to save (a transcription, notes, an OCR)" },
+      bundle: S("A bundle (JSON text) whose sources to add"),
+      tags: { type: "array", items: { type: "string" } },
+    }),
+  },
+  { name: "remove_source", description: "Remove a source from the library (articles that cited it keep their own copies).", inputSchema: obj({ id: S("Source id") }, ["id"]) },
+  { name: "library_stats", description: "How big the library is, by origin and kind.", inputSchema: obj({}), annotations: RO },
+  { name: "fetch_page", description: "Read a web page through the cache (and keep it in the library).", inputSchema: obj({ url: S("http(s) URL"), offset: N("Where to start in the text"), refresh: B("Fetch again even if cached") }, ["url"]) },
+  { name: "cache_stats", description: "The cache by kind (site: the Decaynet API; web: pages and preloads): entries, size, hits, freshness.", inputSchema: obj({}), annotations: RO },
+  {
+    name: "clear_cache",
+    description: "Drop cached responses: of a kind, older than some hours, matching a URL, only the expired ones, or everything.",
+    inputSchema: obj({ kind: S("site | web", { enum: CACHE_KINDS }), older_than_hours: N("Only entries older than this"), url: S("Only URLs containing this"), expired: B("Only entries past their freshness") }),
+  },
+  { name: "set_cache_ttl", description: "How long cached responses stay fresh, in hours, by kind (0: don't cache).", inputSchema: obj({ site: N("Decaynet site API"), web: N("Web pages and preloads") }) },
+  { name: "search_site", description: "Pages on the Decaynet site by any name they've had.", inputSchema: obj({ query: S("A name or part of one"), kinds: { type: "array", items: { type: "string" } } }, ["query"]), annotations: RO },
+  { name: "read_site_page", description: "A page of the Decaynet site, as a bundle.", inputSchema: obj({ slug: S("Its slug") }, ["slug"]), annotations: RO },
+  { name: "nearby", description: "What the Decaynet site's map shows around a point in a year: streets, the pages covering the spot, neighbours.", inputSchema: obj({ lon: N("Longitude"), lat: N("Latitude"), year: S("A year or YYYY-MM-DD"), radius: N("Meters (default 200)") }, ["lon", "lat"]), annotations: RO },
+  { name: "vocabulary", description: "The site's ids for kinds, conditions, link types, facts, statuses and source kinds.", inputSchema: obj({}), annotations: RO },
+  {
+    name: "settings",
+    description: "Read the settings, or change some: maxConcurrent (runs at once), decaynetUrl (read-only site), siteName, defaultModel, maxCostUsd.",
+    inputSchema: obj({ maxConcurrent: N("Runs at once"), decaynetUrl: S("The Decaynet site, or '' to unset"), siteName: S("The site's name in exported bundles"), defaultModel: S("provider/model"), maxCostUsd: N("Cost cap per run") }),
+  },
+];
+
+export const CONTROL_SERVER: McpServerDef = {
+  name: "decayharness",
+  title: "DecayHarness",
+  tools: CONTROL_TOOLS,
+  instructions:
+    "DecayHarness writes Decaynet wiki articles (page bundles) with pipelines of agents, many at once. Start articles or batches, follow them (list_articles, get_article, batch_status), answer what they ask (waiting, answer, decide), " +
+    "and export what's finished as one Decaynet import bundle. Preload the source library (add_sources) and hand sources to runs to save research; the library and the cache are shared by every run.",
+};
+
+const j = (v: unknown) => JSON.stringify(v, null, 2);
+const short = (r: Run) => ({
+  id: r.id,
+  title: r.title,
+  status: r.status === "queued" && r.meta?.autoStart ? "queued (waiting for a slot)" : r.status,
+  stage: r.stage,
+  pipeline: r.pipelineId,
+  batch: r.batchId,
+  check: r.meta?.lastCheck ? { ok: r.meta.lastCheck.ok, words: r.meta.lastCheck.words, sources: r.meta.lastCheck.sources, serious: r.meta.lastCheck.counts.blocker + r.meta.lastCheck.counts.major } : null,
+  costUsd: Number(r.costUsd.toFixed(4)),
+  error: r.error,
+  orchestrator: r.meta?.parentRunId ?? undefined,
+});
+
+export function controlCall(engine: Engine): (name: string, args: Record<string, unknown>) => Promise<string> {
+  const str = (v: unknown) => (v === undefined || v === null ? "" : String(v)).trim();
+  const run = (id: unknown) => {
+    const r = engine.store.getRun(str(id));
+    if (!r) throw new Error(`no run "${str(id)}"`);
+    return r;
+  };
+  const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : typeof v === "string" && v.trim() ? v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean) : []);
+
+  return async (raw, a) => {
+    const name = raw.replace(/^decayharness[_.]/, "");
+    switch (name) {
+      case "status": {
+        const runs = engine.store.listRuns(1000);
+        const by: Record<string, number> = {};
+        for (const r of runs) by[r.status] = (by[r.status] ?? 0) + 1;
+        const waiting = runs.flatMap((r) => engine.store.openAsks(r.id)).length;
+        const s = engine.settings.get();
+        return j({
+          runs: by,
+          waitingOnYou: waiting,
+          runsAtOnce: engine.maxConcurrent(),
+          decaynetSite: s.decaynetUrl ?? null,
+          vocabulary: (await engine.vocabulary()).origin,
+          library: engine.library.stats(),
+          cache: engine.cache.stats(),
+          backend: engine.backend.name,
+        });
+      }
+      case "list_pipelines":
+        return j(engine.pipelines.list().map((p) => ({ id: p.id, name: p.name, description: p.description, valid: p.valid })));
+      case "list_articles": {
+        let rs = a.batch ? engine.store.runsInBatch(str(a.batch)) : engine.store.listRuns(500);
+        if (a.status) rs = rs.filter((r) => r.status === str(a.status));
+        return j(rs.slice(0, Number(a.limit) || 30).map(short));
+      }
+      case "get_article": {
+        const r = run(a.run);
+        const d = engine.detail(r.id)!;
+        const files = r.workspace || a.revision !== undefined ? engine.articleFiles(r, a.revision !== undefined ? Number(a.revision) : undefined) : null;
+        const report = files?.bundle ? await engine.checkRun(r, engine.rulesFor(pipelineOf(r)), files) : null;
+        const tail = d.log
+          .filter((e) => e.kind !== "transition")
+          .slice(-10)
+          .map((e) => `[${e.kind}${e.outcome ? `:${e.outcome}` : ""}] ${e.author}: ${e.body.slice(0, 400)}`);
+        return [
+          j({ ...short(r), folder: r.workspace || null, revisions: d.revisions.map((x) => ({ n: x.n, stage: x.stage, words: x.words, sources: x.sources, summary: x.summary })), waiting: d.asks.filter((x) => !x.resolved).map((x) => ({ ask: x.id, kind: x.kind, title: x.title })) }),
+          report ? `## Check\n\n${formatReport(report, { max: 40 })}` : "",
+          `## Conversation (last entries)\n\n${tail.join("\n\n")}`,
+          a.bundle && files ? `## bundle.json\n\n${files.bundle}\n\n## images.md\n\n${files.images || "(none)"}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+      case "start_article": {
+        const title = str(a.title);
+        if (!title) throw new Error("title is required");
+        let seed: unknown;
+        if (str(a.slug)) seed = await engine.siteBundle(str(a.slug));
+        else if (str(a.seed)) {
+          const p = parseBundleText(str(a.seed));
+          if (!p.bundle) throw new Error(`the seed bundle is ${p.error}`);
+          seed = p.bundle;
+        }
+        const r = await engine.createRun({
+          pipelineId: str(a.pipeline) || "article",
+          title,
+          issue: str(a.brief),
+          deferred: a.queue === true,
+          batchId: str(a.batch) || null,
+          model: str(a.model) || undefined,
+          seed,
+          sources: list(a.sources),
+          subjects: [{ name: title, ...(str(a.kind) ? { kind: str(a.kind) } : {}), ...(str(a.address) ? { address: str(a.address) } : {}) }],
+        });
+        return j(short(r));
+      }
+      case "start_batch": {
+        const style = (str(a.style) || "parallel") as BatchStyle;
+        if (!["parallel", "together", "orchestrated"].includes(style)) throw new Error("style is parallel, together or orchestrated");
+        let drafts;
+        if (str(a.bundle)) {
+          const p = parseBundleText(str(a.bundle));
+          if (!p.bundle) throw new Error(`the bundle is ${p.error}`);
+          drafts = itemsFromBundle(p.bundle);
+        } else drafts = subjectsFromText(str(a.subjects), (await engine.vocabulary()).kinds.map((k) => k.id));
+        const res = await engine.createBatch({
+          name: str(a.name),
+          pipelineId: str(a.pipeline) || { parallel: "article", together: "group", orchestrated: "orchestrated" }[style],
+          style,
+          notes: str(a.notes),
+          model: str(a.model) || undefined,
+          items: drafts.map((d) => ({ title: d.title, issue: d.issue, seed: d.seed, subject: d.subject })),
+          sources: list(a.sources),
+          start: a.queue !== true,
+        });
+        return j({ batch: res.batch.id, name: res.batch.name, style, runs: res.runs.map(short), skipped: res.errors });
+      }
+      case "list_batches":
+        return j(
+          engine.store.listBatches().map((b) => {
+            const rs = engine.store.runsInBatch(b.id);
+            const by: Record<string, number> = {};
+            for (const r of rs) by[r.status] = (by[r.status] ?? 0) + 1;
+            return { id: b.id, name: b.name, style: b.style, pipeline: b.pipelineId, runs: by };
+          }),
+        );
+      case "batch_status": {
+        const b = engine.store.getBatch(str(a.batch));
+        if (!b) throw new Error("no such batch");
+        const rs = engine.store.runsInBatch(b.id);
+        const exp = engine.exportBundle(rs.filter((r) => r.status === "succeeded").map((r) => r.id));
+        return j({ batch: b, runs: rs.map(short), export: { pages: exp.bundle.pages.length, sources: exp.bundle.sources?.length ?? 0, notes: exp.notes } });
+      }
+      case "run_action": {
+        const r = run(a.run);
+        const act = str(a.action);
+        const out =
+          act === "start" ? await engine.startRun(r.id)
+          : act === "start_now" ? await engine.startRun(r.id, { force: true })
+          : act === "pause" ? engine.pause(r.id)
+          : act === "interrupt" ? engine.pause(r.id, true)
+          : act === "resume" ? engine.resume(r.id)
+          : act === "cancel" ? await engine.cancel(r.id)
+          : null;
+        if (!out) throw new Error("action is start, start_now, pause, interrupt, resume or cancel");
+        return j(short(out));
+      }
+      case "batch_action": {
+        const id = str(a.batch);
+        const act = str(a.action);
+        if (act === "start") return j({ queued: await engine.startBatch(id) });
+        if (act === "cancel") return j({ cancelled: await engine.cancelBatch(id) });
+        if (act === "rerun") return j((await engine.rerunFailed(id)).map(short));
+        throw new Error("action is start, cancel or rerun");
+      }
+      case "waiting": {
+        const out = [];
+        for (const r of engine.store.listRuns(1000)) {
+          if (TERMINAL.includes(r.status)) continue;
+          for (const x of engine.store.openAsks(r.id)) out.push({ ask: x.id, kind: x.kind, run: r.id, article: r.title, stage: x.stage, question: x.body, context: x.data?.context ?? undefined, options: x.data?.options ?? undefined });
+        }
+        return out.length ? j(out) : "Nothing is waiting on you.";
+      }
+      case "answer":
+        engine.answerQuestion(str(a.ask), str(a.answer));
+        return "Answered; the agent continues.";
+      case "decide":
+        engine.decideGate(str(a.ask), a.approve === true, str(a.comment));
+        return a.approve === true ? "Approved." : "Sent back.";
+      case "comment":
+        engine.comment(run(a.run).id, str(a.text));
+        return "Posted.";
+      case "check_bundle": {
+        const { fail_on, ...rest } = (a.rules ?? {}) as Record<string, unknown>;
+        if (fail_on !== undefined && !(SEVERITIES as readonly string[]).includes(String(fail_on))) throw new Error(`fail_on must be one of ${SEVERITIES.join(", ")}`);
+        const rules = { ...CheckRulesSchema.parse(rest), ...(fail_on ? { fail_on: fail_on as Severity } : {}), ...(str(a.images) ? {} : { images: "off" as const }) };
+        return formatReport(checkBundle({ bundle: str(a.bundle), images: str(a.images), vocabulary: await engine.vocabulary(), rules }), { max: 200 });
+      }
+      case "export_bundle": {
+        const ids = list(a.runs).length ? list(a.runs) : a.batch ? engine.store.runsInBatch(str(a.batch)).filter((r) => (a.all === true ? !!r.workspace : r.status === "succeeded")).map((r) => r.id) : [];
+        if (!ids.length) throw new Error("nothing to export: give a batch (with finished runs) or runs");
+        const { bundle, notes, skipped } = engine.exportBundle(ids);
+        return `${notes.length || skipped.length ? `${[...notes, ...skipped.map((s) => `Skipped ${s.title}: ${s.why}`)].join("\n")}\n\n` : ""}${JSON.stringify(bundle, null, 2)}`;
+      }
+      case "search_sources": {
+        const hits = engine.library.search(str(a.query), { kind: str(a.kind) || undefined, limit: Number(a.limit) || 15 });
+        return j(hits.map((h) => ({ ...h.source, snippet: h.snippet, usedBy: h.usedBy })));
+      }
+      case "read_source":
+        return engine.readSourceTool(str(a.id), Number(a.offset) || 0);
+      case "add_sources": {
+        const tags = list(a.tags);
+        const added = await engine.preload([...list(a.urls), ...((Array.isArray(a.sources) ? a.sources : []) as never[])], tags);
+        let fromBundle = 0;
+        if (str(a.bundle)) {
+          const p = parseBundleText(str(a.bundle));
+          if (!p.bundle) throw new Error(`the bundle is ${p.error}`);
+          fromBundle = engine.library.harvest(p.bundle, null, "preload");
+        }
+        return j({ added: added.map((s) => ({ id: s.id, title: s.title, url: s.url, textLength: s.textLength })), fromBundle, library: engine.library.stats() });
+      }
+      case "remove_source":
+        return engine.library.remove(str(a.id)) ? "Removed." : "No such source.";
+      case "library_stats":
+        return j(engine.library.stats());
+      case "fetch_page":
+        return engine.fetchTool(null, str(a.url), Number(a.offset) || 0, a.refresh === true);
+      case "cache_stats":
+        return j(engine.cache.stats());
+      case "clear_cache": {
+        const kind = str(a.kind) as CacheKind;
+        if (kind && !CACHE_KINDS.includes(kind)) throw new Error("kind is site or web");
+        const n = engine.cache.clear({ kind: kind || undefined, olderThanHours: a.older_than_hours !== undefined ? Number(a.older_than_hours) : undefined, url: str(a.url) || undefined, expired: a.expired === true });
+        return `Removed ${n} cached response${n === 1 ? "" : "s"}.`;
+      }
+      case "set_cache_ttl": {
+        const cur = engine.settings.get().cacheTtlHours ?? {};
+        const next = { ...cur, ...(a.site !== undefined ? { site: Number(a.site) } : {}), ...(a.web !== undefined ? { web: Number(a.web) } : {}) };
+        engine.updateSettings({ ...engine.settings.get(), cacheTtlHours: next });
+        return j(engine.cache.stats().map((s) => ({ kind: s.kind, ttlHours: s.ttlHours })));
+      }
+      case "search_site":
+        return engine.siteSearch(str(a.query), a.kinds);
+      case "read_site_page":
+        return engine.sitePage(str(a.slug));
+      case "nearby":
+        return engine.nearby(null, a);
+      case "vocabulary":
+        return describeVocabulary(await engine.vocabulary());
+      case "settings": {
+        const keys = ["maxConcurrent", "decaynetUrl", "siteName", "defaultModel", "maxCostUsd"] as const;
+        const patch = Object.fromEntries(keys.filter((k) => a[k] !== undefined).map((k) => [k, a[k] === "" ? null : a[k]]));
+        return j(Object.keys(patch).length ? engine.updateSettings({ ...engine.settings.get(), ...patch }) : engine.settings.get());
+      }
+      default:
+        throw new Error(`unknown tool ${raw}`);
+    }
+  };
+
+  function pipelineOf(r: Run) {
+    return engineLoad(r.pipelineYaml);
+  }
+}
+
+import { loadPipeline } from "../core/yamlio";
+function engineLoad(yaml: string) {
+  const { pipeline } = loadPipeline(yaml);
+  if (!pipeline) throw new Error("the run's pipeline snapshot is invalid");
+  return pipeline;
+}
+
+export type { SourceOrigin };

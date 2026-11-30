@@ -27,6 +27,7 @@
   let previewErr = $state("");
   let busy = $state(false);
   let maxConcurrent = $state(3);
+  let sources = $state("");
 
   const DEFAULT_PIPELINE: Record<BatchStyle, string> = { parallel: "article", together: "group", orchestrated: "orchestrated" };
 
@@ -100,6 +101,7 @@
         model,
         variant,
         ...(source === "subjects" ? { subjects } : { bundle, instructions }),
+        ...(sources.trim() ? { sources: sources.split(/\s+/).filter(Boolean) } : {}),
         start,
       });
       for (const err of res.errors) toasts.show(`Skipped: ${err}`);
@@ -187,6 +189,11 @@
     <label class="field">
       {style === "orchestrated" ? "The topic" : "Notes for every article"}
       <textarea rows="3" bind:value={notes} placeholder={style === "orchestrated" ? "Cover the theaters on Broadway in the 1920s: the buildings, their operators, the fires." : "Shared instructions, added to every brief."}></textarea>
+    </label>
+
+    <label class="field">
+      Sources for the agents <span class="hint">optional: library ids or URLs, one a line; URLs are read into the <a href="/library">library</a> first, and every article's agents start from all of them</span>
+      <textarea class="code" rows="3" bind:value={sources} placeholder={"https://www.loc.gov/item/…\nsrc_…"}></textarea>
     </label>
 
     <ModelPicker label="Model" value={model} {variant} inheritLabel="Pipeline's models" inheritRef={null} onchange={(m, v) => ((model = m), (variant = v))} />

@@ -35,6 +35,7 @@
   let pipelineJs = $state<Record<string, any>>({});
   let vocab = $state<Vocabulary>(DEFAULT_VOCABULARY);
   let site = $state("");
+  let sources = $state("");
 
   onMount(async () => {
     models.ensure();
@@ -127,6 +128,7 @@
         subject: { name: title.trim(), ...(kind ? { kind } : {}), ...(address.trim() ? { address: address.trim() } : {}) },
         ...(start === "slug" && slug.trim() ? { slug: slug.trim() } : {}),
         ...(start === "bundle" && seed.trim() ? { seed } : {}),
+        ...(sources.trim() ? { sources: sources.split(/\s+/).filter(Boolean) } : {}),
       } as Parameters<typeof api.createRun>[0]);
       router.go(`/runs/${run.id}`);
     } catch (err) {
@@ -140,7 +142,7 @@
 <div class="page narrow">
   <a class="back small" href="/"><Icon name="back" size={14} /> Articles</a>
   <h1>New article</h1>
-  <p class="muted lead">Name the subject and say what's known. The pipeline's agents research it and write a Decaynet page bundle; for many subjects at once, make a <a href="/batches/new">batch</a>.</p>
+  <p class="muted lead">Any subject: a building, a business, a person, an event, a photograph. Name it and say what's known. The pipeline's agents research it and write a Decaynet page bundle; for many subjects at once, make a <a href="/batches/new">batch</a>.</p>
 
   <form class="card card-pad form" onsubmit={submit}>
     <label class="field">
@@ -155,7 +157,7 @@
 
     <label class="field">
       Subject
-      <input type="text" bind:value={title} placeholder="Palace Theater" required maxlength="200" />
+      <input type="text" bind:value={title} placeholder="Palace Theater · Gary Works · Tom Lee · the 1919 steel strike" required maxlength="200" />
     </label>
     <div class="two">
       <label class="field">
@@ -166,7 +168,7 @@
         </select>
       </label>
       <label class="field">
-        Address
+        Address <span class="hint">a place's, or where the subject was</span>
         <input type="text" bind:value={address} placeholder="791 Broadway, Gary" />
       </label>
     </div>
@@ -205,6 +207,11 @@
         ></textarea>
       {/if}
     </div>
+
+    <label class="field">
+      Sources for the agents <span class="hint">optional: library ids or URLs, one a line; URLs are read into the <a href="/library">library</a> first, and the agents start from all of them</span>
+      <textarea class="code" rows="3" bind:value={sources} placeholder={"https://www.loc.gov/item/…\nsrc_…"}></textarea>
+    </label>
 
     <div class="models">
       <ModelPicker

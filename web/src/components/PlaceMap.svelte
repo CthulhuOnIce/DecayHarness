@@ -76,15 +76,23 @@
         bounds.extend(g.getBounds());
       } catch {}
     }
-    if (!subjectShapes.length && place?.center) {
+    for (const s of place?.linkedShapes ?? []) {
+      try {
+        const g = L.geoJSON(s as GeoJSON.Geometry, { style: { color: "#e0482f", weight: 2, dashArray: "5 4", fillOpacity: 0.15 } });
+        g.bindPopup(`<strong>${esc(place?.via?.target)}</strong><br>${esc(place?.subject.name)} ${esc(place?.via?.predicate?.replace(/_/g, " "))} it`);
+        g.addTo(layer);
+        bounds.extend(g.getBounds());
+      } catch {}
+    }
+    if (!subjectShapes.length && !place?.linkedShapes?.length && place?.center) {
       const ll = L.latLng(place.center[1], place.center[0]);
       L.circleMarker(ll, { radius: 7, color: "#e0482f", weight: 3, fillOpacity: 0.5 })
         .bindPopup(`<strong>${esc(place.subject.name)}</strong><br>${place.source === "geocode" ? `geocoded: ${esc(place.geocode?.label)}` : ""}`)
         .addTo(layer);
       bounds.extend(ll);
     }
-    if (bounds.isValid()) map.fitBounds(bounds.pad(subjectShapes.length ? 2.5 : 0), { maxZoom: 18 });
-    if (!subjectShapes.length && place?.center) map.setView([place.center[1], place.center[0]], 17);
+    if (bounds.isValid()) map.fitBounds(bounds.pad(subjectShapes.length || place?.linkedShapes?.length ? 2.5 : 0), { maxZoom: 18 });
+    if (!subjectShapes.length && !place?.linkedShapes?.length && place?.center) map.setView([place.center[1], place.center[0]], 17);
   }
 
   $effect(() => {
@@ -109,6 +117,7 @@
         {/each}
       </div>
     {/if}
+    {#if place?.via}<p class="small muted note">Placed by its link: {place.via.predicate.replace(/_/g, " ")} <b>{place.via.target}</b> (dashed).</p>{/if}
     {#if place?.notes.length}
       {#each place.notes as n (n)}<p class="small muted note">{n}</p>{/each}
     {/if}

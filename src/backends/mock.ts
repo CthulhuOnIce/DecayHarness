@@ -255,6 +255,17 @@ const PROSE = (name: string) =>
     `## Note on the evidence\n\nThe opening year rests on the directory and the newspaper together; the closing is bracketed by the first directory that omits the building, so it is approximate.[cite:polk-1925]`,
   ].join("\n\n");
 
+const PLACE = new Set(["building", "site", "space", "parcel", "district", "street", "infrastructure", "water", "landform"]);
+
+const OTHER_PROSE = (name: string, kind: string) =>
+  [
+    `**${name}** first appears in the 1925 city directory, the earliest record of the ${kind} found so far.[cite:polk-1925]`,
+    `## What the record shows\n\nThe local newspaper described it in the spring of 1925 and named the people involved; its account agrees with the directory on the date and the address, and adds the circumstances, which the directory does not record.[cite:times-1925] The directory entries of the following years give the same address and the same name, so the identification is consistent across the sources read.[cite:polk-1925]`,
+    `## Later years\n\nLater directories carry the same entry through the 1950s and the 1960s, with small changes in the wording of the listing and, for a few years, a second address.[cite:polk-1925] By 1972 the entry is gone; the directory gives only the year in which it is first missing, so the end is approximate.[cite:polk-1925]`,
+    `## Afterwards\n\nA 1990 newspaper report on the clearance of the street mentions it in passing, as part of what had been there.[cite:news-1990] No other account of its later history has been found, and nothing here should be read as more precise than the directory years allow.`,
+    `## Note on the evidence\n\nThe beginning rests on the directory and the newspaper together; the end is bracketed by the first directory that omits it. Both are approximate, and a fuller account would need the newspaper's own archive for the years in between, which has not been read.[cite:polk-1925]`,
+  ].join("\n\n");
+
 /** The mock writer's bundle: fills the subject pages (or one of them) with a cited article. */
 export function writeMockArticle(dir: string, opts: { round: number; only?: string }) {
   mkdirSync(dir, { recursive: true });
@@ -274,22 +285,33 @@ export function writeMockArticle(dir: string, opts: { round: number; only?: stri
   if (opts.round > 1) sources.push({ key: "news-1990", title: "City clears vacant buildings", kind: "newspaper", publisher: "Example News", published: "1990", url: "https://news.example.com/1990/demolition" });
   const have = new Set((b.sources ?? []).map((s) => s.key));
   b.sources = [...(b.sources ?? []), ...sources.filter((s) => !have.has(s.key))];
-  const body = (name: string) => (opts.round > 1 ? PROSE(name) : PROSE(name).replace(/\[cite:news-1990\]/g, "[cite:polk-1925]"));
+  const prose = (name: string, kind: string) => (PLACE.has(kind) ? PROSE(name) : OTHER_PROSE(name, kind));
+  const body = (name: string, kind: string) => (opts.round > 1 ? prose(name, kind) : prose(name, kind).replace(/\[cite:news-1990\]/g, "[cite:polk-1925]"));
   for (const p of b.pages) {
     if (opts.only && String(p.name).toLowerCase() !== opts.only.toLowerCase()) continue;
     const name = String(p.name ?? "Example Building");
     p.kind ??= "building";
-    p.summary = `${p.kind === "building" ? "Commercial building" : "Subject"} that opened in 1925, stood vacant from the 1970s and was demolished in 1990.`;
+    const kind = String(p.kind);
+    const place = PLACE.has(kind);
+    p.summary = place
+      ? `${kind === "building" ? "Commercial building" : "Place"} that opened in 1925, stood vacant from the 1970s and was demolished in 1990.`
+      : kind === "event"
+        ? "Event of 1925 reported in the local newspaper."
+        : kind === "person"
+          ? "Resident listed in the city directories from 1925."
+          : `${kind[0]!.toUpperCase()}${kind.slice(1)} listed in the city directories from 1925 to 1972.`;
     p.from = "1925";
-    p.until = "1990";
-    p.article = { body: body(name), status: "draft" };
-    p.conditions = [
-      { status: "active", from: "1925", until: "1972", source: "polk-1925" },
-      { status: "vacant", from: "1972", until: "1990", confidence: "approximate", source: "polk-1925" },
-      { status: "demolished", from: "1990", source: opts.round > 1 ? "news-1990" : "polk-1925" },
-    ];
+    p.until = place ? "1990" : kind === "event" ? "1925" : kind === "person" ? undefined : "1972";
+    if (p.until === undefined) delete p.until;
+    p.article = { body: body(name, kind), status: "draft" };
+    if (place)
+      p.conditions = [
+        { status: "active", from: "1925", until: "1972", source: "polk-1925" },
+        { status: "vacant", from: "1972", until: "1990", confidence: "approximate", source: "polk-1925" },
+        { status: "demolished", from: "1990", source: opts.round > 1 ? "news-1990" : "polk-1925" },
+      ];
     p.names = [{ name, type: "official", from: "1925", source: "polk-1925" }];
-    p.facts = [{ key: "floors", value: 3, source: "polk-1925" }];
+    if (kind === "building") p.facts = [{ key: "floors", value: 3, source: "polk-1925" }];
     p.banners = ["researched-by-agent"];
   }
   writeFileSync(file, JSON.stringify(b, null, 2) + "\n");
