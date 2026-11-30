@@ -271,6 +271,15 @@ export function createApp(engine: Engine, opts: AppOptions) {
     return c.json(await buildPlace({ site: engine.settings.get().decaynetUrl ?? null, bundle, at: b.at }));
   });
 
+  // Edit a page's details: { page?: index | name, name?, summary?, from?, until?, kind?, status?,
+  // names?: [...], conditions?: [...], addresses?, facts?, links?, tags?, keepOldName?, replaceEdited?, note? }
+  api.patch("/runs/:id/page", async (c) => {
+    const b = await c.req.json<Record<string, unknown>>();
+    const { keepOldName, replaceEdited, note, ...patch } = b;
+    const res = engine.editPage(c.req.param("id"), patch, { keepOldName: keepOldName !== false, replaceEdited: replaceEdited !== false, note: typeof note === "string" ? note : undefined });
+    return c.json({ changed: res.changed, notes: res.notes, run: res.run });
+  });
+
   api.put("/runs/:id/article", async (c) => {
     const b = await c.req.json<{ bundle?: string; images?: string; note?: string }>();
     return c.json(engine.saveArticle(c.req.param("id"), b, b.note));

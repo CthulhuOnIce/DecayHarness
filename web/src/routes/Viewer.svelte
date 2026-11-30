@@ -7,6 +7,8 @@
   import { onMount } from "svelte";
   import ArticleView from "../components/ArticleView.svelte";
   import CheckReport from "../components/CheckReport.svelte";
+  import PageEditor from "../components/PageEditor.svelte";
+  import { type ApplyOptions, type PageForm, applyPageEdit } from "$core/edit";
   import Icon from "../components/Icon.svelte";
   import { api } from "../lib/api";
   import { router } from "../lib/router.svelte";
@@ -22,6 +24,25 @@
   let dragging = $state(false);
   let showSource = $state(false);
   let loadingSlug = $state(false);
+  let editing = $state(false);
+  function applyEdit(index: number, form: PageForm, opts: ApplyOptions) {
+    try {
+      const res = applyPageEdit(parsed!.bundle!, index, form, opts);
+      text = JSON.stringify(res.bundle, null, 2);
+      editing = false;
+      toasts.show(`Changed ${res.changed.join(", ")}.${res.notes.length ? ` ${res.notes.join(" ")}` : ""} Download it to keep it.`);
+    } catch (err) {
+      toasts.error(err);
+    }
+  }
+  function download() {
+    const a = document.createElement("a");
+    const name = (parsed?.bundle?.pages[0]?.slug as string | undefined) ?? "bundle";
+    a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    a.download = `${name}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
 
   onMount(() => {
     api.vocabulary().then((v) => (vocab = v), () => {});
@@ -110,6 +131,8 @@
   <div class="head row wrap">
     <h1 class="grow">Viewer</h1>
     {#if parsed?.bundle?.pages.length}
+      {#if !editing}<button class="btn sm" onclick={() => (editing = true)}><Icon name="edit" size={14} /> Edit details</button>{/if}
+      <button class="btn sm" onclick={download}><Icon name="file" size={14} /> Download</button>
       <button class="btn sm" onclick={rewrite} title="Start a batch that rewrites each page of this bundle"><Icon name="repeat" size={14} /> Rewrite these pages</button>
     {/if}
   </div>
@@ -151,7 +174,11 @@
       </div>
       <CheckReport {report} />
     </div>
-    <ArticleView bundle={text} {images} {place} site={site || null} vocabulary={vocab} />
+    {#if editing}
+      <PageEditor bundle={text} vocabulary={vocab} onsave={applyEdit} oncancel={() => (editing = false)} />
+    {:else}
+      <ArticleView bundle={text} {images} {place} site={site || null} vocabulary={vocab} />
+    {/if}
   {/if}
 </div>
 

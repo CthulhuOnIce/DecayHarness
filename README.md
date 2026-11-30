@@ -110,6 +110,16 @@ with numbered footnotes and a contents box, an infobox with the footprint
 among the site's pages, facts, the condition and name timelines and links,
 then images and references. Pick any revision to read it as it was.
 
+**Editing details.** *Edit details* on the Article tab (and in the Viewer) edits
+the page's name, kind, summary, lifespan and status and its timelines (names,
+conditions, addresses, facts, links, tags): add, remove, reorder or sort rows,
+with dates checked as you type and a live check of the page. A save is a
+revision the agents see. Renaming keeps the old name as a historic one; for a
+page that already exists on the site, the edited sections go in `replace`, so
+the import sets them exactly instead of adding to the site's (Decaynet keeps a
+matched page's own name otherwise). The same edit is `PATCH /api/runs/:id/page`
+and the MCP tool `edit_article`.
+
 **The bundle.** The check (what passes, what doesn't and where:
 `pages[0].conditions[2]`), every revision, the files themselves, editable by
 hand (a saved edit is a revision too), and downloads.
@@ -278,6 +288,7 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 |---|---|
 | `status`, `list_pipelines`, `vocabulary`, `settings` | what's going on; change runs at once, the site, the default model, the cost cap |
 | `start_article`, `start_batch`, `list_articles`, `get_article`, `list_batches`, `batch_status` | start and follow work (`get_article` can include the bundle) |
+| `edit_article` | change a page's name, summary, lifespan, status or timelines by hand |
 | `run_action`, `batch_action` | start, start now, pause, interrupt, resume, cancel; start, cancel or re-run a batch |
 | `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it |
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
@@ -332,7 +343,7 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
-`GET /api/library/:id`, `GET /api/cache`, `POST /api/cache/clear`, and the
+`GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`, and the
 MCP endpoint `POST /mcp`.
 
 ## Architecture

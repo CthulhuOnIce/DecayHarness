@@ -24,6 +24,9 @@ const B = (description: string) => ({ type: "boolean", description });
 const obj = (properties: Record<string, object>, required: string[] = []) => ({ type: "object", properties, required });
 const RO = { readOnlyHint: true };
 
+const DATED = { from: { type: "string" }, until: { type: "string" }, confidence: { type: "string" }, source: { type: "string", description: "A source's key in the bundle" } };
+const rows = (props: Record<string, object>, what: string) => ({ type: "array", items: { type: "object", properties: { ...props, ...DATED } }, description: `${what}: the whole timeline (it replaces the current one)` });
+
 export const CONTROL_TOOLS: McpServerDef["tools"] = [
   { name: "status", description: "What DecayHarness is doing: runs by status, what's waiting on a person, the library and the cache, the Decaynet site and limits.", inputSchema: obj({}), annotations: RO },
   { name: "list_pipelines", description: "The pipelines articles can run, with their descriptions.", inputSchema: obj({}), annotations: RO },
@@ -76,6 +79,35 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
         model: S("provider/model for its agents"),
       },
       ["name"],
+    ),
+  },
+  {
+    name: "edit_article",
+    description:
+      "Edit a page's details by hand: its name, kind, summary, lifespan (from/until), article status, and its timelines (names, conditions, addresses, facts, links, tags). " +
+      "Only the fields you give change; a list replaces that timeline. Saved as a revision the agents see. For a page that exists on the site, edited sections are marked to replace the site's on import.",
+    inputSchema: obj(
+      {
+        run: S("Run id"),
+        page: S("Which page of the bundle: its index (0 is the subject) or name; default the first"),
+        name: S("The page's name now"),
+        kind: S("A page kind id"),
+        summary: S("One line"),
+        from: S("When it began (Built / Founded / Born / Began…): 1925, 1920s, c. 1925"),
+        until: S("When it ended; '' to clear"),
+        confidence: S("Of the lifespan: confirmed, probable, approximate, speculative, disputed"),
+        event_type: S("For an event"),
+        status: S("Article status: draft, needs_review…"),
+        names: rows({ name: { type: "string" }, type: { type: "string", description: "official, common, historic, alternate, nickname, misspelling" } }, "Names"),
+        conditions: rows({ status: { type: "string", description: "A condition id" }, description: { type: "string" } }, "Conditions"),
+        addresses: rows({ raw: { type: "string" } }, "Addresses"),
+        facts: rows({ key: { type: "string" }, value: { type: "string" } }, "Facts"),
+        links: rows({ predicate: { type: "string" }, target: { type: "string" }, direction: { type: "string", enum: ["out", "in"] }, target_kind: { type: "string" } }, "Links"),
+        tags: { type: "array", items: { type: "string" } },
+        keep_old_name: B("When renaming, keep the old name as a historic name (default true)"),
+        note: S("What you changed (shown on the revision)"),
+      },
+      ["run"],
     ),
   },
   { name: "batch_status", description: "A batch: every article's status and check, and what the export would hold.", inputSchema: obj({ batch: S("Batch id") }, ["batch"]), annotations: RO },
@@ -261,6 +293,14 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
           start: a.queue !== true,
         });
         return j({ batch: res.batch.id, name: res.batch.name, style, runs: res.runs.map(short), skipped: res.errors });
+      }
+      case "edit_article": {
+        const { run: id, keep_old_name, note, ...fields } = a;
+        const res = engine.editPage(run(id).id, fields, { keepOldName: keep_old_name !== false, note: str(note) || undefined });
+        if (!res.changed.length) return "Nothing changed.";
+        const f = engine.articleFiles(res.run);
+        const r = await engine.checkRun(res.run, engine.rulesFor(pipelineOf(res.run)), f);
+        return [`Changed ${res.changed.join(", ")}; saved as revision ${engine.store.revision(res.run.id)?.n}.`, ...res.notes, "", formatReport(r, { max: 20 })].join("\n");
       }
       case "list_batches":
         return j(

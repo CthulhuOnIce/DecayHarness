@@ -14,6 +14,7 @@ import type { AgentBackend } from "../backends/types";
 import { type Bundle, type BundleSource, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
 import { parseImageDoc } from "../core/imagedoc";
+import { type ApplyOptions, type EditSection, type PageForm, applyPageEdit, pageForm, pageIndex, patchForm } from "../core/edit";
 import {
   type AgentStage,
   type CheckStage,
@@ -2239,6 +2240,27 @@ export class Engine {
     if (files.images !== undefined) writeFileSync(join(run.workspace, IMAGES_FILE), files.images.trim() ? files.images.trim() + "\n" : "");
     this.snapshotRevision(run, note?.trim() || "Edited by hand", "human", null);
     return this.mustRun(runId);
+  }
+
+  /**
+   * A person edits a page's details (identity and timelines): applied to the
+   * article as it is now and kept as a revision, which the agents see.
+   */
+  editPage(runId: string, patch: Record<string, unknown> | PageForm, opts: ApplyOptions & { note?: string } = {}): { run: Run; changed: EditSection[]; notes: string[] } {
+    const run = this.mustRun(runId);
+    if (!run.workspace) throw new Error("the run hasn't started, so it has no article to edit yet");
+    const files = readArticle(run.workspace);
+    const parsed = parseBundleText(files.bundle);
+    if (!parsed.bundle) throw new Error(`bundle.json is ${parsed.error}; fix it in the Bundle tab first`);
+    const i = pageIndex(parsed.bundle, (patch as Record<string, unknown>).page);
+    const { page: _, ...fields } = patch as Record<string, unknown>;
+    const form = patchForm(pageForm(parsed.bundle.pages[i]!), fields);
+    const res = applyPageEdit(parsed.bundle, i, form, opts);
+    if (!res.changed.length) return { run, changed: [], notes: ["Nothing changed."] };
+    const name = pageName(res.bundle.pages[i]!);
+    this.saveArticle(runId, { bundle: JSON.stringify(res.bundle, null, 2) }, opts.note?.trim() || `Edited ${name}: ${res.changed.join(", ")}`);
+    if (res.notes.length) this.log(runId, { kind: "system", body: res.notes.join(" ") });
+    return { run: this.mustRun(runId), ...res };
   }
 
   /**

@@ -6,6 +6,9 @@
   import AskCard from "../components/AskCard.svelte";
   import ArticleView from "../components/ArticleView.svelte";
   import BundleTab from "../components/BundleTab.svelte";
+  import PageEditor from "../components/PageEditor.svelte";
+  import { DEFAULT_VOCABULARY, type Vocabulary } from "$core/vocabulary";
+  import type { ApplyOptions, PageForm } from "$core/edit";
   import Icon from "../components/Icon.svelte";
   import QueuedEditor from "../components/QueuedEditor.svelte";
   import type { LiveInfo } from "../components/StageNode.svelte";
@@ -35,6 +38,24 @@
   let site = $state<string | null>(null);
   let loadingArticle = false;
   let articleStale = $state(true);
+  let editing = $state(false);
+  let saving = $state(false);
+  let vocab = $state<Vocabulary>(DEFAULT_VOCABULARY);
+  async function startEditing() {
+    vocab = await api.vocabulary().catch(() => DEFAULT_VOCABULARY);
+    editing = true;
+  }
+  async function saveDetails(index: number, form: PageForm, opts: ApplyOptions, note: string) {
+    saving = true;
+    const res = await attempt(() => api.editPage(id, { page: index, ...form, keepOldName: opts.keepOldName, replaceEdited: opts.replaceEdited, note }));
+    saving = false;
+    if (res) {
+      toasts.show(res.changed.length ? `Saved ${res.changed.join(", ")} as a new revision.${res.notes.length ? ` ${res.notes.join(" ")}` : ""}` : "Nothing changed.");
+      editing = false;
+      articleStale = true;
+      void loadArticle();
+    }
+  }
   let comment = $state("");
   let posting = $state(false);
   let menu = $state(false);
@@ -455,9 +476,17 @@
               <button class="chip" onclick={() => setTab("bundle")}><span class="badge {files.report.ok ? 'succeeded' : 'failed'}">{files.report.ok ? "passes" : "fails"}</span> {files.report.counts.blocker + files.report.counts.major} serious · {files.report.counts.minor} minor</button>
             {/if}
             <span class="grow"></span>
-            {#if run.workspace}<button class="btn ghost sm" onclick={replace} title="Place the subject again from the bundle as it is now">Refresh the map</button>{/if}
+            {#if run.workspace && !editing}<button class="btn ghost sm" onclick={replace} title="Place the subject again from the bundle as it is now">Refresh the map</button>{/if}
+            {#if files.source === "folder" && rev === undefined && !editing}
+              <button class="btn sm" onclick={startEditing} title="Edit the name, summary, lifespan and timelines"><Icon name="edit" size={14} /> Edit details</button>
+            {/if}
           </div>
-          <ArticleView bundle={files.bundle} images={files.images} {place} site={site || null} />
+          {#if editing}
+            {#if run.status === "running"}<p class="small muted">An agent is working on this article: your edit becomes a revision it sees on its next turn.</p>{/if}
+            <PageEditor bundle={files.bundle} vocabulary={vocab} busy={saving} onsave={saveDetails} oncancel={() => (editing = false)} />
+          {:else}
+            <ArticleView bundle={files.bundle} images={files.images} {place} site={site || null} />
+          {/if}
         {/if}
       {:else if tab === "bundle"}
         <BundleTab {run} {files} revisions={d.revisions} bind:rev onsaved={load} />

@@ -118,6 +118,7 @@ export const api = {
     call<Run>(`/runs/${id}`, { method: "PATCH", json: patch }),
   article: (id: string, rev?: number) => call<ArticleFiles>(`/runs/${id}/article${rev !== undefined ? `?rev=${rev}` : ""}`),
   saveArticle: (id: string, b: { bundle?: string; images?: string; note?: string }) => call<Run>(`/runs/${id}/article`, { method: "PUT", json: b }),
+  editPage: (id: string, b: Record<string, unknown>) => call<{ changed: string[]; notes: string[]; run: Run }>(`/runs/${id}/page`, { method: "PATCH", json: b }),
   place: (id: string, refresh = false) => call<Place | null>(`/runs/${id}/place${refresh ? "?refresh=1" : ""}`),
   placeFor: (bundle: unknown) => call<Place>("/place", { method: "POST", json: { bundle } }),
   check: (bundle: unknown, images?: string) => call<Omit<CheckReport, "bundle">>("/check", { method: "POST", json: { bundle, images } }),
