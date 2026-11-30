@@ -1,0 +1,70 @@
+import type { PermissionRule } from "../core/schema";
+import type { ActivityKind, ModelOption, SessionState } from "../core/types";
+
+export interface SessionSpec {
+  runId: string;
+  stage: string;
+  title: string;
+  directory: string;
+  permissions: PermissionRule[];
+  agent?: string;
+  /** provider/model */
+  model?: string;
+  variant?: string;
+}
+
+export interface TurnResult {
+  /** False when the agent run failed (provider error, crash). */
+  ok: boolean;
+  error?: string;
+  /** The agent's final assistant text for this turn. */
+  lastText: string;
+}
+
+export interface BackendHooks {
+  /** A condensed event worth keeping (tool call, finished text block...). */
+  activity(a: {
+    runId: string;
+    stage: string;
+    sessionId: string;
+    kind: ActivityKind;
+    title?: string | null;
+    body: string;
+    data?: Record<string, unknown> | null;
+  }): void;
+  /** Streaming token text; shown live, not stored. */
+  delta(d: { runId: string; stage: string; sessionId: string; kind: "text" | "reasoning"; text: string }): void;
+  /** Session discovered or changed (including sub-agents). */
+  session(s: {
+    sessionId: string;
+    runId: string;
+    stage: string;
+    parentId?: string | null;
+    title?: string;
+    state?: SessionState;
+    costUsd?: number;
+    tokens?: number;
+  }): void;
+  /** An agent wants permission for something its rules leave as "ask". */
+  permission(p: { runId: string; stage: string; sessionId: string; requestId: string; action: string; resources: string[] }): void;
+  /** Which run/stage a known session (or sub-agent) belongs to. */
+  owner?(sessionId: string): { runId: string; stage: string } | undefined;
+  /** Gauntlet tool call (used by backends that don't go through MCP, e.g. the mock). */
+  tool(runId: string, name: string, args: Record<string, unknown>): Promise<string>;
+}
+
+export interface AgentBackend {
+  readonly name: string;
+  connect(hooks: BackendHooks): Promise<void>;
+  close(): Promise<void>;
+  createSession(spec: SessionSpec): Promise<string>;
+  /** Send `text` and resolve once the session is idle again. */
+  turn(sessionId: string, text: string, signal: AbortSignal): Promise<TurnResult>;
+  interrupt(sessionId: string): Promise<void>;
+  /** Make the Gauntlet MCP tools available to sessions in `directory`. */
+  attachTools(directory: string, mcpUrl: string): Promise<void>;
+  detachTools(directory: string): Promise<void>;
+  replyPermission(sessionId: string, requestId: string, reply: "allow" | "deny"): Promise<void>;
+  /** Models the backend can run, and its own default. */
+  listModels?(): Promise<{ models: ModelOption[]; opencodeDefault: string | null }>;
+}

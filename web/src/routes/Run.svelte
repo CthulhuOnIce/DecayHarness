@@ -1,0 +1,825 @@
+<script lang="ts">
+  import type { RunDetail } from "$core/types";
+  import { loadPipeline } from "$core/yamlio";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import AgentsPanel from "../components/AgentsPanel.svelte";
+  import AskCard from "../components/AskCard.svelte";
+  import DiffView from "../components/DiffView.svelte";
+  import Icon from "../components/Icon.svelte";
+  import QueuedEditor from "../components/QueuedEditor.svelte";
+  import type { LiveInfo } from "../components/StageNode.svelte";
+  import Timeline from "../components/Timeline.svelte";
+  import { type DiffSummary, api } from "../lib/api";
+  import { ago, duration, outcomeClass, usd } from "../lib/format";
+  import { stageOrder, toGraph } from "../lib/graph-model";
+  import { live } from "../lib/live.svelte";
+  import { router } from "../lib/router.svelte";
+  import { copyText } from "../lib/clipboard";
+  import { attempt, toasts } from "../lib/toast.svelte";
+
+  let { id, initialTab }: { id: string; initialTab?: string } = $props();
+
+  type Tab = "conversation" | "agents" | "graph" | "files";
+  let d = $state<RunDetail | null>(null);
+  let notFound = $state(false);
+  const startTab = untrack(() => initialTab);
+  let tab = $state<Tab>((["conversation", "agents", "graph", "files"].includes(startTab ?? "") ? startTab : "conversation") as Tab);
+  let focus = $state<string | null>(null);
+  let diff = $state<DiffSummary | null>(null);
+  let comment = $state("");
+  let posting = $state(false);
+  let menu = $state(false);
+  let exportMenu = $state(false);
+
+  async function copyMarkdown() {
+    exportMenu = false;
+    try {
+      const res = await fetch(`/api/runs/${id}/export.md`);
+      if (!res.ok) throw new Error(`export failed (${res.status})`);
+      toasts.show((await copyText(await res.text())) ? "Conversation copied as markdown." : "Couldn't copy. Use Download instead.");
+    } catch (err) {
+      toasts.error(err);
+    }
+  }
+  let now = $state(Date.now());
+
+  const run = $derived(d?.run);
+  const graph = $derived(run ? toGraph(loadPipeline(run.pipelineYaml).doc.toJS()) : toGraph({}));
+  const order = $derived(stageOrder(graph));
+  const active = $derived(run && (run.status === "running" || run.status === "waiting" || run.status === "paused"));
+  const openAsks = $derived(d?.asks.filter((a) => !a.resolved) ?? []);
+  const plan = $derived(d ? [...d.log].reverse().find((e) => e.kind === "plan") : undefined);
+  let showPlan = $state(false);
+  const loops = $derived(Object.entries(run?.meta?.loops ?? {}).filter(([, l]) => l.items.length));
+  let showItems = $state(true);
+  const currentStage = $derived(run && active ? run.stage : null);
+  const mergeInfo = $derived(run?.meta?.merge);
+  let starting = $state(false);
+  async function startNow() {
+    starting = true;
+    await attempt(() => api.startRun(id), "Started.");
+    starting = false;
+  }
+
+  const liveInfo = $derived.by(() => {
+    const m: Record<string, LiveInfo> = {};
+    if (!d) return m;
+    for (const s of graph.stages) {
+      const vs = d.visits.filter((v) => v.stage === s.id);
+      const last = [...vs].reverse().find((v) => v.outcome);
+      const visits = vs.filter((v) => v.outcome).length;
+      const ls = run?.meta?.loops?.[s.id];
+      m[s.id] = {
+        current: currentStage === s.id,
+        visits,
+        used: visits - (run?.meta?.visitBase?.[s.id] ?? 0),
+        last: last?.outcome ?? null,
+        ...(ls ? { progress: `${ls.items.filter((i) => i.status === "done").length}/${ls.items.length}` } : {}),
+      };
+    }
+    if (run && !active && run.stage) m[run.stage] = { ...m[run.stage], last: run.status === "succeeded" ? "success" : run.status };
+    return m;
+  });
+  const edgeCounts = $derived.by(() => {
+    const c: Record<string, number> = {};
+    for (const e of d?.log ?? []) if (e.kind === "transition" && e.stage && e.outcome) c[`${e.stage}:${e.outcome}`] = (c[`${e.stage}:${e.outcome}`] ?? 0) + 1;
+    return c;
+  });
+  const forceOptions = $derived(currentStage ? Object.keys(graph.stages.find((s) => s.id === currentStage)?.on ?? {}) : []);
+
+  async function load() {
+    try {
+      d = await api.run(id);
+    } catch (err) {
+      if (/not found/i.test(String(err))) notFound = true;
+      else toasts.error(err);
+    }
+  }
+  async function loadDiff() {
+    diff = await api.diff(id).catch(() => null);
+  }
+
+  onMount(() => {
+    void load();
+    const t = setInterval(() => (now = Date.now()), 15_000);
+    return () => clearInterval(t);
+  });
+
+  const offLive = live.subscribe((e) => {
+    if (!d) return;
+    switch (e.type) {
+      case "run":
+        if (e.run.id === id) d.run = e.run;
+        break;
+      case "log":
+        if (e.entry.runId === id && !d.log.some((x) => x.id === e.entry.id)) {
+          d.log.push(e.entry);
+          if (e.entry.kind === "commit" && tab === "files") void loadDiff();
+        }
+        break;
+      case "visit":
+        if (e.visit.runId === id) {
+          const i = d.visits.findIndex((v) => v.id === e.visit.id);
+          if (i >= 0) d.visits[i] = e.visit;
+          else d.visits.push(e.visit);
+        }
+        break;
+      case "session":
+        if (e.session.runId === id) {
+          const i = d.sessions.findIndex((s) => s.sessionId === e.session.sessionId);
+          if (i >= 0) d.sessions[i] = e.session;
+          else d.sessions.push(e.session);
+        }
+        break;
+      case "ask":
+        if (e.ask.runId === id) {
+          const i = d.asks.findIndex((a) => a.id === e.ask.id);
+          if (i >= 0) d.asks[i] = e.ask;
+          else d.asks.push(e.ask);
+        }
+        break;
+    }
+  });
+  const offRe = live.onReconnect(load);
+  onDestroy(() => {
+    offLive();
+    offRe();
+  });
+
+  $effect(() => {
+    if (tab === "files" && !diff) void loadDiff();
+  });
+
+  async function jumpToAsk() {
+    setTab("conversation");
+    await tick();
+    document.getElementById(`ask-${openAsks[0]?.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function setTab(t: Tab) {
+    tab = t;
+    const url = new URL(location.href);
+    url.searchParams.set("tab", t);
+    history.replaceState(null, "", url);
+  }
+
+  async function postComment(e: SubmitEvent) {
+    e.preventDefault();
+    if (!comment.trim()) return;
+    posting = true;
+    if (await attempt(() => api.comment(id, comment.trim()))) comment = "";
+    posting = false;
+  }
+
+  async function force(outcome: string) {
+    menu = false;
+    const why = prompt(`End "${currentStage}" with outcome "${outcome}". Comment for the PR log:`, "");
+    if (why === null) return;
+    await attempt(() => api.force(id, outcome, why), `Forced ${outcome}.`);
+  }
+
+  async function del() {
+    if (!run || !confirm("Delete this run and its worktree? The branch is kept.")) return;
+    if (await attempt(() => api.deleteRun(id), "Run deleted.")) router.go("/");
+  }
+
+  async function copy(text: string) {
+    toasts.show((await copyText(text)) ? "Copied." : "Couldn't copy; select the text instead.");
+  }
+</script>
+
+{#if notFound}
+  <div class="page empty"><h1>Run not found</h1><p><a href="/">Back to runs</a></p></div>
+{:else if !d || !run}
+  <div class="page empty"><div class="spinner" style="margin:auto"></div></div>
+{:else}
+  <div class="page">
+    {#if run.kind === "merge"}
+      <a class="back small" href="/merges"><Icon name="back" size={14} /> Merges</a>
+    {:else if run.sequenceId}
+      <a class="back small" href="/sequences/{run.sequenceId}"><Icon name="back" size={14} /> Sequence</a>
+    {:else}
+      <a class="back small" href="/"><Icon name="back" size={14} /> Runs</a>
+    {/if}
+    <header class="head">
+      <div class="title-row">
+        <h1 class="grow">{run.title}</h1>
+        <div class="controls row">
+          <div class="menu-wrap">
+            <button class="btn sm" onclick={() => (exportMenu = !exportMenu)} aria-expanded={exportMenu} title="Export the PR conversation as markdown">
+              <Icon name="file" size={14} /><span class="hide-sm">Export</span>
+            </button>
+            {#if exportMenu}
+              <div class="menu card">
+                <a href="/api/runs/{id}/export.md" download onclick={() => (exportMenu = false)}><Icon name="file" size={14} /> Download .md</a>
+                <a href="/api/runs/{id}/export.md?diff=1" download onclick={() => (exportMenu = false)}><Icon name="code" size={14} /> Download .md with diff</a>
+                <button onclick={copyMarkdown}><Icon name="copy" size={14} /> Copy as markdown</button>
+                <a href="/api/runs/{id}/export.md?inline=1" target="_blank" rel="noopener" onclick={() => (exportMenu = false)}><Icon name="eye" size={14} /> Open as text</a>
+              </div>
+            {/if}
+          </div>
+          {#if run.status === "running" || run.status === "waiting"}
+            <button class="btn sm" onclick={() => attempt(() => api.pause(id), "Will pause after this stage.")} title="Pause after the current stage"><Icon name="pause" size={14} /><span class="hide-sm">Pause</span></button>
+          {:else if run.status === "paused"}
+            <button class="btn sm primary" onclick={() => attempt(() => api.resume(id))}><Icon name="play" size={14} /> Resume</button>
+          {/if}
+          {#if run.status === "queued"}
+            <button class="btn sm primary" disabled={starting} onclick={startNow}><Icon name="play" size={14} /> Start</button>
+            <button class="btn sm ghost danger" onclick={() => confirm("Cancel this run?") && attempt(() => api.cancel(id), "Cancelled.")} title="Cancel" aria-label="Cancel run"><Icon name="stop" size={14} /></button>
+          {:else if active}
+            <div class="menu-wrap">
+              <button class="btn sm icon" onclick={() => (menu = !menu)} aria-label="More actions" aria-expanded={menu}><Icon name="dots" /></button>
+              {#if menu}
+                <div class="menu card">
+                  {#if run.status !== "paused"}
+                    <button onclick={() => ((menu = false), attempt(() => api.pause(id, true), "Interrupted; the stage re-runs on resume."))}><Icon name="pause" size={14} /> Interrupt now</button>
+                  {/if}
+                  {#if forceOptions.length}
+                    <div class="menu-label">Force outcome of {currentStage}</div>
+                    {#each forceOptions as o}<button onclick={() => force(o)}><span class="badge {outcomeClass(o)}">{o}</span></button>{/each}
+                  {/if}
+                  <button class="danger" onclick={() => ((menu = false), confirm("Cancel this run?") && attempt(() => api.cancel(id), "Cancelled."))}><Icon name="stop" size={14} /> Cancel run</button>
+                </div>
+              {/if}
+            </div>
+          {:else}
+            {#if run.branch && run.kind !== "merge"}<a class="btn sm" href="/merges/new?run={run.id}" title="Merge this run's branch (with others)"><Icon name="branch" size={14} /><span class="hide-sm">Merge</span></a>{/if}
+            <button class="btn sm ghost danger" onclick={del} title="Delete run" aria-label="Delete run"><Icon name="trash" size={14} /></button>
+          {/if}
+        </div>
+      </div>
+      <div class="meta row wrap small">
+        <span class="badge {run.status}"><span class="dot {run.status === 'running' ? 'running' : run.status}"></span>{run.status}</span>
+        <span class="muted">{run.pipelineName}</span>
+        {#if run.branch}
+          <button class="chip" onclick={() => copy(run.branch!)} title="Copy branch name"><Icon name="branch" size={13} /> <code>{run.branch}</code></button>
+        {/if}
+        <span class="muted">{run.steps} steps</span>
+        {#if run.costUsd}<span class="muted">{usd(run.costUsd)}</span>{/if}
+        <span class="muted" title={new Date(run.created).toLocaleString()}>{run.status === "queued" ? `queued ${ago(run.created, now)}` : active ? `started ${ago(run.created, now)}` : `took ${duration(run.updated - run.created)}`}</span>
+      </div>
+      {#if run.error}<div class="err small"><Icon name="warn" size={14} /> {run.error}</div>{/if}
+      {#if run.status === "queued"}
+        <div class="queued-note small">
+          <Icon name="pause" size={14} />
+          <span class="grow">
+            {#if run.sequenceId}
+              Queued in a <a href="/sequences/{run.sequenceId}">sequence</a> (phase {(run.phase ?? 0) + 1}). It starts with its phase, branching from <code>{run.baseRef}</code> as it is then; start it now to branch from the current state.
+            {:else}
+              Queued. Nothing has been created yet: the worktree and branch are made from <code>{run.baseRef ?? "the pipeline's base"}</code> when you start it.
+            {/if}
+          </span>
+        </div>
+        <QueuedEditor {run} status={d.pipelineStatus} onsaved={load} />
+      {:else if run.sequenceId && run.kind !== "merge"}
+        <a class="seq-link small" href="/sequences/{run.sequenceId}"><Icon name="layout" size={14} /> Part of a sequence, phase {(run.phase ?? 0) + 1} →</a>
+      {/if}
+      {#if mergeInfo}
+        <div class="merge-info card small">
+          <div class="row wrap">
+            <Icon name="branch" size={14} />
+            <span>Merging into <code>{mergeInfo.target}</code> in <code>{run.repo}</code></span>
+            {#if run.sequenceId}<a href="/sequences/{run.sequenceId}">· sequence</a>{/if}
+          </div>
+          <ol class="branches">
+            {#each mergeInfo.branches as b}
+              <li>
+                {#if b.runId}<a href="/runs/{b.runId}">{b.title}</a>{:else}{b.title}{/if}
+                <code class="muted">{b.branch}</code>
+                {#if mergeInfo.merged?.includes(b.branch)}<span class="badge succeeded">merged</span>{:else if mergeInfo.missing?.includes(b.branch)}<span class="badge failed">missing</span>{/if}
+              </li>
+            {/each}
+          </ol>
+          {#if mergeInfo.rollback}
+            <div class="row wrap">
+              <span class="muted">To undo:</span>
+              <button class="chip" onclick={() => copy(`git -C ${run.repo} reset --hard ${mergeInfo.rollback}`)} title="Copy the command">
+                <Icon name="copy" size={12} /> <code>git reset --hard {mergeInfo.rollback.slice(0, 10)}</code>
+              </button>
+            </div>
+          {/if}
+          {#if mergeInfo.push === "upstream" && !mergeInfo.pushed}<div class="muted">Pushes <code>{mergeInfo.target}</code> upstream when it succeeds.</div>{/if}
+          {#if mergeInfo.pushed}
+            <div class:err-text={!mergeInfo.pushed.ok}>
+              {#if mergeInfo.pushed.ok}
+                Pushed <code>{mergeInfo.pushed.branch}</code> to {mergeInfo.pushed.remote}{mergeInfo.pushed.fallback ? ` (the remote rejected ${mergeInfo.target}, so it went to a new branch)` : ""}.
+              {:else}
+                Push failed: {mergeInfo.pushed.message}
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if d.merge}
+        <a class="merged-banner small" class:pending={!d.merge.applied} href={d.merge.via === "run" ? `/runs/${d.merge.mergeId}` : `/merges/${d.merge.mergeId}`}>
+          <Icon name="branch" size={14} />
+          {#if d.merge.applied}Merged into <code>{d.merge.target}</code> {ago(d.merge.when, now)}. Review the merge →{:else}Included in a merge into <code>{d.merge.target}</code> that hasn't been applied yet →{/if}
+        </a>
+      {/if}
+    </header>
+
+    {#if openAsks.length}
+      <button class="jump" onclick={jumpToAsk}>
+        <Icon name={openAsks[0].kind === "gate" ? "gate" : openAsks[0].kind === "question" ? "question" : openAsks[0].kind === "workspace" ? "branch" : "warn"} size={16} />
+        <span class="grow ellipsis">
+          {openAsks[0].kind === "gate" ? "Waiting for your approval" : openAsks[0].kind === "question" ? "An agent is asking you something" : openAsks[0].kind === "workspace" ? "The merge needs you before it can start" : "An agent needs permission"}{openAsks.length > 1 ? ` (+${openAsks.length - 1} more)` : ""}
+        </span>
+        <span class="go">Answer ↓</span>
+      </button>
+    {/if}
+
+    <nav class="strip" aria-label="Stages">
+      {#each order as sid, i (sid)}
+        {@const s = graph.stages.find((x) => x.id === sid)!}
+        {@const li = liveInfo[sid]}
+        {#if i > 0}<span class="sep" aria-hidden="true"></span>{/if}
+        <button
+          class="chip-stage {outcomeClass(li?.last)}"
+          class:current={li?.current}
+          class:idle={!li?.visits && !li?.current}
+          onclick={() => {
+            focus = sid;
+            setTab(s.type === "agent" || s.type === "command" ? "agents" : "graph");
+          }}
+          title="{s.title}: {li?.visits ?? 0} runs{li?.last ? `, last ${li.last}` : ''}"
+        >
+          <span class="dot {li?.current ? (run.status === 'waiting' ? 'waiting' : 'running') : ''}"></span>
+          <span class="ellipsis">{s.title}</span>
+          {#if li?.visits}<span class="n">×{li.visits}</span>{/if}
+        </button>
+      {/each}
+    </nav>
+
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "commit").length}</span></button>
+      <button role="tab" aria-selected={tab === "agents"} onclick={() => setTab("agents")}>Agents<span class="count">{d.sessions.length}</span></button>
+      <button role="tab" aria-selected={tab === "graph"} onclick={() => setTab("graph")}>Graph</button>
+      <button role="tab" aria-selected={tab === "files"} onclick={() => setTab("files")}>Files{#if diff}<span class="count">{diff.files.length}</span>{/if}</button>
+    </div>
+
+    <div class="tab-body">
+      {#if tab === "conversation"}
+        <div class="convo">
+          {#if plan}
+            <details class="plan-card card" bind:open={showPlan}>
+              <summary>
+                <Icon name="plan" size={16} />
+                <span class="grow ellipsis"><b>Current plan</b> · {plan.data?.summary ?? plan.author}</span>
+                <span class="small muted">{(plan.data?.steps as string[] | undefined)?.length ?? 0} steps · {Object.keys((plan.data?.briefs as object | undefined) ?? {}).length} briefs</span>
+              </summary>
+              <div class="plan-body">
+                <ol class="steps">
+                  {#each (plan.data?.steps as string[] | undefined) ?? [] as st}<li>{st}</li>{/each}
+                </ol>
+                <a class="small" href="#log-{plan.id}" onclick={() => (showPlan = false)}>Full plan and briefs in the conversation ↓</a>
+              </div>
+            </details>
+          {/if}
+          {#each loops as [lid, l] (lid)}
+            {@const doneN = l.items.filter((i) => i.status === "done").length}
+            <details class="plan-card items-card card" bind:open={showItems}>
+              <summary>
+                <Icon name="repeat" size={16} />
+                <span class="grow ellipsis"><b>{graph.stages.find((s) => s.id === lid)?.title ?? lid}</b>{#if l.current !== null} · item {l.items[l.current]?.n}: {l.items[l.current]?.text.split("\n")[0]}{/if}</span>
+                <span class="small muted">{doneN}/{l.items.length} done</span>
+              </summary>
+              <ol class="items">
+                {#each l.items as it (it.n)}
+                  <li class={it.status}>
+                    <span class="mark" aria-hidden="true">{it.status === "done" ? "✓" : it.status === "active" ? "▶" : ""}</span>
+                    <span class="grow">
+                      <span class="txt">{it.text.split("\n")[0]}</span>
+                      {#if it.source === "fix"}<span class="badge waiting">fix{it.by ? ` · ${graph.stages.find((s) => s.id === it.by)?.title ?? it.by}` : ""}</span>{/if}
+                      {#if it.briefs}
+                        <details class="ibriefs">
+                          <summary class="small muted">Instructions ({it.briefsBy === "agent" ? "briefing agent" : "plan"})</summary>
+                          <ul class="small">
+                            {#each Object.entries(it.briefs) as [sid, text]}<li><b>{graph.stages.find((s) => s.id === sid)?.title ?? sid}:</b> {text}</li>{/each}
+                          </ul>
+                        </details>
+                      {/if}
+                    </span>
+                  </li>
+                {/each}
+              </ol>
+            </details>
+          {/each}
+          <Timeline log={d.log} {graph} {now} openAsks={openAsks.map((a) => a.id)} />
+          {#each openAsks as a (a.id)}
+            <div class="ask-wrap" id="ask-{a.id}"><AskCard ask={a} paused={run.status === "paused"} stageTitle={graph.stages.find((s) => s.id === a.stage)?.title} /></div>
+          {/each}
+          {#if active && run.status !== "paused" && !openAsks.length}
+            <div class="working small muted">
+              <span class="dot running"></span>
+              {graph.stages.find((s) => s.id === run.stage)?.title ?? run.stage} is working…
+              <button class="btn ghost sm" onclick={() => ((focus = run.stage), setTab("agents"))}>Watch</button>
+            </div>
+          {/if}
+          <form class="composer card" onsubmit={postComment}>
+            <textarea bind:value={comment} rows="3" placeholder="Leave a comment on the PR. Every agent sees it on its next turn."></textarea>
+            <div class="row">
+              <span class="small muted grow">Markdown supported</span>
+              <button class="btn primary sm" disabled={posting || !comment.trim()}><Icon name="send" size={14} /> Comment</button>
+            </div>
+          </form>
+        </div>
+      {:else if tab === "agents"}
+        <AgentsPanel runId={id} {graph} sessions={d.sessions} visits={d.visits} {currentStage} bind:focus />
+      {:else if tab === "graph"}
+        <div class="graph-box">
+          {#await import("../components/GraphView.svelte")}
+            <div class="empty"><div class="spinner" style="margin:auto"></div></div>
+          {:then { default: GraphView }}
+            <GraphView {graph} live={liveInfo} {edgeCounts} selected={currentStage} onselect={(s) => s && ((focus = s), setTab("agents"))} />
+          {:catch err}
+            <div class="empty">
+              <p>The graph didn't load: {err instanceof Error ? err.message : String(err)}</p>
+              <button class="btn" onclick={() => location.reload()}>Reload</button>
+            </div>
+          {/await}
+        </div>
+      {:else}
+        <div class="row" style="justify-content:flex-end;margin-bottom:6px">
+          <button class="btn ghost sm" onclick={loadDiff}>Refresh</button>
+        </div>
+        <DiffView {diff} base={run.baseCommit} branch={run.branch} />
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+  .head {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .title-row h1 {
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    gap: 8px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 999px;
+    padding: 1px 8px;
+    color: var(--text-2);
+    cursor: pointer;
+    max-width: 100%;
+    font-size: 0.8rem;
+  }
+  .chip code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .err {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fail);
+    background: var(--fail-soft);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+  }
+  .queued-note {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px dashed var(--border-strong, var(--border));
+  }
+  .seq-link {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 8px;
+  }
+  .merge-info {
+    margin-top: 10px;
+    padding: 10px 12px;
+    display: grid;
+    gap: 6px;
+  }
+  .merge-info .row {
+    gap: 6px;
+  }
+  .merge-info .branches {
+    margin: 0;
+    padding-left: 1.4em;
+    display: grid;
+    gap: 2px;
+  }
+  .merge-info code {
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .err-text {
+    color: var(--fail);
+  }
+  .merged-banner {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .merged-banner.pending {
+    background: var(--wait-soft);
+    color: var(--wait);
+  }
+  .menu-wrap {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: 40px;
+    z-index: 10;
+    display: grid;
+    min-width: 220px;
+    padding: 4px;
+    box-shadow: var(--shadow-lg);
+  }
+  .menu button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    background: none;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    font: 0.88rem var(--sans);
+    color: var(--text);
+    cursor: pointer;
+    min-height: 36px;
+  }
+  .menu a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    font: 0.88rem var(--sans);
+    color: var(--text);
+    min-height: 36px;
+  }
+  .menu a:hover {
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+  .menu button:hover {
+    background: var(--surface-2);
+  }
+  .menu .danger {
+    color: var(--fail);
+  }
+  .menu-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+    padding: 8px 10px 2px;
+  }
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    overflow-x: auto;
+    padding: 4px 2px 12px;
+    scrollbar-width: thin;
+  }
+  .sep {
+    flex: 0 0 14px;
+    height: 2px;
+    background: var(--border);
+  }
+  .chip-stage {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    max-width: 200px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font: 600 0.82rem var(--sans);
+    cursor: pointer;
+    min-height: 34px;
+  }
+  .chip-stage.idle {
+    color: var(--text-3);
+    background: transparent;
+    border-style: dashed;
+  }
+  .chip-stage.pass {
+    border-color: color-mix(in srgb, var(--pass) 50%, var(--border));
+  }
+  .chip-stage.pass .dot {
+    background: var(--pass);
+  }
+  .chip-stage.fail {
+    border-color: color-mix(in srgb, var(--fail) 50%, var(--border));
+  }
+  .chip-stage.fail .dot {
+    background: var(--fail);
+  }
+  .chip-stage.exhausted .dot {
+    background: var(--warn);
+  }
+  .chip-stage.current {
+    border-color: var(--info);
+    background: var(--info-soft);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 15%, transparent);
+  }
+  .chip-stage .n {
+    font: 600 0.75rem var(--mono);
+    color: var(--text-3);
+  }
+  .tab-body {
+    padding-top: 14px;
+  }
+  .convo {
+    max-width: 860px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .plan-card summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    list-style: none;
+    min-height: 44px;
+    color: var(--accent-text);
+  }
+  .plan-card summary::-webkit-details-marker {
+    display: none;
+  }
+  .plan-card {
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  }
+  .items {
+    list-style: none;
+    margin: 0;
+    padding: 6px 14px 12px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 2px;
+    font-size: 0.9rem;
+  }
+  .items li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    padding: 4px 0;
+  }
+  .items .mark {
+    width: 16px;
+    flex: none;
+    text-align: center;
+    color: var(--text-3);
+  }
+  .items li.done {
+    color: var(--text-3);
+  }
+  .items li.done .mark {
+    color: var(--pass);
+  }
+  .items li.active {
+    font-weight: 600;
+  }
+  .items li.active .mark {
+    color: var(--accent-text);
+  }
+  .items .txt {
+    margin-right: 6px;
+  }
+  .ibriefs summary {
+    cursor: pointer;
+    font-weight: 400;
+  }
+  .ibriefs ul {
+    margin: 4px 0 2px;
+    padding-left: 1.1em;
+    font-weight: 400;
+    color: var(--text-2);
+  }
+  .items-card {
+    margin-top: -4px;
+  }
+  .plan-body {
+    padding: 0 14px 12px;
+    border-top: 1px solid var(--border);
+  }
+  .steps {
+    margin: 10px 0;
+    padding-left: 1.4em;
+    display: grid;
+    gap: 4px;
+    font-size: 0.92rem;
+  }
+  .ask-wrap {
+    scroll-margin-top: 70px;
+    padding-left: 44px;
+  }
+  .working {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 8px;
+  }
+  .composer {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    margin-top: 6px;
+  }
+  .composer textarea {
+    border: 0;
+    padding: 6px;
+    min-height: 64px;
+  }
+  .composer textarea:focus {
+    outline: none;
+  }
+  .graph-box {
+    height: 70vh;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .jump {
+    width: 100%;
+    border: 0;
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--sans);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    min-height: 44px;
+    border-radius: var(--radius);
+    background: var(--wait-soft);
+    color: var(--wait);
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .jump:hover {
+    text-decoration: none;
+    filter: brightness(0.98);
+  }
+  .jump .go {
+    white-space: nowrap;
+  }
+  @media (max-width: 640px) {
+    .hide-sm {
+      display: none;
+    }
+    .plan-card summary {
+      flex-wrap: wrap;
+    }
+    .plan-card summary > .grow {
+      flex-basis: calc(100% - 30px);
+    }
+    .plan-card summary > .small {
+      padding-left: 24px;
+    }
+    .graph-box {
+      height: 60vh;
+    }
+    .ask-wrap {
+      padding-left: 0;
+    }
+    .title-row h1 {
+      font-size: 1.15rem;
+    }
+  }
+</style>

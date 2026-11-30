@@ -1,0 +1,1851 @@
+/**
+ * The run state machine.
+ *
+ * A run walks the pipeline graph one stage at a time. Each stage execution
+ * (a "visit") produces an outcome; the stage's `on` table routes the outcome
+ * to the next stage. Everything that happens is appended to the run's PR log.
+ */
+import { resolve } from "node:path";
+import type { AgentBackend } from "../backends/types";
+import {
+  type AgentStage,
+  type CommandStage,
+  type GateStage,
+  type LoopStage,
+  type Pipeline,
+  expandVars,
+  permissionRules,
+  stageContext,
+  stagePermissions,
+  startStage,
+} from "../core/schema";
+import type { Ask, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Visit } from "../core/types";
+import { loopBody, loopBriefStages, loopOf } from "../core/graph";
+import { TERMINAL } from "../core/types";
+import { findModel, suggestModels } from "../core/models";
+import type { MergeBranch, ModelCatalog, PipelineStatus, PushMode, RunKind, RunMerge, RunMeta, RunOverrides, Settings } from "../core/types";
+import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
+import { type CreateMerge, MergeManager } from "./merge";
+import { mergeIssue } from "./mergetask";
+import { SequenceManager } from "./sequence";
+import { SettingsStore } from "./settings";
+import { Bus } from "./bus";
+import { runCommand } from "./command";
+import type { PipelineRepo } from "./pipelines";
+import { TOOL_NAMES, answersPrompt, briefable, briefingPrompt, composePrompt, finishTool, formatEntry, formatFindings, nudge, stepBriefable } from "./prompts";
+import type { Store } from "./store";
+import { checkoutBranch, commitAll, currentBranch, diff, git, isGitRepo, prepareWorkspace, pushTarget, trackedChanges } from "./workspace";
+
+export interface EngineOptions {
+  store: Store;
+  backend: AgentBackend;
+  pipelines: PipelineRepo;
+  dataDir: string;
+  /** Base URL agents use to reach Gauntlet's MCP endpoint, e.g. http://127.0.0.1:7317 */
+  mcpBaseUrl?: () => string | undefined;
+  /** Default repository when neither the run nor the pipeline names one. */
+  defaultRepo?: string;
+  /** Server-wide defaults (default model, cost cap). */
+  settings?: SettingsStore;
+}
+
+const CATALOG_TTL = 60_000;
+
+export interface CreateMergeRun {
+  repo?: string;
+  target: string;
+  branches: { branch: string; runId?: string | null }[];
+  /** Pipeline that does the merging (default "merge"). */
+  pipelineId?: string;
+  push?: PushMode;
+  model?: string;
+  variant?: string;
+  title?: string;
+  sequenceId?: string | null;
+  phase?: number | null;
+  deferred?: boolean;
+}
+
+export interface CreateRun {
+  pipelineId: string;
+  title: string;
+  issue: string;
+  repo?: string;
+  yaml?: string;
+  /** Model for every agent stage that doesn't name its own (overrides the pipeline default). */
+  model?: string;
+  variant?: string;
+  /** Extra pipeline vars for this run (baked into its snapshot). */
+  vars?: Record<string, string>;
+  /** Create it queued: no worktree until it is started (by hand or by its phase). */
+  deferred?: boolean;
+  kind?: RunKind;
+  sequenceId?: string | null;
+  phase?: number | null;
+  /** Ref the run branches from when it starts. */
+  baseRef?: string | null;
+  meta?: RunMeta | null;
+}
+
+/** Outcome reported by an agent tool call or forced by a human. */
+interface Signal {
+  outcome: string;
+  summary: string;
+  findings?: Finding[];
+  /** Planner output. */
+  plan?: string;
+  steps?: string[];
+  briefs?: Record<string, string>;
+  /** Planner: per-step instructions, by stage id (aligned with steps). */
+  stepBriefs?: (Record<string, string> | null)[];
+  /** Researcher output. */
+  answer?: string;
+  sources?: string[];
+  confidence?: "high" | "medium" | "low";
+  /** Reviewer: fix steps for a loop the work is sent back to. */
+  todos?: string[];
+  forcedBy?: string;
+}
+
+/** What a stage hands to a loop it sends work back to: becomes fix items. */
+interface Handoff {
+  kind: "review" | "human" | "command";
+  todos: string[];
+  summary: string;
+  findings: Finding[];
+}
+
+class Stop extends Error {
+  constructor(readonly reason: "pause" | "cancel" | "timeout") {
+    super(reason);
+  }
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+}
+function deferred<T>(): Deferred<T> {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+interface LiveRun {
+  abort: AbortController;
+  stopReason?: "pause" | "cancel";
+  softPause: boolean;
+  activeStage: string | null;
+  activeSession: string | null;
+  signal: Signal | null;
+  gate?: { askId: string; wait: Deferred<{ approve: boolean; comment: string }> };
+  /** An agent stage paused on its own questions to the human. */
+  question?: { stage: string; wait: Deferred<void> };
+  /** Questions asked during the current visit. */
+  asked: number;
+  /** Set by the stage that just ran, for a loop it routes to. */
+  handoff?: Handoff | null;
+  /** The cost cap stopped this run. */
+  costHalted?: boolean;
+  /** A merge run waiting for the human to get the repository ready. */
+  workspaceAsk?: { askId: string; wait: Deferred<string> };
+  /** The merge run's repository check passed for this launch. */
+  ready?: boolean;
+  loop: Promise<void>;
+}
+
+export class Engine {
+  readonly bus = new Bus<ServerEvent>();
+  private live = new Map<string, LiveRun>();
+  private sessionRun = new Map<string, { runId: string; stage: string }>();
+  readonly store: Store;
+  readonly backend: AgentBackend;
+  readonly pipelines: PipelineRepo;
+  readonly settings: SettingsStore;
+  readonly merges: MergeManager;
+  readonly sequences: SequenceManager;
+  private catalog: ModelCatalog | null = null;
+
+  constructor(private opts: EngineOptions) {
+    this.settings = opts.settings ?? new SettingsStore();
+    this.store = opts.store;
+    this.backend = opts.backend;
+    this.pipelines = opts.pipelines;
+    this.merges = new MergeManager({
+      store: this.store,
+      backend: this.backend,
+      bus: this.bus,
+      settings: this.settings,
+      defaultRepo: opts.defaultRepo,
+      claimSession: (sessionId, mergeId) => this.sessionRun.set(sessionId, { runId: mergeId, stage: "merge" }),
+    });
+    this.sequences = this.initSequences();
+  }
+
+  private initSequences(): SequenceManager {
+    return new SequenceManager({
+      store: this.store,
+      bus: this.bus,
+      newId,
+      createRun: (i) => this.createRun(i),
+      startRun: (id) => this.startRun(id),
+      createMergeRun: (i) => this.createMergeRun(i),
+      cancelRun: (id) => this.cancel(id),
+      defaultRepo: this.opts.defaultRepo,
+    });
+  }
+
+  createMerge(input: CreateMerge) {
+    return this.merges.create(input, newId);
+  }
+
+  async start(): Promise<void> {
+    await this.backend.connect({
+      // Merge-agent sessions belong to a merge job, not a run.
+      activity: (a) => {
+        if (this.merges.owns(a.runId)) return this.merges.onActivity(a);
+        const act = this.store.addActivity({ ...a, title: a.title ?? null, data: a.data ?? null });
+        this.bus.emit({ type: "activity", activity: act });
+      },
+      delta: (d) => this.bus.emit({ type: "delta", ...d }),
+      session: (s) => (this.merges.owns(s.runId) ? this.merges.onSession(s) : this.onSession(s)),
+      permission: (p) => (this.merges.owns(p.runId) ? this.merges.onPermission(p) : this.onPermission(p)),
+      tool: (runId, name, args) => this.handleTool(runId, name, args),
+      owner: (sessionId) => this.sessionRun.get(sessionId),
+    });
+    // Anything that was mid-flight when Gauntlet stopped is paused, not lost.
+    for (const run of this.store.runsWithStatus("running", "waiting")) {
+      this.store.discardOpenVisits(run.id);
+      this.setRun(run.id, { status: "paused" });
+      this.log(run.id, { kind: "system", body: "Gauntlet restarted while this run was active. Resume to continue from the current stage." });
+    }
+    for (const s of this.store.db.query("SELECT session_id, run_id, stage FROM sessions").all() as { session_id: string; run_id: string; stage: string }[]) {
+      this.sessionRun.set(s.session_id, { runId: s.run_id, stage: s.stage });
+    }
+    this.merges.recover();
+    this.sequences.recover();
+    void this.merges.relinkRuns().catch((err) => console.warn(`could not relink merged runs: ${(err as Error).message}`));
+  }
+
+  async stop(): Promise<void> {
+    for (const [id, l] of this.live) {
+      l.stopReason = "pause";
+      l.abort.abort();
+      await l.loop.catch(() => {});
+      this.live.delete(id);
+    }
+    await this.backend.close();
+  }
+
+  // -------------------------------------------------------------------------
+  // Public API
+  // -------------------------------------------------------------------------
+
+  /**
+   * The pipeline as a run sees it: the file (or given YAML) with the run's own
+   * choices (model, vars) baked in, so the run page shows exactly what runs.
+   */
+  private snapshot(base: string, o: RunOverrides): { yaml: string; pipeline: Pipeline } {
+    let yaml = base;
+    const overrides: [string[], unknown][] = [];
+    if (o.model) overrides.push([["opencode", "model"], o.model], [["opencode", "variant"], o.variant]);
+    for (const [k, v] of Object.entries(o.vars ?? {})) overrides.push([["vars", k], v]);
+    if (overrides.length) {
+      const { doc } = loadPipeline(yaml);
+      if (!doc.errors.length) {
+        for (const [path, v] of overrides) setIn(doc, path, v);
+        yaml = serialize(doc);
+      }
+    }
+    const { pipeline, diagnostics } = loadPipeline(yaml);
+    if (!pipeline || hasErrors(diagnostics)) {
+      const first = diagnostics.find((d) => d.severity === "error");
+      throw new Error(`pipeline has errors${first ? `: ${first.message}${first.line ? ` (line ${first.line})` : ""}` : ""}`);
+    }
+    return { yaml, pipeline };
+  }
+
+  async createRun(input: CreateRun): Promise<Run> {
+    const overrides: RunOverrides = {
+      ...(input.model ? { model: input.model, ...(input.variant ? { variant: input.variant } : {}) } : {}),
+      ...(input.vars && Object.keys(input.vars).length ? { vars: input.vars } : {}),
+      ...(input.repo ? { repo: input.repo } : {}),
+    };
+    const { yaml, pipeline } = this.snapshot(input.yaml ?? this.pipelines.read(input.pipelineId), overrides);
+    await this.checkModels(pipeline);
+    const id = newId();
+    const repo = resolve(input.repo || pipeline.workspace.dir || this.opts.defaultRepo || process.cwd());
+    if (!(await isGitRepo(repo)) && (pipeline.workspace.worktree || input.kind === "merge")) {
+      throw new Error(`${repo} is not a git repository${pipeline.workspace.worktree ? "; set workspace.worktree: false to run in place" : ""}`);
+    }
+    const now = Date.now();
+    const run = this.store.insertRun({
+      id,
+      pipelineId: input.pipelineId,
+      pipelineName: pipeline.name,
+      pipelineYaml: yaml,
+      title: input.title.trim(),
+      issue: input.issue,
+      status: "queued",
+      stage: startStage(pipeline),
+      steps: 0,
+      costUsd: 0,
+      repo,
+      workspace: "",
+      branch: null,
+      baseCommit: null,
+      error: null,
+      created: now,
+      updated: now,
+      kind: input.kind ?? "run",
+      sequenceId: input.sequenceId ?? null,
+      phase: input.phase ?? null,
+      baseRef: input.baseRef ?? null,
+      meta: Object.keys(overrides).length || input.meta ? { ...input.meta, ...(Object.keys(overrides).length ? { overrides } : {}) } : null,
+    });
+    this.bus.emit({ type: "run", run });
+    this.log(id, { kind: "issue", author: "human", body: `# ${run.title}\n\n${run.issue}`.trim() });
+    if (input.deferred) {
+      this.log(id, { kind: "system", body: "Queued. The worktree is created when the run starts." });
+      return run;
+    }
+    try {
+      return await this.startRun(id);
+    } catch (err) {
+      this.store.deleteRun(id);
+      throw err;
+    }
+  }
+
+  /** A queued run's own choices; runs queued before they were recorded get them inferred from their snapshot. */
+  private overridesOf(run: Run): RunOverrides {
+    if (run.meta?.overrides) return run.meta.overrides;
+    const o: RunOverrides = {};
+    try {
+      const mine = loadPipeline(run.pipelineYaml).pipeline;
+      const file = loadPipeline(this.pipelines.read(run.pipelineId)).pipeline;
+      if (mine && file) {
+        if (mine.opencode.model && mine.opencode.model !== file.opencode.model) Object.assign(o, { model: mine.opencode.model, variant: mine.opencode.variant });
+        const vars = Object.fromEntries(Object.entries(mine.vars).filter(([k, v]) => file.vars[k] !== v));
+        if (Object.keys(vars).length) o.vars = vars;
+      }
+    } catch {}
+    return o;
+  }
+
+  /** For a queued run: does its snapshot still match the pipeline file? */
+  pipelineStatus(run: Run): PipelineStatus {
+    let file: string;
+    try {
+      file = this.pipelines.read(run.pipelineId);
+    } catch {
+      return "missing";
+    }
+    try {
+      return this.snapshot(file, this.overridesOf(run)).yaml === run.pipelineYaml ? "current" : "changed";
+    } catch {
+      return "invalid";
+    }
+  }
+
+  /**
+   * Change a queued run before it starts: re-read its pipeline (picking up
+   * edits made since it was queued), or switch it to another pipeline, and
+   * edit its title, issue or model. Nothing has run yet, so this is safe.
+   */
+  async updateQueuedRun(
+    runId: string,
+    patch: { pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null },
+  ): Promise<Run> {
+    const run = this.mustRun(runId);
+    if (run.status !== "queued") throw new Error(`only queued runs can be changed (this one is ${run.status})`);
+    const o: RunOverrides = { ...this.overridesOf(run) };
+    if (patch.model !== undefined) {
+      delete o.model;
+      delete o.variant;
+      if (patch.model) Object.assign(o, { model: patch.model, ...(patch.variant ? { variant: patch.variant } : {}) });
+    }
+    const pipelineId = patch.pipelineId?.trim() || run.pipelineId;
+    let base: string;
+    try {
+      base = this.pipelines.read(pipelineId);
+    } catch {
+      throw new Error(`there is no "${pipelineId}" pipeline`);
+    }
+    const { yaml, pipeline } = this.snapshot(base, o);
+    await this.checkModels(pipeline);
+    const repo = run.kind === "merge" || o.repo ? run.repo : resolve(pipeline.workspace.dir || this.opts.defaultRepo || process.cwd());
+    if (!(await isGitRepo(repo)) && (pipeline.workspace.worktree || run.kind === "merge")) throw new Error(`${repo} is not a git repository`);
+    const title = patch.title !== undefined ? patch.title.trim() : run.title;
+    if (!title) throw new Error("a run needs a title");
+    const issue = patch.issue !== undefined ? patch.issue : run.issue;
+
+    const notes: string[] = [];
+    if (pipelineId !== run.pipelineId) notes.push(`Switched from **${run.pipelineName}** to **${pipeline.name}**.`);
+    else if (yaml !== run.pipelineYaml) notes.push(`Now uses the current version of **${pipeline.name}**.`);
+    if (patch.model !== undefined && (o.model ?? null) !== (run.meta?.overrides?.model ?? null)) notes.push(o.model ? `Model: ${o.model}${o.variant ? ` (${o.variant})` : ""}.` : "Model: the pipeline's.");
+    if (title !== run.title || issue !== run.issue) {
+      notes.push(title !== run.title && issue !== run.issue ? "Title and issue edited." : title !== run.title ? "Title edited." : "Issue edited.");
+      const entry = this.store.log(runId).find((e) => e.kind === "issue");
+      if (entry) this.store.updateLogBody(entry.id, `# ${title}\n\n${issue}`.trim());
+    }
+    const updated = this.setRun(runId, {
+      pipelineId,
+      pipelineName: pipeline.name,
+      pipelineYaml: yaml,
+      stage: startStage(pipeline),
+      title,
+      issue,
+      repo,
+      meta: { ...run.meta, ...(Object.keys(o).length ? { overrides: o } : {}) },
+    });
+    if (notes.length) this.log(runId, { kind: "system", body: notes.join(" ") });
+    return updated;
+  }
+
+  /**
+   * Start a queued run: create its worktree now (so it branches from the base as
+   * it is at this moment, not when the run was queued) and launch it.
+   */
+  async startRun(runId: string): Promise<Run> {
+    const run = this.mustRun(runId);
+    if (run.status !== "queued") throw new Error(`run is ${run.status}, not queued`);
+    const p = this.pipelineOf(run);
+    await this.checkModels(p);
+    const inPlace = run.kind === "merge" || !p.workspace.worktree;
+    if (inPlace) {
+      const clash = this.store
+        .runsWithStatus("running", "waiting", "paused")
+        .find((r) => r.id !== run.id && r.workspace === run.repo);
+      if (clash) throw new Error(`run "${clash.title}" is already working in ${run.repo}; finish or cancel it first`);
+    }
+    const ws = await prepareWorkspace({
+      repo: run.repo,
+      runId: run.id,
+      title: run.title,
+      worktree: !inPlace,
+      base: run.meta?.merge?.target ?? run.baseRef ?? p.workspace.base,
+      branchPrefix: p.workspace.branch_prefix,
+      worktreesDir: p.workspace.worktrees_dir,
+    });
+    const wasQueued = this.store.log(runId).some((e) => e.kind === "system" && e.body.startsWith("Queued."));
+    const started = this.setRun(runId, { status: "running", workspace: ws.dir, branch: ws.branch, baseCommit: ws.baseCommit });
+    if (wasQueued) this.log(runId, { kind: "system", body: `Started${ws.branch ? ` on \`${ws.branch}\` from ${ws.baseCommit?.slice(0, 7)}` : ""}.` });
+    await this.attachTools(started);
+    this.launch(runId);
+    return started;
+  }
+
+  resume(runId: string): Run {
+    const run = this.mustRun(runId);
+    if (TERMINAL.includes(run.status)) throw new Error(`run is ${run.status}`);
+    if (run.status === "queued") throw new Error("the run hasn't started yet; start it instead");
+    if (this.live.has(runId)) {
+      const l = this.live.get(runId)!;
+      l.softPause = false;
+      return this.setRun(runId, { status: l.gate || l.question || l.workspaceAsk || this.store.openAsks(runId, "permission").length ? "waiting" : "running" });
+    }
+    const updated = this.setRun(runId, { status: "running", error: null });
+    this.log(runId, { kind: "system", body: "Run resumed." });
+    void this.attachTools(updated).then(() => this.launch(runId));
+    return updated;
+  }
+
+  /** Soft pause stops after the current stage; hard pause interrupts it (it re-runs on resume). */
+  pause(runId: string, hard = false): Run {
+    const run = this.mustRun(runId);
+    const l = this.live.get(runId);
+    if (!l) return run;
+    l.softPause = true;
+    if (hard) {
+      l.stopReason = "pause";
+      l.abort.abort();
+    }
+    this.log(runId, { kind: "system", body: hard ? "Paused (current stage interrupted; it will re-run on resume)." : "Pausing after the current stage." });
+    return hard ? this.setRun(runId, { status: "paused" }) : run;
+  }
+
+  async cancel(runId: string): Promise<Run> {
+    const run = this.mustRun(runId);
+    if (TERMINAL.includes(run.status)) return run;
+    if (run.status === "queued") {
+      this.log(runId, { kind: "system", body: "Cancelled before it started." });
+      return this.setRun(runId, { status: "cancelled" });
+    }
+    const l = this.live.get(runId);
+    if (l) {
+      l.stopReason = "cancel";
+      l.abort.abort();
+      await l.loop.catch(() => {});
+    }
+    if (l?.workspaceAsk) l.workspaceAsk.wait.resolve("cancel");
+    for (const a of this.store.openAsks(runId)) {
+      if (a.kind === "permission") continue;
+      const closed = this.store.resolveAsk(a.id, "cancelled");
+      if (closed) this.bus.emit({ type: "ask", ask: closed });
+    }
+    this.log(runId, { kind: "system", body: "Run cancelled." });
+    const out = this.setRun(runId, { status: "cancelled" });
+    await this.detachTools(out);
+    return out;
+  }
+
+  comment(runId: string, body: string, author = "human"): LogEntry {
+    this.mustRun(runId);
+    return this.log(runId, { kind: "comment", author, body });
+  }
+
+  /** Human override: end the active stage with a chosen outcome. */
+  force(runId: string, outcome: string, comment: string): void {
+    const l = this.live.get(runId);
+    if (!l?.activeStage) throw new Error("no stage is running");
+    const p = this.pipelineOf(this.mustRun(runId));
+    const valid = new Set(Object.keys((p.stages[l.activeStage] as { on?: object }).on ?? {}));
+    if (!valid.has(outcome)) throw new Error(`stage ${l.activeStage} has no route for "${outcome}"`);
+    l.signal = { outcome, summary: comment || `Forced to ${outcome} by a human.`, forcedBy: "human" };
+    const type = p.stages[l.activeStage]!.type;
+    for (const q of this.store.openAsks(runId, "question").filter((q) => q.stage === l.activeStage)) {
+      const closed = this.store.resolveAsk(q.id, "(skipped: a human forced the stage's outcome)");
+      if (closed) this.bus.emit({ type: "ask", ask: closed });
+    }
+    if (l.question) l.question.wait.resolve();
+    else if (l.gate) l.gate.wait.resolve({ approve: outcome === "pass", comment });
+    if (l.question || l.gate) return;
+    if (type === "command") l.abort.abort("forced");
+    else if (l.activeSession) void this.backend.interrupt(l.activeSession);
+  }
+
+  decideGate(askId: string, approve: boolean, comment: string): Ask {
+    const ask = this.store.getAsk(askId);
+    if (!ask || ask.kind !== "gate") throw new Error("no such gate");
+    const l = this.live.get(ask.runId);
+    if (!l?.gate || l.gate.askId !== askId) throw new Error("that gate is not waiting (is the run paused?)");
+    l.gate.wait.resolve({ approve, comment });
+    return this.store.getAsk(askId)!;
+  }
+
+  async answerPermission(askId: string, allow: boolean): Promise<Ask> {
+    const ask = this.store.getAsk(askId);
+    if (!ask || ask.kind !== "permission" || ask.resolved) throw new Error("no open permission request");
+    const d = ask.data as { sessionId: string; requestId: string };
+    await this.backend.replyPermission(d.sessionId, d.requestId, allow ? "allow" : "deny");
+    const done = this.store.resolveAsk(askId, allow ? "allow" : "deny")!;
+    this.bus.emit({ type: "ask", ask: done });
+    this.log(ask.runId, { kind: "system", stage: ask.stage, body: `${allow ? "Allowed" : "Denied"}: ${ask.title}` });
+    const run = this.mustRun(ask.runId);
+    if (run.status === "waiting" && !this.store.openAsks(ask.runId).length) this.setRun(ask.runId, { status: "running" });
+    return done;
+  }
+
+  /** A human answers an agent's question. Works while the run is paused too; it is delivered on resume. */
+  answerQuestion(askId: string, answer: string): Ask {
+    const ask = this.store.getAsk(askId);
+    if (!ask || ask.kind !== "question") throw new Error("no such question");
+    if (ask.resolved) throw new Error("that question was already answered");
+    const run = this.mustRun(ask.runId);
+    if (TERMINAL.includes(run.status)) throw new Error(`run is ${run.status}`);
+    const text = answer.trim();
+    if (!text) throw new Error("the answer is empty");
+    const done = this.store.resolveAsk(askId, text)!;
+    this.bus.emit({ type: "ask", ask: done });
+    this.log(ask.runId, { kind: "answer", stage: ask.stage, author: "human", body: text, data: { askId, question: ask.body } });
+    const l = this.live.get(ask.runId);
+    const stillOpen = this.store.openAsks(ask.runId, "question").some((q) => q.stage === ask.stage);
+    if (l?.question && l.question.stage === ask.stage && !stillOpen) l.question.wait.resolve();
+    return done;
+  }
+
+  /** Called by the MCP endpoint (and the mock backend) when an agent uses a Gauntlet tool. */
+  async handleTool(runId: string, rawName: string, args: Record<string, unknown>): Promise<string> {
+    const name = rawName.replace(/^gauntlet[_.]/, "");
+    const run = this.store.getRun(runId);
+    if (!run) return "Unknown Gauntlet run.";
+    if (name === "log") return this.store.log(runId).map(formatEntry).join("\n\n---\n\n") || "The PR log is empty.";
+
+    const l = this.live.get(runId);
+    if (!l?.activeStage) return "No Gauntlet stage is waiting on this tool right now.";
+    const stage = this.pipelineOf(run).stages[l.activeStage];
+    if (stage?.type === "loop") {
+      if (name !== "brief") return `You are this loop's briefing agent: finish with ${TOOL_NAMES.brief}.`;
+      if (l.signal) return "Already recorded for this item. End your turn now.";
+      const allowed = loopBriefStages(this.pipelineOf(run), l.activeStage);
+      const { briefs, unknown } = parseBriefs(args.briefs, allowed);
+      if (!Object.keys(briefs).length) return `Give \`briefs\`: an object with instructions for each of ${allowed.join(", ")}, keyed by stage id.`;
+      l.signal = { outcome: "briefed", summary: String(args.summary ?? "").trim(), briefs };
+      const missing = allowed.filter((a) => !briefs[a]);
+      return (
+        `Instructions recorded for ${Object.keys(briefs).join(", ")}. End your turn now.` +
+        (missing.length ? ` (No instructions for ${missing.join(", ")}: they'll work from the item alone.)` : "") +
+        (unknown.length ? ` Ignored: ${unknown.join(", ")}.` : "")
+      );
+    }
+    if (stage?.type !== "agent") return "The active stage is not an agent stage.";
+    if (l.signal) return "Already recorded for this round. End your turn now.";
+    const role = stage.role;
+    const wrongRole = (want: string) => `This stage is a ${role}; finish with ${finishTool(stage)} instead of ${want}.`;
+    const pending = this.store.openAsks(runId, "question").some((q) => q.stage === l.activeStage);
+
+    if (name === "ask") {
+      if (!stage.ask_human) return "Asking the human is disabled for this stage. Make your best judgement, state the assumption in your final summary, and continue.";
+      if (l.asked >= stage.max_questions)
+        return `You have used all ${stage.max_questions} questions for this round. Make your best judgement, state your assumptions, and continue.`;
+      const question = String(args.question ?? "").trim();
+      if (!question) return "A non-empty `question` is required.";
+      const context = String(args.context ?? "").trim();
+      const options = Array.isArray(args.options) ? args.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 8) : [];
+      l.asked++;
+      const askId = newId();
+      const ask = this.store.addAsk({
+        id: askId,
+        runId,
+        stage: l.activeStage,
+        kind: "question",
+        title: firstLine(question),
+        body: question,
+        data: { context, options, sessionId: l.activeSession, delivered: false },
+      });
+      this.bus.emit({ type: "ask", ask });
+      this.log(runId, {
+        kind: "question",
+        stage: l.activeStage,
+        author: stage.title ?? l.activeStage,
+        body: question,
+        data: { askId, context, options },
+      });
+      return "Your question is posted to the PR and the run is paused for the human. End your turn now; the answer will arrive as your next message.";
+    }
+
+    const finishing = name === "submit" || name === "verdict" || name === "plan" || name === "answer";
+    if (finishing && pending) return "You have an unanswered question on the PR. End your turn and wait for the answer before finishing.";
+
+    if (name === "submit") {
+      if (role !== "worker") return wrongRole(TOOL_NAMES.submit);
+      const summary = String(args.summary ?? "").trim();
+      if (!summary) return "A non-empty `summary` is required.";
+      l.signal = { outcome: "submitted", summary };
+      return "Submission recorded and posted to the PR log. End your turn now; the next stage will pick it up.";
+    }
+    if (name === "verdict") {
+      if (role !== "reviewer") return wrongRole(TOOL_NAMES.verdict);
+      const verdict = String(args.verdict ?? "").trim().toLowerCase();
+      if (!stage.verdicts.includes(verdict)) return `verdict must be one of: ${stage.verdicts.join(", ")}`;
+      const findings = parseFindings(args.findings);
+      const summary = String(args.summary ?? "").trim();
+      if (!summary && !findings.length) return "Give a `summary` (and `findings` when not passing).";
+      const todos = parseSteps(args.todos);
+      l.signal = { outcome: verdict, summary, findings, ...(todos.length ? { todos } : {}) };
+      return `Verdict "${verdict}" recorded. End your turn now.`;
+    }
+    if (name === "answer") {
+      if (role !== "researcher") return wrongRole(TOOL_NAMES.answer);
+      const answer = String(args.answer ?? "").trim();
+      if (!answer) return "A non-empty `answer` (markdown) is required.";
+      const sources = parseSteps(args.sources);
+      const c = String(args.confidence ?? "").trim().toLowerCase();
+      const confidence = c === "high" || c === "medium" || c === "low" ? c : undefined;
+      const summary = String(args.summary ?? "").trim() || firstLine(answer.replace(/^#+\s*/, ""));
+      l.signal = { outcome: "answered", summary, answer, sources, confidence };
+      return "Answer recorded and posted to the PR conversation. End your turn now.";
+    }
+    if (name === "plan") {
+      if (role !== "planner") return wrongRole(TOOL_NAMES.plan);
+      const plan = String(args.plan ?? "").trim();
+      if (!plan) return "A non-empty `plan` (markdown) is required.";
+      const p = this.pipelineOf(run);
+      const stepAllowed = stepBriefable(p, l.activeStage);
+      const parsed = parsePlanSteps(args.steps, stepAllowed);
+      let { steps, stepBriefs } = parsed;
+      const max = stage.max_plan_steps;
+      const cut = max && steps.length > max ? steps.length - max : 0;
+      if (cut) {
+        steps = steps.slice(0, max);
+        stepBriefs = stepBriefs.slice(0, max);
+      }
+      const summary = String(args.summary ?? "").trim() || firstLine(plan.replace(/^#+\s*/, ""));
+      const allowed = briefable(p, l.activeStage);
+      const { briefs, unknown } = parseBriefs(args.briefs, allowed);
+      const anyStep = stepBriefs.some((b) => b && Object.keys(b).length);
+      l.signal = { outcome: "planned", summary, plan, steps, briefs, ...(anyStep ? { stepBriefs } : {}) };
+      const n = Object.keys(briefs).length;
+      const ignored = [...new Set([...unknown, ...parsed.unknown])];
+      return (
+        `Plan recorded and posted to the PR${n ? ` with briefs for ${Object.keys(briefs).join(", ")}` : ""}${anyStep ? " and per-step instructions" : ""}. Every later stage will work from it. End your turn now.` +
+        (cut ? ` Only the first ${max} steps were kept (max_plan_steps); ${cut} dropped.` : "") +
+        (ignored.length
+          ? ` Ignored briefs for stages you can't brief: ${ignored.join(", ")} (whole-run briefs: ${allowed.join(", ") || "none"}; per-step: ${stepAllowed.join(", ") || "none"}).`
+          : "")
+      );
+    }
+    return `Unknown Gauntlet tool "${rawName}".`;
+  }
+
+  detail(runId: string) {
+    return this.store.detail(runId);
+  }
+
+  // -------------------------------------------------------------------------
+  // The loop
+  // -------------------------------------------------------------------------
+
+  private launch(runId: string) {
+    if (this.live.has(runId)) return;
+    const l: LiveRun = {
+      abort: new AbortController(),
+      softPause: false,
+      activeStage: null,
+      activeSession: null,
+      signal: null,
+      asked: 0,
+      loop: Promise.resolve(),
+    };
+    this.live.set(runId, l);
+    l.loop = this.drive(runId, l)
+      .catch((err) => {
+        console.error(`run ${runId} crashed`, err);
+        this.fail(runId, `internal error: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        this.live.delete(runId);
+      });
+  }
+
+  private async drive(runId: string, l: LiveRun): Promise<void> {
+    if (this.mustRun(runId).kind === "merge" && !l.ready) {
+      const ok = await this.readyForMerge(runId, l);
+      if (!ok) return;
+      l.ready = true;
+    }
+    while (true) {
+      let run = this.mustRun(runId);
+      if (run.status !== "running" && run.status !== "waiting") return;
+      if (l.softPause) {
+        this.setRun(runId, { status: "paused" });
+        return;
+      }
+      const p = this.pipelineOf(run);
+      const stageId = run.stage ?? startStage(p);
+      const stage = p.stages[stageId];
+      if (!stage) return this.fail(runId, `stage "${stageId}" does not exist`);
+
+      if (stage.type === "end") {
+        let ok = stage.status === "success";
+        this.log(runId, { kind: "system", stage: stageId, outcome: ok ? "success" : "failure", body: `Reached **${stage.title ?? stageId}**. Run ${ok ? "succeeded" : "failed"}.` });
+        await this.detachTools(run);
+        if (ok && run.kind === "merge") ok = await this.finishMerge(run);
+        this.setRun(runId, ok ? { status: "succeeded", stage: stageId } : { status: "failed", stage: stageId, error: this.mustRun(runId).error ?? "the merge did not finish" });
+        return;
+      }
+      if (run.steps >= p.limits.max_steps) return this.fail(runId, `limits.max_steps (${p.limits.max_steps}) reached`);
+      const cap = this.costCap(p);
+      if (cap && run.costUsd >= cap) return this.fail(runId, `cost limit ($${cap}) reached: spent $${run.costUsd.toFixed(2)}`);
+
+      let outcome: string;
+      const total = this.store.visitCount(runId, stageId);
+      const done = total - (run.meta?.visitBase?.[stageId] ?? 0);
+      if (stage.max_visits !== undefined && done >= stage.max_visits) {
+        outcome = "exhausted";
+        const name = stage.title ?? stageId;
+        const reset = stage.reset_on_exhausted === true;
+        this.log(runId, {
+          kind: "system",
+          stage: stageId,
+          outcome,
+          body:
+            `**${name}** has run ${done} times (max_visits). Outcome: exhausted.` +
+            (reset ? ` Its count starts over, so it gets ${stage.max_visits} more runs the next time the work comes back to it.` : ""),
+        });
+        if (reset) run = this.setRun(runId, { meta: { ...run.meta, visitBase: { ...run.meta?.visitBase, [stageId]: total } } });
+      } else {
+        const visit = this.store.startVisit(runId, stageId);
+        this.bus.emit({ type: "visit", visit });
+        l.activeStage = stageId;
+        l.signal = null;
+        l.asked = 0;
+        l.handoff = null;
+        try {
+          outcome = await this.execute(run, p, stageId, visit, l);
+        } catch (err) {
+          if (err instanceof Stop && (err.reason === "pause" || err.reason === "cancel")) {
+            this.store.discardOpenVisits(runId);
+            return;
+          }
+          throw err;
+        } finally {
+          l.activeStage = null;
+          l.activeSession = null;
+        }
+        this.bus.emit({ type: "visit", visit: this.store.updateVisit(visit.id, { ended: Date.now(), outcome }) });
+      }
+
+      run = this.setRun(runId, { steps: run.steps + 1 });
+      const next = (stage as { on: Record<string, string> }).on[outcome];
+      if (!next) return this.fail(runId, `**${stage.title ?? stageId}** produced "${outcome}", which has no route`);
+      const target = p.stages[next];
+      if (target?.type === "loop") this.enterLoop(runId, p, next, stageId, l.handoff ?? null);
+      l.handoff = null;
+      this.log(runId, {
+        kind: "transition",
+        stage: stageId,
+        outcome,
+        author: "gauntlet",
+        body: `${stage.title ?? stageId} → ${target?.title ?? next}`,
+        data: { from: stageId, to: next },
+      });
+      this.setRun(runId, { stage: next });
+    }
+  }
+
+  private async execute(run: Run, p: Pipeline, stageId: string, visit: Visit, l: LiveRun): Promise<string> {
+    const stage = p.stages[stageId]!;
+    const timeoutMs = "timeout" in stage && stage.timeout ? stage.timeout * 60_000 : 0;
+    const timer = timeoutMs ? setTimeout(() => l.abort.abort(new Stop("timeout")), timeoutMs) : null;
+    try {
+      switch (stage.type) {
+        case "agent":
+          return await this.runAgent(run, p, stageId, stage, visit, l);
+        case "command":
+          return await this.runCommandStage(run, p, stageId, stage, visit, l);
+        case "gate":
+          return await this.runGate(run, stageId, stage, visit, l);
+        case "loop":
+          return await this.runLoop(run, p, stageId, stage, l);
+        default:
+          throw new Error(`cannot execute ${stage.type} stage`);
+      }
+    } catch (err) {
+      const reason = l.abort.signal.aborted ? (l.stopReason ?? (l.abort.signal.reason instanceof Stop ? l.abort.signal.reason.reason : undefined)) : undefined;
+      if (reason === "timeout") {
+        l.abort = new AbortController();
+        this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", body: `Timed out after ${(stage as { timeout?: number }).timeout} min.` });
+        return "error";
+      }
+      if (reason === "pause" || reason === "cancel") {
+        l.abort = new AbortController();
+        throw new Stop(reason);
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async runAgent(run: Run, p: Pipeline, stageId: string, stage: AgentStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    const persistent = stageContext(p, stage) === "persistent";
+    let session = persistent ? this.store.stageSession(run.id, stageId) : undefined;
+    const loop = this.loopContext(run, p, stageId);
+    // A loop with per-item sessions: the first visit of each item starts a new session.
+    if (session && loop?.stage.sessions === "per_item" && loop.item.started && session.created < loop.item.started) session = undefined;
+    const firstTurn = !session;
+    if (!session) {
+      const sessionId = await this.backend.createSession({
+        runId: run.id,
+        stage: stageId,
+        title: `${run.title} · ${title}${persistent ? "" : ` #${visit.n}`}`,
+        directory: run.workspace,
+        permissions: permissionRules(stagePermissions(stage)),
+        agent: stage.agent ?? p.opencode.agent,
+        ...this.modelFor(p, stage),
+      });
+      this.sessionRun.set(sessionId, { runId: run.id, stage: stageId });
+      session = this.store.upsertSession({
+        sessionId,
+        runId: run.id,
+        stage: stageId,
+        parentId: null,
+        model: this.modelFor(p, stage).model ?? null,
+        title,
+        state: "idle",
+        seenLogId: 0,
+        costUsd: 0,
+        tokens: 0,
+        created: Date.now(),
+        updated: Date.now(),
+      });
+      this.bus.emit({ type: "session", session });
+    }
+    const sessionId = session.sessionId;
+    l.activeSession = sessionId;
+    this.store.updateVisit(visit.id, { sessionId });
+
+    const unseen = this.store.log(run.id, session.seenLogId);
+    // A persistent agent already has its own posts and Q&A in its conversation.
+    const own = new Set<LogEntry["kind"]>(["submission", "verdict", "plan", "research", ...(firstTurn ? [] : (["question", "answer"] as const))]);
+    const shown = unseen.filter((e) => !(e.stage === stageId && own.has(e.kind)) && e.kind !== "transition");
+    const lastLogId = unseen.at(-1)?.id ?? session.seenLogId;
+    const diffSummary = stage.include.includes("diff") ? await diff(run.workspace, run.baseCommit) : null;
+    const plan = this.store.latestLog(run.id, "plan");
+    const history = stage.role === "planner" ? this.store.visits(run.id) : undefined;
+    let text = composePrompt({
+      pipeline: p,
+      run,
+      stageId,
+      stage,
+      firstTurn,
+      visit: visit.n,
+      log: shown,
+      diff: diffSummary,
+      plan,
+      history,
+      loop: loop && { id: loop.id, title: loop.stage.title ?? loop.id, prompt: loop.stage.prompt, mode: loop.stage.item_briefs, items: loop.state.items, current: loop.item },
+    });
+    this.updateSession(sessionId, { seenLogId: lastLogId });
+    // Questions left open (e.g. across a restart) are answered before the agent continues.
+    text = await this.withAnswers(run.id, stageId, l, text);
+
+    let last = "";
+    let label = `Round ${visit.n}`;
+    let nudges = 0;
+    for (;;) {
+      if (l.signal?.forcedBy) break;
+      this.emitActivity(run.id, stageId, sessionId, "prompt", label, text);
+      this.updateSession(sessionId, { state: "busy" });
+      const res = await this.backend.turn(sessionId, text, l.abort.signal);
+      this.updateSession(sessionId, { state: res.ok ? "idle" : "error" });
+      if (l.abort.signal.aborted) {
+        await this.backend.interrupt(sessionId).catch(() => {});
+        throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+      }
+      last = res.lastText || last;
+      if (l.signal) break;
+      if (!res.ok) {
+        this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", author: title, body: `Agent error: ${res.error ?? "unknown"}` });
+        return "error";
+      }
+      // The agent paused itself to ask the human: wait, then resume it with the answers.
+      if (this.store.openAsks(run.id, "question").some((q) => q.stage === stageId)) {
+        text = await this.withAnswers(run.id, stageId, l, "");
+        label = "Answers";
+        continue;
+      }
+      if (nudges >= stage.nudges) {
+        this.log(run.id, {
+          kind: "system",
+          stage: stageId,
+          visit: visit.n,
+          outcome: "error",
+          author: title,
+          body: `Went idle ${nudges + 1} times without calling ${finishTool(stage)}.${last ? `\n\nLast message:\n\n${last}` : ""}`,
+        });
+        return "error";
+      }
+      nudges++;
+      label = `Nudge ${nudges}`;
+      text = nudge(stage, nudges, stage.nudges);
+    }
+
+    const sig = l.signal!;
+    if (sig.answer !== undefined && !sig.forcedBy) {
+      const sources = sig.sources?.length ? `\n\n**Sources**\n\n${sig.sources.map((x) => `- ${x}`).join("\n")}` : "";
+      this.log(run.id, {
+        kind: "research",
+        stage: stageId,
+        visit: visit.n,
+        author: title,
+        outcome: sig.outcome,
+        body: sig.answer + sources,
+        data: { sessionId, summary: sig.summary, sources: sig.sources ?? [], confidence: sig.confidence ?? null },
+      });
+      return sig.outcome;
+    }
+    if (sig.plan !== undefined && !sig.forcedBy) {
+      const steps = sig.steps?.length
+        ? `\n\n## Steps\n\n${sig.steps
+            .map((st, i) => {
+              const b = sig.stepBriefs?.[i];
+              const sub = b ? Object.entries(b).map(([k, v]) => `\n   - \`${k}\`: ${v.replace(/\n+/g, " ")}`).join("") : "";
+              return `${i + 1}. ${st}${sub}`;
+            })
+            .join("\n")}`
+        : "";
+      this.log(run.id, {
+        kind: "plan",
+        stage: stageId,
+        visit: visit.n,
+        author: title,
+        outcome: sig.outcome,
+        body: sig.plan + steps,
+        data: { sessionId, summary: sig.summary, steps: sig.steps ?? [], briefs: sig.briefs ?? {}, ...(sig.stepBriefs ? { stepBriefs: sig.stepBriefs } : {}) },
+      });
+      return sig.outcome;
+    }
+    const body = [sig.summary, last && last.trim() !== sig.summary.trim() && !sig.forcedBy ? `<details><summary>Final message</summary>\n\n${last.trim()}\n\n</details>` : ""]
+      .filter(Boolean)
+      .join("\n\n");
+    this.log(run.id, {
+      kind: sig.forcedBy ? "comment" : stage.role === "worker" ? "submission" : "verdict",
+      stage: stageId,
+      visit: visit.n,
+      author: sig.forcedBy ?? title,
+      outcome: sig.outcome,
+      body,
+      data: { sessionId, findings: sig.findings ?? [], forced: !!sig.forcedBy },
+    });
+    if (stage.role === "worker" && !sig.forcedBy && p.workspace.auto_commit) await this.commit(run, `${title} round ${visit.n}: ${firstLine(sig.summary)}`, stageId, visit.n);
+    if (stage.role === "reviewer" && !sig.forcedBy) l.handoff = { kind: "review", todos: sig.todos ?? [], summary: sig.summary, findings: sig.findings ?? [] };
+    return sig.outcome;
+  }
+
+  /**
+   * If the stage has open questions, mark the run waiting until a human answers
+   * them all. Then append any answers the agent has not seen yet to `prefix`.
+   */
+  private async withAnswers(runId: string, stageId: string, l: LiveRun, prefix: string): Promise<string> {
+    const open = () => this.store.openAsks(runId, "question").filter((q) => q.stage === stageId);
+    if (open().length) {
+      const wait = deferred<void>();
+      l.question = { stage: stageId, wait };
+      this.setRun(runId, { status: "waiting" });
+      const onAbort = () => wait.resolve();
+      l.abort.signal.addEventListener("abort", onAbort, { once: true });
+      // An answer may have landed between the check and the wait.
+      if (!open().length) wait.resolve();
+      await wait.promise;
+      l.abort.signal.removeEventListener("abort", onAbort);
+      l.question = undefined;
+      if (l.abort.signal.aborted) throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+      if (!this.store.openAsks(runId).length) this.setRun(runId, { status: "running" });
+    }
+    if (l.signal?.forcedBy) return prefix;
+    const fresh = this.store.asks(runId, "question").filter((q) => q.stage === stageId && q.resolved && !q.data?.delivered);
+    if (!fresh.length) return prefix;
+    for (const q of fresh) this.store.mergeAskData(q.id, { delivered: true });
+    const qa = answersPrompt(fresh.map((q) => ({ question: q.body, answer: q.answer ?? "" })));
+    return [prefix, qa].filter(Boolean).join("\n\n");
+  }
+
+  private async runCommandStage(run: Run, p: Pipeline, stageId: string, stage: CommandStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    const lc = this.loopContext(run, p, stageId);
+    const vars = {
+      ...p.vars,
+      run_id: run.id,
+      workspace: run.workspace,
+      branch: run.branch ?? "",
+      base: run.baseCommit ?? "",
+      visit: String(visit.n),
+      ...(lc ? { item: lc.item.text, item_n: String(lc.item.n), items_total: String(lc.state.items.length) } : {}),
+    };
+    const cmd = Array.isArray(stage.run) ? stage.run.map((a) => expandVars(a, vars)).join(" ") : expandVars(stage.run, vars);
+    this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}`, `$ ${cmd}`);
+    let buf = "";
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      if (buf) this.emitActivity(run.id, stageId, null, "output", null, buf);
+      buf = "";
+      flushTimer = null;
+    };
+    const res = await runCommand({
+      stage,
+      cwd: run.workspace,
+      vars,
+      env: { GAUNTLET_RUN_ID: run.id, GAUNTLET_STAGE: stageId, GAUNTLET_VISIT: String(visit.n), GAUNTLET_BASE: run.baseCommit ?? "" },
+      signal: l.abort.signal,
+      onOutput: (chunk) => {
+        buf += chunk;
+        if (buf.length > 4000) flush();
+        else flushTimer ??= setTimeout(flush, 300);
+      },
+    });
+    if (flushTimer) clearTimeout(flushTimer);
+    flush();
+    if (l.signal?.forcedBy) {
+      if (l.abort.signal.aborted && l.abort.signal.reason === "forced") l.abort = new AbortController();
+      this.log(run.id, { kind: "comment", stage: stageId, visit: visit.n, author: "human", outcome: l.signal.outcome, body: l.signal.summary, data: { forced: true } });
+      return l.signal.outcome;
+    }
+    if (res.aborted) throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+    const pass = res.code !== null && stage.pass_codes.includes(res.code);
+    const outcome = res.code === null && !res.timedOut ? "error" : pass ? "pass" : "fail";
+    const status = res.timedOut ? `timed out after ${stage.timeout} min` : res.code === null ? "failed to start" : `exit ${res.code}`;
+    this.log(run.id, {
+      kind: "command",
+      stage: stageId,
+      visit: visit.n,
+      author: title,
+      outcome,
+      body: `\`$ ${cmd}\` — ${status} in ${(res.durationMs / 1000).toFixed(1)}s\n\n\`\`\`\n${res.output.trimEnd()}\n\`\`\``,
+      data: { code: res.code, durationMs: res.durationMs, timedOut: res.timedOut },
+    });
+    if (outcome === "fail") {
+      const tail = res.output.trimEnd().slice(-3000);
+      l.handoff = { kind: "command", todos: [], summary: `\`${cmd}\` ${status}.${tail ? `\n\n\`\`\`\n${tail}\n\`\`\`` : ""}`, findings: [] };
+    }
+    return outcome;
+  }
+
+  private async runGate(run: Run, stageId: string, stage: GateStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    const ask =
+      this.store.openAsks(run.id, "gate").find((a) => a.stage === stageId) ??
+      this.store.addAsk({ id: newId(), runId: run.id, stage: stageId, kind: "gate", title, body: stage.prompt ?? "Approve to continue.", data: { visit: visit.n } });
+    this.bus.emit({ type: "ask", ask });
+    const wait = deferred<{ approve: boolean; comment: string }>();
+    l.gate = { askId: ask.id, wait };
+    this.setRun(run.id, { status: "waiting" });
+    const onAbort = () => wait.resolve({ approve: false, comment: "__aborted__" });
+    l.abort.signal.addEventListener("abort", onAbort, { once: true });
+    const decision = await wait.promise;
+    l.abort.signal.removeEventListener("abort", onAbort);
+    l.gate = undefined;
+    if (decision.comment === "__aborted__") throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+    const outcome = l.signal?.forcedBy ? l.signal.outcome : decision.approve ? "pass" : "fail";
+    const resolved = this.store.resolveAsk(ask.id, outcome);
+    if (resolved) this.bus.emit({ type: "ask", ask: resolved });
+    this.setRun(run.id, { status: "running" });
+    this.log(run.id, {
+      kind: "gate",
+      stage: stageId,
+      visit: visit.n,
+      author: "human",
+      outcome,
+      body: decision.comment || (outcome === "pass" ? "Approved." : "Changes requested."),
+    });
+    if (outcome === "fail" && decision.comment.trim()) l.handoff = { kind: "human", todos: [], summary: decision.comment.trim(), findings: [] };
+    return outcome;
+  }
+
+  // -------------------------------------------------------------------------
+  // loops
+  // -------------------------------------------------------------------------
+
+  /**
+   * Entering a loop stage: the item in progress (if any) is done; then start
+   * the next pending one ("next") or, with nothing left, finish ("done").
+   */
+  private async runLoop(run: Run, p: Pipeline, stageId: string, stage: LoopStage, l: LiveRun): Promise<string> {
+    const name = stage.title ?? stageId;
+    const st: LoopState = structuredClone(run.meta?.loops?.[stageId] ?? { items: [], current: null });
+    const notes: string[] = [];
+    const now = Date.now();
+
+    // Back from the body: the item is finished. Back from outside (say a human
+    // sent it back after the body gave up): the item resumes where it was.
+    let resume: number | null = null;
+    if (st.current !== null) {
+      const it = st.items[st.current];
+      if (it?.status === "active" && st.entry === "outside") resume = st.current;
+      else if (it?.status === "active") {
+        it.status = "done";
+        it.finished = now;
+        notes.push(`Item ${it.n} is done.`);
+      }
+      st.current = null;
+    }
+    delete st.entry;
+
+    const fresh = (text: string, source: LoopItem["source"], by?: string): LoopItem => ({ n: 0, text, source, ...(by ? { by } : {}), status: "pending" });
+    if (stage.items === "plan") {
+      const plan = this.store.latestLog(run.id, "plan");
+      if (plan && plan.id !== st.planLogId) {
+        const raw = (plan.data?.steps as string[] | undefined) ?? [];
+        const stepBriefs = (plan.data?.stepBriefs as (Record<string, string> | null)[] | undefined) ?? [];
+        const allowed = loopBriefStages(p, stageId);
+        const planItems = raw
+          .map((x, i): LoopItem | null => {
+            const text = String(x).trim();
+            if (!text) return null;
+            const it = fresh(text, "plan", plan.stage ?? undefined);
+            const b = stage.item_briefs === "none" ? {} : Object.fromEntries(Object.entries(stepBriefs[i] ?? {}).filter(([k]) => allowed.includes(k)));
+            if (Object.keys(b).length) {
+              it.briefs = b;
+              it.briefsBy = "plan";
+            }
+            return it;
+          })
+          .filter((x): x is LoopItem => !!x);
+        const steps = planItems;
+        const replaced = st.items.filter((i) => i.status === "pending").length;
+        const first = st.planLogId === undefined;
+        st.items = [...st.items.filter((i) => i.status === "done"), ...planItems];
+        st.planLogId = plan.id;
+        if (first) notes.push(`Took ${steps.length} step${steps.length === 1 ? "" : "s"} from ${plan.author}'s plan.`);
+        else notes.push(`A new plan replaces the ${replaced} item${replaced === 1 ? "" : "s"} not done yet with ${steps.length} step${steps.length === 1 ? "" : "s"}.`);
+      }
+      if (!st.items.length) {
+        st.items.push(fresh(`${run.title}\n\n${run.issue}`.trim(), "plan"));
+        notes.push("There are no plan steps, so the whole issue is one item.");
+      }
+    } else if (!st.items.length) {
+      st.items = stage.items.map((x) => fresh(x, "list"));
+    }
+    if (st.items.length > stage.max_items) {
+      const keep = st.items.filter((i) => i.status !== "pending");
+      const room = Math.max(0, stage.max_items - keep.length);
+      const pending = st.items.filter((i) => i.status === "pending");
+      if (pending.length > room) notes.push(`Only ${stage.max_items} items are allowed (max_items); ${pending.length - room} were dropped.`);
+      st.items = [...keep, ...pending.slice(0, room)];
+    }
+    st.items.forEach((it, i) => (it.n = i + 1));
+
+    if (resume !== null && st.items[resume]?.status === "active") {
+      const it = st.items[resume]!;
+      st.current = resume;
+      const base = { ...run.meta?.visitBase };
+      for (const b of loopBody(p, stageId)) base[b] = this.store.visitCount(run.id, b);
+      this.setRun(run.id, { meta: { ...run.meta, loops: { ...run.meta?.loops, [stageId]: st }, visitBase: base } });
+      this.log(run.id, {
+        kind: "system",
+        stage: stageId,
+        outcome: "next",
+        body: [...notes, `**${name}** · back to item ${it.n} of ${st.items.length}, which wasn't finished: ${firstLine(it.text)}`].join(" "),
+        data: { loop: stageId, item: it.n, of: st.items.length, text: it.text, source: it.source, resumed: true },
+      });
+      return "next";
+    }
+    const idx = st.items.findIndex((i) => i.status === "pending");
+    const meta = { ...run.meta, loops: { ...run.meta?.loops, [stageId]: st } };
+    if (idx < 0) {
+      this.setRun(run.id, { meta });
+      this.log(run.id, {
+        kind: "system",
+        stage: stageId,
+        outcome: "done",
+        body: [...notes, `**${name}**: all ${st.items.length} item${st.items.length === 1 ? "" : "s"} done.`].join(" "),
+        data: { loop: stageId, done: st.items.length },
+      });
+      return "done";
+    }
+    const it = st.items[idx]!;
+    it.status = "active";
+    it.started = now;
+    st.current = idx;
+    // A briefing agent writes this item's instructions, unless the plan already did.
+    if (stage.item_briefs === "agent" && !it.briefs) {
+      this.setRun(run.id, { meta }); // so the PR log and UI show the item while it's briefed
+      const briefs = await this.briefItem(this.mustRun(run.id), p, stageId, stage, st, it, l);
+      if (briefs) {
+        it.briefs = briefs;
+        it.briefsBy = "agent";
+      }
+      run = this.mustRun(run.id);
+    }
+    // Every item gets the body's full max_visits budget.
+    const base = { ...run.meta?.visitBase };
+    for (const b of loopBody(p, stageId)) base[b] = this.store.visitCount(run.id, b);
+    this.setRun(run.id, { meta: { ...meta, visitBase: base } });
+    this.log(run.id, {
+      kind: "system",
+      stage: stageId,
+      outcome: "next",
+      body:
+        [...notes, `**${name}** · item ${it.n} of ${st.items.length}${it.source === "fix" ? " (fix)" : ""}: ${firstLine(it.text)}`].join(" ") +
+        (it.briefs ? `\n\n${Object.entries(it.briefs).map(([k, v]) => `- **${p.stages[k]?.title ?? k}**: ${v.replace(/\n+/g, " ")}`).join("\n")}` : ""),
+      data: { loop: stageId, item: it.n, of: st.items.length, text: it.text, source: it.source, ...(it.briefs ? { briefs: it.briefs, briefsBy: it.briefsBy } : {}) },
+    });
+    return "next";
+  }
+
+  /**
+   * Work is routed into a loop. Note whether it came from the loop's body;
+   * feedback from a stage outside it (a reviewer's todos or findings, a failed
+   * command, a human's comment) becomes fix items, done before anything still
+   * pending.
+   */
+  private enterLoop(runId: string, p: Pipeline, loopId: string, from: string, h: Handoff | null) {
+    const run = this.mustRun(runId);
+    const loop = p.stages[loopId] as LoopStage;
+    const inside = loopBody(p, loopId).includes(from);
+    const st: LoopState = structuredClone(run.meta?.loops?.[loopId] ?? { items: [], current: null });
+    st.entry = inside ? "body" : "outside";
+    const fromName = p.stages[from]?.title ?? from;
+    let texts = inside || !h ? [] : h.todos;
+    if (!inside && h && !texts.length && (h.summary || h.findings.length)) {
+      texts = [
+        h.kind === "human"
+          ? `Address the human's feedback:\n\n${h.summary}`
+          : h.kind === "command"
+            ? `Make ${fromName} pass: ${h.summary}`
+            : `Address ${fromName}'s review: ${h.summary}${h.findings.length ? `\n\n${formatFindings(h.findings)}` : ""}`,
+      ];
+    }
+    const room = Math.max(0, loop.max_items - st.items.length);
+    const add = texts.slice(0, room);
+    const at = st.items.findIndex((i) => i.status === "pending");
+    st.items.splice(at < 0 ? st.items.length : at, 0, ...add.map((text): LoopItem => ({ n: 0, text, source: "fix", by: from, status: "pending" })));
+    st.items.forEach((it, i) => (it.n = i + 1));
+    if (st.current !== null && at >= 0 && at <= st.current) st.current += add.length;
+    this.setRun(runId, { meta: { ...run.meta, loops: { ...run.meta?.loops, [loopId]: st } } });
+    if (!texts.length) return;
+    this.log(runId, {
+      kind: "system",
+      stage: loopId,
+      body:
+        `${fromName} sent the work back to **${loop.title ?? loopId}** with ${add.length} fix item${add.length === 1 ? "" : "s"}.` +
+        (add.length < texts.length ? ` ${texts.length - add.length} more didn't fit (max_items ${loop.max_items}).` : ""),
+      data: { loop: loopId, added: add.length },
+    });
+  }
+
+  /**
+   * Run the loop's briefing agent for one item. It keeps one read-only session
+   * across items (so it researches once), and gets the plan and what happened
+   * since its last turn. Returns the instructions, or null if it didn't give any.
+   */
+  private async briefItem(run: Run, p: Pipeline, loopId: string, loop: LoopStage, st: LoopState, item: LoopItem, l: LiveRun): Promise<Record<string, string> | null> {
+    const stages = loopBriefStages(p, loopId);
+    if (!stages.length) return null;
+    const name = `${loop.title ?? loopId} (briefing)`;
+    let session = this.store.stageSession(run.id, loopId);
+    const firstTurn = !session;
+    if (!session) {
+      const sessionId = await this.backend.createSession({
+        runId: run.id,
+        stage: loopId,
+        title: `${run.title} · ${name}`,
+        directory: run.workspace,
+        permissions: permissionRules("read_only"),
+        agent: p.opencode.agent,
+        ...this.modelFor(p, loop as unknown as AgentStage),
+      });
+      this.sessionRun.set(sessionId, { runId: run.id, stage: loopId });
+      session = this.store.upsertSession({
+        sessionId,
+        runId: run.id,
+        stage: loopId,
+        parentId: null,
+        model: this.modelFor(p, loop as unknown as AgentStage).model ?? null,
+        title: name,
+        state: "idle",
+        seenLogId: 0,
+        costUsd: 0,
+        tokens: 0,
+        created: Date.now(),
+        updated: Date.now(),
+      });
+      this.bus.emit({ type: "session", session });
+    }
+    const sessionId = session.sessionId;
+    const unseen = firstTurn ? [] : this.store.log(run.id, session.seenLogId).filter((e) => ["submission", "verdict", "gate", "comment", "command", "answer"].includes(e.kind));
+    const lastLogId = this.store.log(run.id, session.seenLogId).at(-1)?.id ?? session.seenLogId;
+    let text = briefingPrompt({ pipeline: p, run, loopId, loop, firstTurn, items: st.items, item, stages, plan: this.store.latestLog(run.id, "plan"), log: unseen.slice(-12) });
+    this.updateSession(sessionId, { seenLogId: lastLogId });
+    l.activeSession = sessionId;
+    l.signal = null;
+    for (let nudges = 0; ; nudges++) {
+      this.emitActivity(run.id, loopId, sessionId, "prompt", nudges ? `Nudge ${nudges}` : `Item ${item.n}`, text);
+      this.updateSession(sessionId, { state: "busy" });
+      const res = await this.backend.turn(sessionId, text, l.abort.signal);
+      this.updateSession(sessionId, { state: res.ok ? "idle" : "error" });
+      if (l.abort.signal.aborted) {
+        await this.backend.interrupt(sessionId).catch(() => {});
+        throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+      }
+      // Set by handleTool while the turn ran (TypeScript can't see that).
+      const sig = l.signal as Signal | null;
+      if (sig?.forcedBy) return null; // a human forced the loop's outcome
+      if (sig?.briefs) {
+        l.signal = null;
+        return sig.briefs;
+      }
+      if (!res.ok || nudges >= 2) {
+        this.log(run.id, {
+          kind: "system",
+          stage: loopId,
+          body: `The briefing agent ${res.ok ? `didn't call ${TOOL_NAMES.brief}` : `failed (${res.error ?? "unknown error"})`}; item ${item.n} goes ahead without per-stage instructions.`,
+        });
+        return null;
+      }
+      text = `You went idle without calling \`${TOOL_NAMES.brief}\`. Call it now with the instructions for item ${item.n} (keys: ${stages.map((s) => `\`${s}\``).join(", ")}).`;
+    }
+  }
+
+  /** The loop this stage is running inside, and its current item. */
+  private loopContext(run: Run, p: Pipeline, stageId: string) {
+    const id = loopOf(p, stageId);
+    if (!id) return undefined;
+    const state = run.meta?.loops?.[id];
+    const item = state && state.current !== null ? state.items[state.current] : undefined;
+    if (!state || !item) return undefined;
+    return { id, stage: p.stages[id] as LoopStage, state, item };
+  }
+
+  // -------------------------------------------------------------------------
+  // helpers
+  // -------------------------------------------------------------------------
+
+  private async commit(run: Run, message: string, stage: string, visit: number) {
+    try {
+      const sha = await commitAll(run.workspace, message);
+      if (sha) {
+        const d = await diff(run.workspace, run.baseCommit);
+        this.log(run.id, {
+          kind: "commit",
+          stage,
+          visit,
+          author: "gauntlet",
+          body: message,
+          data: { sha, files: d.files.length, additions: d.additions, deletions: d.deletions },
+        });
+      }
+    } catch (err) {
+      this.log(run.id, { kind: "system", stage, body: `Auto-commit failed: ${(err as Error).message}` });
+    }
+  }
+
+  private async attachTools(run: Run) {
+    const base = this.opts.mcpBaseUrl?.();
+    if (!base) return;
+    try {
+      await this.backend.attachTools(run.workspace, `${base}/mcp/${run.id}`);
+    } catch (err) {
+      this.log(run.id, { kind: "system", body: `Could not register Gauntlet tools with ${this.backend.name}: ${(err as Error).message}` });
+    }
+  }
+
+  private async detachTools(run: Run) {
+    try {
+      await this.backend.detachTools(run.workspace);
+    } catch {}
+  }
+
+  private onSession(s: Parameters<import("../backends/types").BackendHooks["session"]>[0]) {
+    const known = this.store.getSession(s.sessionId);
+    if (!known) {
+      if (!s.parentId) return; // a top-level session we did not create
+      const parent = this.store.getSession(s.parentId);
+      if (!parent) return;
+      this.sessionRun.set(s.sessionId, { runId: parent.runId, stage: parent.stage });
+      const sess = this.store.upsertSession({
+        sessionId: s.sessionId,
+        runId: parent.runId,
+        stage: parent.stage,
+        parentId: s.parentId,
+        model: parent.model,
+        title: s.title ?? "sub-agent",
+        state: s.state ?? "busy",
+        seenLogId: 0,
+        costUsd: s.costUsd ?? 0,
+        tokens: s.tokens ?? 0,
+        created: Date.now(),
+        updated: Date.now(),
+      });
+      this.bus.emit({ type: "session", session: sess });
+      return;
+    }
+    this.updateSession(s.sessionId, { state: s.state, costUsd: s.costUsd, tokens: s.tokens, title: s.title });
+    if (s.costUsd !== undefined) {
+      const total = this.store.sessions(known.runId).reduce((n, x) => n + x.costUsd, 0);
+      this.setRun(known.runId, { costUsd: total });
+      this.enforceCost(known.runId);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Merge runs (in the repository itself)
+  // -------------------------------------------------------------------------
+
+  /**
+   * A merge run works in the repository's own checkout, on the target branch,
+   * with no uncommitted changes. If that isn't so, ask the human what to do
+   * (suggesting a switch to the target) and wait.
+   */
+  private async readyForMerge(runId: string, l: LiveRun): Promise<boolean> {
+    for (;;) {
+      const run = this.mustRun(runId);
+      const target = run.meta?.merge?.target;
+      if (!target) return true;
+      const current = await currentBranch(run.repo);
+      const dirty = await trackedChanges(run.repo);
+      if (current === target && !dirty.length) {
+        const head = (await git(run.repo, ["rev-parse", "HEAD"])).out.trim();
+        const meta: RunMeta = { ...run.meta, merge: { ...run.meta!.merge!, rollback: run.meta?.merge?.rollback ?? head } };
+        if (!run.meta?.merge?.rollback) this.log(runId, { kind: "system", body: `Repository ready on \`${target}\` at ${head.slice(0, 7)}. To undo this merge later: \`git reset --hard ${head.slice(0, 10)}\`.` });
+        this.setRun(runId, { meta, baseCommit: run.meta?.merge?.rollback ?? head, status: "running" });
+        return true;
+      }
+      const problems = [
+        current !== target ? `it is on **${current ?? "a detached HEAD"}**, not \`${target}\`` : "",
+        dirty.length ? `it has uncommitted changes in ${dirty.length} file${dirty.length > 1 ? "s" : ""} (${dirty.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${dirty.length > 5 ? ", …" : ""})` : "",
+      ].filter(Boolean);
+      const ask =
+        this.store.openAsks(runId, "workspace")[0] ??
+        this.store.addAsk({
+          id: newId(),
+          runId,
+          stage: run.stage ?? "merge",
+          kind: "workspace",
+          title: `Get ${run.repo} ready to merge into ${target}`,
+          body:
+            `This merge runs in your repository at \`${run.repo}\`, but ${problems.join(" and ")}. ` +
+            (dirty.length
+              ? `Stash the changes and switch to \`${target}\` (suggested), or fix it yourself and check again.`
+              : `Switch to \`${target}\` (suggested), or fix it yourself and check again.`),
+          data: { current, target, dirty, suggested: dirty.length ? "stash" : "switch" },
+        });
+      this.bus.emit({ type: "ask", ask });
+      this.setRun(runId, { status: "waiting" });
+      const wait = deferred<string>();
+      l.workspaceAsk = { askId: ask.id, wait };
+      const onAbort = () => wait.resolve("__aborted__");
+      l.abort.signal.addEventListener("abort", onAbort, { once: true });
+      const choice = await wait.promise;
+      l.abort.signal.removeEventListener("abort", onAbort);
+      l.workspaceAsk = undefined;
+      if (choice === "__aborted__") {
+        this.store.discardOpenVisits(runId);
+        l.abort = new AbortController();
+        return false;
+      }
+      const done = this.store.resolveAsk(ask.id, choice);
+      if (done) this.bus.emit({ type: "ask", ask: done });
+      if (choice === "cancel") {
+        this.log(runId, { kind: "system", body: "Merge cancelled before it started." });
+        this.setRun(runId, { status: "cancelled" });
+        await this.detachTools(this.mustRun(runId));
+        return false;
+      }
+      if (choice === "switch" || choice === "stash") {
+        const r = await checkoutBranch(run.repo, target, choice === "stash" ? `gauntlet: before merging into ${target} (${runId})` : undefined);
+        this.log(runId, { kind: "system", body: r.ok ? r.message : `Couldn't get the repository ready: ${r.message}` });
+      }
+      // "recheck" (or after switching): loop and look again.
+    }
+  }
+
+  /**
+   * A merge task: a run of the merge pipeline, in the repository itself, that
+   * merges `branches` into `target`. Its issue says what each branch's run was for.
+   */
+  async createMergeRun(input: CreateMergeRun): Promise<Run> {
+    const repo = resolve(input.repo || this.opts.defaultRepo || process.cwd());
+    if (!(await isGitRepo(repo))) throw new Error(`${repo} is not a git repository`);
+    if ((await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${input.target}`])).code !== 0) throw new Error(`target branch "${input.target}" does not exist`);
+    const names: string[] = [];
+    for (const b of input.branches) {
+      if (!b.branch || names.includes(b.branch)) continue;
+      if (b.branch === input.target) throw new Error("the target can't also be merged into itself");
+      if ((await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${b.branch}`])).code !== 0) throw new Error(`branch "${b.branch}" does not exist`);
+      names.push(b.branch);
+    }
+    if (!names.length) throw new Error("choose at least one branch to merge");
+    const runs = await this.merges.associate(repo, names);
+    const branches: MergeBranch[] = names.map((name) => {
+      const given = input.branches.find((b) => b.branch === name)?.runId;
+      const run = (given ? this.store.getRun(given) : undefined) ?? runs.find((r) => r.branch === name);
+      return { branch: name, runId: run?.id ?? null, title: run?.title ?? name };
+    });
+    const pipelineId = input.pipelineId || "merge";
+    if (!this.pipelines.exists(pipelineId)) throw new Error(`there is no "${pipelineId}" pipeline to run merges with; create one (see the bundled merge.yaml) or pick another`);
+    return this.createRun({
+      pipelineId,
+      title: input.title?.trim() || `Merge ${branches.length === 1 ? `"${branches[0]!.title}"` : `${branches.length} branches`} into ${input.target}`,
+      issue: mergeIssue(this.store, input.target, branches),
+      repo,
+      kind: "merge",
+      model: input.model,
+      variant: input.variant,
+      vars: { target: input.target, branches: branches.map((b) => `- ${b.branch}`).join("\n") },
+      meta: { merge: { target: input.target, branches, push: input.push ?? "off" } },
+      sequenceId: input.sequenceId,
+      phase: input.phase,
+      deferred: input.deferred,
+    });
+  }
+
+  /** The human chose how to get the repository ready for a merge run. */
+  answerWorkspace(askId: string, choice: "switch" | "stash" | "recheck" | "cancel"): Ask {
+    const ask = this.store.getAsk(askId);
+    if (!ask || ask.kind !== "workspace" || ask.resolved) throw new Error("no open repository check");
+    const l = this.live.get(ask.runId);
+    if (!l?.workspaceAsk || l.workspaceAsk.askId !== askId) throw new Error("that merge isn't waiting (is the run paused?)");
+    l.workspaceAsk.wait.resolve(choice);
+    return ask;
+  }
+
+  /** Check every branch really is merged, then push if asked. Returns false if the merge is incomplete. */
+  private async finishMerge(run: Run): Promise<boolean> {
+    const m = run.meta?.merge;
+    if (!m) return true;
+    const merged: string[] = [];
+    const missing: string[] = [];
+    for (const b of m.branches) {
+      const r = await git(run.repo, ["merge-base", "--is-ancestor", `refs/heads/${b.branch}`, "HEAD"]);
+      (r.code === 0 ? merged : missing).push(b.branch);
+    }
+    const onTarget = (await currentBranch(run.repo)) === m.target;
+    let meta: RunMeta = { ...run.meta, merge: { ...m, merged, missing } };
+    if (missing.length || !onTarget) {
+      const why = !onTarget ? `the repository is no longer on \`${m.target}\`` : `not merged into \`${m.target}\`: ${missing.map((x) => `\`${x}\``).join(", ")}`;
+      this.log(run.id, { kind: "system", outcome: "failure", body: `Merge incomplete: ${why}.` });
+      this.setRun(run.id, { meta, error: `merge incomplete: ${why.replace(/`/g, "")}` });
+      return false;
+    }
+    this.log(run.id, { kind: "system", outcome: "success", body: `Verified: all ${merged.length} branch${merged.length > 1 ? "es are" : " is"} merged into \`${m.target}\`.` });
+    if (m.push === "upstream") {
+      const pushed = await pushTarget(run.repo, m.target, `gauntlet/merged-${m.target.replace(/[^A-Za-z0-9._-]+/g, "-")}-${run.id.slice(-6)}`);
+      meta = { ...meta, merge: { ...meta.merge!, pushed } };
+      this.log(run.id, { kind: "system", outcome: pushed.ok ? "success" : "failure", body: pushed.message });
+    }
+    this.setRun(run.id, { meta });
+    return true;
+  }
+
+  /** Runs whose branch reached a target: via a merge run, or a legacy merge job. */
+  mergedRuns(): Map<string, RunMerge> {
+    const out = this.merges.mergedRuns();
+    for (const r of this.store.listRuns(1000)) {
+      const m = r.meta?.merge;
+      if (r.kind !== "merge" || r.status !== "succeeded" || !m?.merged) continue;
+      for (const b of m.branches) {
+        if (!b.runId || !m.merged.includes(b.branch)) continue;
+        const prev = out.get(b.runId);
+        if (!prev || !prev.applied || prev.when < r.updated) out.set(b.runId, { mergeId: r.id, target: m.target, applied: true, when: r.updated, via: "run" });
+      }
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Models, defaults and cost
+  // -------------------------------------------------------------------------
+
+  /** Models the backend can run (cached for a minute). */
+  async models(refresh = false): Promise<ModelCatalog> {
+    if (!refresh && this.catalog && Date.now() - this.catalog.fetched < CATALOG_TTL) return this.catalog;
+    if (!this.backend.listModels) return { models: [], opencodeDefault: null, fetched: Date.now(), error: `${this.backend.name} does not list models` };
+    try {
+      const { models, opencodeDefault } = await this.backend.listModels();
+      this.catalog = { models, opencodeDefault, fetched: Date.now() };
+    } catch (err) {
+      return { models: this.catalog?.models ?? [], opencodeDefault: this.catalog?.opencodeDefault ?? null, fetched: Date.now(), error: (err as Error).message };
+    }
+    return this.catalog;
+  }
+
+  updateSettings(patch: Partial<Record<keyof Settings, unknown>>): Settings {
+    const settings = this.settings.update(patch);
+    this.bus.emit({ type: "settings", settings });
+    return settings;
+  }
+
+  /** Which model a stage runs on: the stage's own, else the pipeline's, else Gauntlet's default. */
+  modelFor(p: Pipeline, stage: AgentStage): { model?: string; variant?: string } {
+    if (stage.model) return { model: stage.model, variant: stage.variant };
+    if (p.opencode.model) return { model: p.opencode.model, variant: stage.variant ?? p.opencode.variant };
+    const s = this.settings.get();
+    if (s.defaultModel) return { model: s.defaultModel, variant: stage.variant ?? s.defaultVariant };
+    return { variant: stage.variant };
+  }
+
+  costCap(p: Pipeline): number | undefined {
+    return p.limits.max_cost_usd ?? this.settings.get().maxCostUsd;
+  }
+
+  /** Refuse to start a run whose models OpenCode doesn't have (instead of failing mid-run). */
+  private async checkModels(p: Pipeline) {
+    if (!this.backend.listModels) return;
+    const cat = await this.models();
+    if (cat.error || !cat.models.length) return; // can't verify; let OpenCode decide
+    const problems: string[] = [];
+    for (const [id, s] of Object.entries(p.stages)) {
+      if (s.type !== "agent") continue;
+      const { model, variant } = this.modelFor(p, s);
+      if (!model) continue;
+      const m = findModel(cat.models, model);
+      if (!m) {
+        const near = suggestModels(cat.models, model).map((x) => x.ref);
+        problems.push(`${id}: model "${model}" isn't available in OpenCode${near.length ? ` (did you mean ${near.join(", ")}?)` : ""}`);
+      } else if (variant && !m.variants.includes(variant)) {
+        problems.push(`${id}: ${model} has no variant "${variant}"${m.variants.length ? ` (it has: ${m.variants.join(", ")})` : ""}`);
+      }
+    }
+    if (problems.length) throw new Error(problems.join("; "));
+  }
+
+  /** Stop a run the moment its spend crosses the cap, even mid-stage. */
+  private enforceCost(runId: string) {
+    const run = this.store.getRun(runId);
+    const l = this.live.get(runId);
+    if (!run || !l || l.costHalted || TERMINAL.includes(run.status)) return;
+    const cap = this.costCap(this.pipelineOf(run));
+    if (!cap || run.costUsd < cap) return;
+    l.costHalted = true;
+    l.stopReason = "cancel";
+    l.abort.abort();
+    void l.loop.then(() => this.fail(runId, `cost limit ($${cap}) reached: spent $${run.costUsd.toFixed(2)}`));
+  }
+
+  private onPermission(p: { runId: string; stage: string; sessionId: string; requestId: string; action: string; resources: string[] }) {
+    const ask = this.store.addAsk({
+      id: newId(),
+      runId: p.runId,
+      stage: p.stage,
+      kind: "permission",
+      title: `${p.action} ${p.resources.join(", ")}`.trim(),
+      body: `The **${p.stage}** agent asks to \`${p.action}\`${p.resources.length ? ` on ${p.resources.map((r) => `\`${r}\``).join(", ")}` : ""}.`,
+      data: { sessionId: p.sessionId, requestId: p.requestId, action: p.action, resources: p.resources },
+    });
+    this.bus.emit({ type: "ask", ask });
+    const run = this.store.getRun(p.runId);
+    if (run?.status === "running") this.setRun(p.runId, { status: "waiting" });
+  }
+
+  sessionOwner(sessionId: string) {
+    return this.sessionRun.get(sessionId);
+  }
+
+  private updateSession(sessionId: string, patch: Partial<{ state: any; seenLogId: number; costUsd: number; tokens: number; title: string }>) {
+    const s = this.store.getSession(sessionId);
+    if (!s) return;
+    const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const next = this.store.upsertSession({ ...s, ...clean, updated: Date.now() });
+    this.bus.emit({ type: "session", session: next });
+  }
+
+  private emitActivity(runId: string, stage: string, sessionId: string | null, kind: any, title: string | null, body: string) {
+    const a = this.store.addActivity({ runId, stage, sessionId, kind, title, body, data: null });
+    this.bus.emit({ type: "activity", activity: a });
+  }
+
+  private log(runId: string, e: Partial<Omit<LogEntry, "id" | "runId" | "ts">> & { kind: LogEntry["kind"]; body: string }): LogEntry {
+    const entry = this.store.appendLog({
+      runId,
+      kind: e.kind,
+      stage: e.stage ?? null,
+      visit: e.visit ?? null,
+      author: e.author ?? "gauntlet",
+      outcome: e.outcome ?? null,
+      body: e.body,
+      data: e.data ?? null,
+    });
+    this.bus.emit({ type: "log", entry });
+    return entry;
+  }
+
+  private setRun(runId: string, patch: Partial<Run>): Run {
+    const run = this.store.updateRun(runId, patch);
+    this.bus.emit({ type: "run", run });
+    return run;
+  }
+
+  private fail(runId: string, reason: string) {
+    this.log(runId, { kind: "system", outcome: "failure", body: `Run failed: ${reason}` });
+    const run = this.setRun(runId, { status: "failed", error: reason.replace(/\*\*/g, "") });
+    void this.detachTools(run);
+  }
+
+  private mustRun(runId: string): Run {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error(`run ${runId} not found`);
+    return run;
+  }
+
+  private pipelineOf(run: Run): Pipeline {
+    const { pipeline } = loadPipeline(run.pipelineYaml);
+    if (!pipeline) throw new Error("run pipeline snapshot is invalid");
+    return pipeline;
+  }
+}
+
+export function parseFindings(raw: unknown): Finding[] {
+  let list = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return raw.trim() ? [{ severity: "major", issue: raw.trim() }] : [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const sev = new Set(["blocker", "major", "minor", "nit"]);
+  return list
+    .map((f): Finding | null => {
+      if (typeof f === "string") return { severity: "major", issue: f };
+      if (!f || typeof f !== "object") return null;
+      const o = f as Record<string, unknown>;
+      const issue = String(o.issue ?? o.description ?? o.message ?? "").trim();
+      if (!issue) return null;
+      return {
+        severity: sev.has(String(o.severity)) ? (o.severity as Finding["severity"]) : "major",
+        issue,
+        file: o.file ? String(o.file) : undefined,
+        line: Number.isFinite(Number(o.line)) && o.line !== undefined && o.line !== null ? Number(o.line) : undefined,
+        suggestion: o.suggestion ? String(o.suggestion) : undefined,
+      };
+    })
+    .filter((f): f is Finding => f !== null);
+}
+
+export function parseBriefs(raw: unknown, allowed: string[]): { briefs: Record<string, string>; unknown: string[] } {
+  let obj = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = {};
+    }
+  }
+  const briefs: Record<string, string> = {};
+  const unknown: string[] = [];
+  if (Array.isArray(obj)) {
+    // Also accept [{ stage, brief }]
+    obj = Object.fromEntries(obj.map((x) => [String((x as Record<string, unknown>)?.stage ?? ""), (x as Record<string, unknown>)?.brief]));
+  }
+  if (obj && typeof obj === "object") {
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const text = typeof v === "string" ? v.trim() : "";
+      if (!text) continue;
+      if (allowed.includes(k)) briefs[k] = text;
+      else if (k) unknown.push(k);
+    }
+  }
+  return { briefs, unknown };
+}
+
+/** Plan steps: strings, or { step, briefs } with per-stage instructions for that step (only `allowed` stages kept). */
+export function parsePlanSteps(raw: unknown, allowed: string[]): { steps: string[]; stepBriefs: (Record<string, string> | null)[]; unknown: string[] } {
+  let list = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return { steps: parseSteps(raw), stepBriefs: [], unknown: [] };
+    }
+  }
+  if (!Array.isArray(list)) return { steps: [], stepBriefs: [], unknown: [] };
+  const steps: string[] = [];
+  const stepBriefs: (Record<string, string> | null)[] = [];
+  const unknown = new Set<string>();
+  for (const x of list.slice(0, 50)) {
+    const o = x && typeof x === "object" ? (x as Record<string, unknown>) : null;
+    const text = (typeof x === "string" ? x : String(o?.step ?? o?.title ?? o?.description ?? "")).trim();
+    if (!text) continue;
+    steps.push(text);
+    const { briefs, unknown: u } = o?.briefs ? parseBriefs(o.briefs, allowed) : { briefs: {}, unknown: [] };
+    u.forEach((k) => unknown.add(k));
+    stepBriefs.push(Object.keys(briefs).length ? briefs : null);
+  }
+  return { steps, stepBriefs, unknown: [...unknown] };
+}
+
+export function parseSteps(raw: unknown): string[] {
+  let list = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      list = raw.split("\n").map((l) => l.replace(/^\s*(?:[-*]|\d+[.)])\s*/, ""));
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((x) => (typeof x === "string" ? x : x && typeof x === "object" ? String((x as Record<string, unknown>).title ?? (x as Record<string, unknown>).step ?? (x as Record<string, unknown>).description ?? "") : ""))
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .slice(0, 50);
+}
+
+function firstLine(s: string): string {
+  const l = s.trim().split("\n")[0] ?? "";
+  return l.length > 72 ? l.slice(0, 69) + "…" : l;
+}
+
+/** Sortable, URL-safe id: time prefix + randomness. */
+export function newId(): string {
+  const t = Date.now().toString(36).padStart(9, "0");
+  const r = crypto.getRandomValues(new Uint8Array(6));
+  return t + Array.from(r, (b) => (b % 36).toString(36)).join("");
+}
+
+export { formatFindings };

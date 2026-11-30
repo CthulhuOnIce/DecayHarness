@@ -1,0 +1,33 @@
+# The smallest useful loop: one worker, one adversarial read-only reviewer.
+name: Quick review
+description: Developer works until done; a reviewer tries to break it; repeat until it passes.
+
+stages:
+  dev:
+    type: agent
+    title: Developer
+    prompt: |
+      Implement the issue completely, including tests. When done, call the
+      gauntlet `submit` tool with a summary.
+    on: { submitted: review }
+
+  review:
+    type: agent
+    title: Reviewer
+    role: reviewer
+    permissions: read_only
+    prompt: |
+      Adversarially review the change. Fail it for any real bug, missing
+      requirement or untested path, with concrete findings.
+    max_visits: 4
+    on: { pass: done, fail: dev, exhausted: stuck }
+
+  done:
+    type: end
+    title: Merged
+    status: success
+
+  stuck:
+    type: end
+    title: Needs a human
+    status: failure

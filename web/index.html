@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Gauntlet" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234f5bd5'/%3E%3Cpath d='M9 10h14M9 16h9M9 22h14' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <title>Gauntlet</title>
+    <script>
+      // If the app can't load or start, say why instead of leaving a blank page.
+      (function () {
+        var KEY = "gauntlet.reloaded";
+        function app() {
+          return document.getElementById("app");
+        }
+        function show(what, detail) {
+          var el = app();
+          if (!el || el.querySelector(".boot-error") || (el.children.length && !el.dataset.failed)) return;
+          el.dataset.failed = "1";
+          el.innerHTML =
+            '<div class="boot-error" style="max-width:560px;margin:12vh auto;padding:20px;font:15px/1.5 system-ui,sans-serif;color:#1d2330">' +
+            '<h1 style="font-size:20px;margin:0 0 8px">Gauntlet couldn\'t start</h1><p style="margin:0 0 12px"></p>' +
+            '<pre style="white-space:pre-wrap;background:#f1f3f6;padding:10px;border-radius:6px;font-size:12px;overflow:auto"></pre>' +
+            '<button style="font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #4f5bd5;background:#4f5bd5;color:#fff">Reload</button></div>';
+          el.querySelector("p").textContent = what;
+          el.querySelector("pre").textContent = detail || "";
+          el.querySelector("button").onclick = function () {
+            try { sessionStorage.removeItem(KEY); } catch (e) {}
+            location.reload();
+          };
+        }
+        window.__gauntletFail = show;
+        window.addEventListener(
+          "error",
+          function (e) {
+            var t = e.target;
+            // Icons and the manifest don't matter; scripts and stylesheets do.
+            if (t && t.tagName === "LINK" && !/stylesheet|modulepreload/.test(t.rel)) return;
+            if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+              // A built file is missing: this page is probably cached from an older build. Reload once.
+              var again = false;
+              try { again = !sessionStorage.getItem(KEY); sessionStorage.setItem(KEY, "1"); } catch (x) {}
+              if (again) return location.reload();
+              var url = t.src || t.href;
+              show("Part of the app didn't load. Copy the details below into a bug report.", url + "\n\nChecking…");
+              // Say what the server answered: that's what tells the causes apart.
+              fetch(url, { cache: "no-store" })
+                .then(function (r) {
+                  return r.text().then(function (body) {
+                    return "HTTP " + r.status + " " + (r.headers.get("content-type") || "") + "\n" + body.slice(0, 300);
+                  });
+                })
+                .catch(function (err) { return "Request failed: " + err; })
+                .then(function (answer) {
+                  var pre = app() && app().querySelector(".boot-error pre");
+                  if (pre) pre.textContent = url + "\n\n" + answer + "\n\n" + navigator.userAgent;
+                });
+            } else if (app() && !app().children.length) {
+              show("The app hit an error while starting.", (e.message || "") + (e.error && e.error.stack ? "\n\n" + e.error.stack : ""));
+            }
+          },
+          true,
+        );
+        window.addEventListener("unhandledrejection", function (e) {
+          if (app() && !app().children.length) show("The app hit an error while starting.", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
+        });
+        window.addEventListener("load", function () {
+          setTimeout(function () {
+            if (app() && !app().children.length) show("Nothing was drawn. This browser may be too old for the app, or a script was blocked.", navigator.userAgent);
+          }, 4000);
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

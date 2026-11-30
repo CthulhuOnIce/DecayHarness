@@ -1,0 +1,105 @@
+# Big changes, one step at a time. A planner splits the work into small,
+# self-contained steps. A developer and a reviewer then take the steps one by
+# one, each step with fresh sessions and its own review budget, so no single
+# turn has to hold the whole project. After the last step the test suite and a
+# final reviewer look at the change as a whole; anything they reject comes back
+# into the loop as fix steps. Docs are written at the very end, then a human
+# approves (or writes what to change, which also becomes a fix step).
+name: Phased feature
+description: Plan in steps → dev + review per step → tests → whole-change review (fixes loop back) → docs → human
+
+workspace:
+  worktree: true
+  base: HEAD
+
+limits:
+  max_steps: 120 # every step costs a few stage runs
+
+stages:
+  plan:
+    type: agent
+    title: Planner
+    role: planner
+    prompt: |
+      Study the issue and the codebase, then plan the change as an ordered
+      list of small steps. Each step must be self-contained, leave the code
+      working with its tests passing, and be reviewable on its own; later
+      steps build on earlier ones. Put the detail a step needs in the step.
+    on: { planned: steps }
+
+  steps:
+    type: loop
+    title: Step by step
+    items: plan # the planner's steps; a re-plan replaces the ones not done yet
+    item_briefs: plan # the planner also writes each step's instructions for dev and step_review
+    # item_briefs: agent  # or: a read-only briefing agent writes them before each step
+    sessions: per_item # dev and reviewer start fresh on every step
+    prompt: Keep the change to this step. If something belongs to a later step, leave it and say so in your summary.
+    on: { next: dev, done: tests }
+
+  dev:
+    type: agent
+    title: Developer
+    prompt: |
+      Implement the current step, with tests. When it is complete and the
+      tests pass, call the gauntlet `submit` tool. If the reviewer rejected
+      your last submission, address every finding first.
+    on: { submitted: step_review }
+
+  step_review:
+    type: agent
+    title: Step reviewer
+    role: reviewer
+    prompt: |
+      Adversarially review the current step's change: does it do what the
+      step says, correctly and completely, with tests? Run the tests. Fail
+      with concrete findings; pass only when you can't find a real problem.
+    max_visits: 4 # per step: every step gets a fresh budget
+    on: { pass: steps, fail: dev, exhausted: human } # stuck on a step: ask the human
+
+  tests:
+    type: command
+    title: Test suite
+    run: [ bun, test ]
+    timeout: 15
+    max_visits: 6
+    on: { pass: final_review, fail: steps, exhausted: human } # a failure comes back as a fix step
+
+  final_review:
+    type: agent
+    title: Final reviewer
+    role: reviewer
+    context: fresh
+    prompt: |
+      Review the whole change against the issue and the plan. Each step was
+      reviewed on its own; your job is the whole: do the pieces fit, is
+      anything missing, inconsistent, duplicated or untested across steps?
+      If you fail it, give `todos`: the fix steps, in order.
+    max_visits: 3
+    reset_on_exhausted: true
+    on: { pass: docs, fail: steps, exhausted: human }
+
+  docs:
+    type: agent
+    title: Docs editor
+    permissions: no_shell
+    prompt: Update the README and docs for everything the change does, then call the gauntlet `submit` tool.
+    on: { submitted: docs_review }
+
+  docs_review:
+    type: agent
+    title: Docs reviewer
+    role: reviewer
+    prompt: Check the docs are accurate, complete and match the code exactly.
+    max_visits: 3
+    on: { pass: human, fail: docs, exhausted: human }
+
+  human:
+    type: gate
+    title: Human approval
+    prompt: Approve to finish. To send it back, write what to change; your comment becomes a fix step.
+    on: { pass: done, fail: steps }
+
+  done:
+    type: end
+    status: success

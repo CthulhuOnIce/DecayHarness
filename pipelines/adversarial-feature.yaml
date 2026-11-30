@@ -1,0 +1,111 @@
+# A planner studies the code and this pipeline, then briefs every agent. A
+# developer works until it declares the change done, then two independent,
+# read-only reviewers try to break it before docs are written and reviewed.
+# Any rejection goes back to whoever has to fix it; a reviewer can also send
+# the work back to the planner when the approach itself is wrong.
+name: Adversarial feature
+description: Plan → dev → tests → spec review → quality review → docs → docs review → human merge
+
+workspace:
+  worktree: true # every run gets its own branch and worktree
+  base: HEAD
+
+# Models: every agent uses Gauntlet's default model (Settings) unless the
+# pipeline or a stage picks one. Pick them in the editor; prices are shown.
+# opencode:
+#   model: provider/model
+
+limits:
+  max_steps: 40
+
+vars:
+  spec: SPEC.md
+
+stages:
+  plan:
+    type: agent
+    title: Planner
+    role: planner # read-only; sees every stage below and briefs each agent
+    prompt: |
+      Study the issue and the codebase and plan the change. Brief the
+      developer on the order of work and the pitfalls, and brief each
+      reviewer on exactly what to verify against ${spec}.
+    on: { planned: dev }
+
+  dev:
+    type: agent
+    title: Developer
+    role: worker
+    prompt: |
+      Implement the issue. Work until you are confident it is complete and
+      tested, then call the gauntlet `submit` tool with a summary of what you
+      changed and why. If reviewers rejected your last submission, address
+      every finding they raised before submitting again.
+    on: { submitted: tests }
+
+  tests:
+    type: command
+    title: Test suite
+    run: [ bun, test ]
+    timeout: 15
+    max_visits: 8 # stop flailing after 8 red test runs
+    reset_on_exhausted: true # if you send it back from approval, it gets 8 more
+    on: { pass: spec_review, fail: dev, exhausted: human_merge }
+
+  spec_review:
+    type: agent
+    title: Spec reviewer
+    role: reviewer
+    permissions: read_only
+    verdicts: [ pass, fail, replan ]
+    prompt: |
+      You are an adversarial reviewer. Check the diff against ${spec} and the
+      issue. Look for missing requirements, edge cases and behaviour the issue
+      did not ask for. Pass only if you cannot find a real problem. Use
+      "replan" only if the approach itself cannot meet the spec.
+    max_visits: 5
+    reset_on_exhausted: true
+    on: { pass: quality_review, fail: dev, replan: plan, exhausted: human_merge }
+
+  quality_review:
+    type: agent
+    title: Quality reviewer
+    role: reviewer
+    permissions: read_only
+    context: fresh # judge each round without anchoring on earlier approvals
+    prompt: |
+      Review the diff for correctness bugs, error handling, security and
+      maintainability. Ignore style nits. Fail with concrete findings.
+    max_visits: 5
+    reset_on_exhausted: true
+    on: { pass: docs, fail: dev, exhausted: human_merge }
+
+  docs:
+    type: agent
+    title: Docs editor
+    role: worker
+    prompt: |
+      Update README and any user-facing docs so they match the change. Do not
+      touch code. Submit when the docs are accurate.
+    permissions: no_shell
+    on: { submitted: docs_review }
+
+  docs_review:
+    type: agent
+    title: Docs reviewer
+    role: reviewer
+    permissions: read_only
+    prompt: Check the docs are accurate, complete and match the code exactly.
+    max_visits: 4
+    reset_on_exhausted: true
+    on: { pass: human_merge, fail: docs, exhausted: human_merge }
+
+  human_merge:
+    type: gate
+    title: Human approval
+    prompt: Approve to finish the run with the branch ready to merge.
+    on: { pass: done, fail: dev }
+
+  done:
+    type: end
+    status: success

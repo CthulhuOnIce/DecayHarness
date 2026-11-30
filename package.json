@@ -1,0 +1,40 @@
+{
+  "name": "gauntlet",
+  "version": "0.1.0",
+  "description": "Adversarial multi-agent pipelines for OpenCode 2.x with a simulated PR log and a mobile web UI.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "gauntlet": "./src/cli.ts"
+  },
+  "scripts": {
+    "dev": "bun run --watch src/cli.ts serve",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "bun src/cli.ts serve",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p . && svelte-check --workspace web --tsconfig tsconfig.json",
+    "check": "bun run typecheck && bun test"
+  },
+  "dependencies": {
+    "@opencode/client": "2.3.2",
+    "hono": "^4.13.19",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@codemirror/lint": "^6.9.8",
+    "@dagrejs/dagre": "^3.1.3",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@types/bun": "^1.4.5",
+    "@xyflow/svelte": "^2.0.2",
+    "codemirror": "^6.0.2",
+    "dompurify": "^3.4.18",
+    "marked": "^18.2.1",
+    "svelte": "^5.59.1",
+    "svelte-check": "^4.7.8",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.8"
+  }
+}

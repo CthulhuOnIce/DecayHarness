@@ -1,0 +1,23 @@
+# Ask a question about the codebase (or anything the agent can look up) and
+# get a sourced answer posted to the run's conversation. Put the question in
+# the run's issue. Nothing is changed: the researcher is read-only.
+name: Research question
+description: A read-only researcher investigates and posts a sourced answer.
+
+workspace:
+  auto_commit: false
+
+stages:
+  research:
+    type: agent
+    title: Researcher
+    role: researcher
+    prompt: |
+      Answer the question in the issue. Check the code, its history and docs
+      (and the web if you can) before you answer, and cite where each part of
+      the answer comes from.
+    on: { answered: done }
+
+  done:
+    type: end
+    title: Answered
