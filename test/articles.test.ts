@@ -166,6 +166,21 @@ describe("one writer, several articles", () => {
   });
 });
 
+describe("long lists", () => {
+  test("one writer takes every subject past 30, and the step budget grows with them", async () => {
+    const { engine, store } = await setup({ group: pipeline("group") }, new MockBackend(), { guidesDir });
+    const items = Array.from({ length: 45 }, (_, i) => ({ title: `Building ${i + 1}`, issue: "", subject: { name: `Building ${i + 1}`, kind: "building" } }));
+    const res = await engine.createBatch({ name: "Long", pipelineId: "group", style: "together", items, start: true });
+    const done = await until(engine, res.runs[0]!.id, "succeeded", "failed");
+    expect(done.error ?? null).toBeNull();
+    expect(done.status).toBe("succeeded");
+    expect(done.steps).toBeGreaterThan(120);
+    const b = parseBundleText(readFileSync(join(done.workspace, "bundle.json"), "utf8")).bundle!;
+    expect(b.pages).toHaveLength(45);
+    expect(store.log(done.id).some((e) => /were dropped/.test(e.body))).toBe(false);
+  }, 120_000);
+});
+
 describe("grouped batches", () => {
   test("a long list is grouped by what ties the articles together, and one writer takes each group", () => {
     const items = [

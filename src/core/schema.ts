@@ -158,8 +158,12 @@ export const LoopStage = z.object({
   items: z.union([z.literal("plan"), z.literal("subjects"), z.array(z.string().min(1)).min(1)]).default("plan"),
   /** per_item: body agents start a fresh session for every item. shared: they keep one. */
   sessions: z.enum(["per_item", "shared"]).default("per_item"),
-  /** Most items it will take on, fix steps added by reviewers included. */
-  max_items: z.number().int().positive().max(200).default(30),
+  /**
+   * Most items it will take on, fix steps added by reviewers included. With
+   * `items: subjects`, every subject is always taken: this is how many fix
+   * items it takes on top of them.
+   */
+  max_items: z.number().int().positive().max(500).default(30),
   /**
    * Where each item's instructions for each body stage come from:
    * plan: the planner wrote them per step (no extra agent);
@@ -240,6 +244,8 @@ export const Pipeline = z.object({
     .object({
       /** Total stage executions per run. */
       max_steps: z.number().int().positive().default(60),
+      /** Steps added to max_steps for each subject past the first, so a run that writes many articles isn't cut short. */
+      steps_per_subject: z.number().int().nonnegative().optional(),
       /** Abort when reported agent cost exceeds this (USD). */
       max_cost_usd: z.number().positive().optional(),
     })

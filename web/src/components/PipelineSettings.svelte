@@ -88,6 +88,7 @@
     <h3>Limits</h3>
     <div class="grid2">
       <label class="field">Max steps<input type="number" min="1" value={lim.max_steps ?? ""} placeholder="60" onchange={(e) => onset(["limits", "max_steps"], num(e.currentTarget.value))} /></label>
+      <label class="field">Steps per extra subject <span class="hint">added to max steps for each article past the first</span><input type="number" min="0" value={lim.steps_per_subject ?? ""} placeholder="0" onchange={(e) => onset(["limits", "steps_per_subject"], num(e.currentTarget.value))} /></label>
       <label class="field">Max cost (USD)<input type="number" min="0" step="0.5" value={lim.max_cost_usd ?? ""} placeholder="none" onchange={(e) => onset(["limits", "max_cost_usd"], num(e.currentTarget.value))} /></label>
     </div>
   </section>

@@ -10,7 +10,9 @@ description: The same writer covers every subject in turn, with a review per pag
 
 guides: [research-rules.md]
 
-limits: { max_steps: 120 }
+limits:
+  max_steps: 40               # for the first page and the group's own check and review
+  steps_per_subject: 12       # and this much for each page after it, so long lists aren't cut short
 
 stages:
   pages:

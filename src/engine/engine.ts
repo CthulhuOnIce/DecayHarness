@@ -852,7 +852,8 @@ export class Engine {
         this.setRun(runId, ok ? { status: "succeeded", stage: stageId } : { status: "failed", stage: stageId, error: this.mustRun(runId).error ?? "the pipeline ended in failure" });
         return;
       }
-      if (run.steps >= p.limits.max_steps) return this.fail(runId, `limits.max_steps (${p.limits.max_steps}) reached`);
+      const maxSteps = stepLimit(p, run);
+      if (run.steps >= maxSteps) return this.fail(runId, `the step limit (${maxSteps}: limits.max_steps${p.limits.steps_per_subject ? " and steps_per_subject" : ""}) was reached`);
       const cap = this.costCap(p);
       if (cap && run.costUsd >= cap) return this.fail(runId, `cost limit ($${cap}) reached: spent $${run.costUsd.toFixed(2)}`);
 
@@ -1303,11 +1304,12 @@ export class Engine {
     } else if (!st.items.length) {
       st.items = stage.items.map((x) => fresh(x, "list"));
     }
-    if (st.items.length > stage.max_items) {
+    const cap = itemLimit(stage, run);
+    if (st.items.length > cap) {
       const keep = st.items.filter((i) => i.status !== "pending");
-      const room = Math.max(0, stage.max_items - keep.length);
+      const room = Math.max(0, cap - keep.length);
       const pending = st.items.filter((i) => i.status === "pending");
-      if (pending.length > room) notes.push(`Only ${stage.max_items} items are allowed (max_items); ${pending.length - room} were dropped.`);
+      if (pending.length > room) notes.push(`Only ${cap} items are allowed (max_items); ${pending.length - room} were dropped.`);
       st.items = [...keep, ...pending.slice(0, room)];
     }
     st.items.forEach((it, i) => (it.n = i + 1));
@@ -1393,7 +1395,8 @@ export class Engine {
             : `Address ${fromName}'s review: ${h.summary}${h.findings.length ? `\n\n${formatFindings(h.findings)}` : ""}`,
       ];
     }
-    const room = Math.max(0, loop.max_items - st.items.length);
+    const cap = itemLimit(loop, run);
+    const room = Math.max(0, cap - st.items.length);
     const add = texts.slice(0, room);
     const at = st.items.findIndex((i) => i.status === "pending");
     st.items.splice(at < 0 ? st.items.length : at, 0, ...add.map((text): LoopItem => ({ n: 0, text, source: "fix", by: from, status: "pending" })));
@@ -1406,7 +1409,7 @@ export class Engine {
       stage: loopId,
       body:
         `${fromName} sent the work back to **${loop.title ?? loopId}** with ${add.length} fix item${add.length === 1 ? "" : "s"}.` +
-        (add.length < texts.length ? ` ${texts.length - add.length} more didn't fit (max_items ${loop.max_items}).` : ""),
+        (add.length < texts.length ? ` ${texts.length - add.length} more didn't fit (max_items: ${cap} items in all).` : ""),
       data: { loop: loopId, added: add.length },
     });
   }
@@ -2502,6 +2505,16 @@ function checkGroups(groups: { name?: string; items: number[] }[], n: number): {
     }
   if (seen.size !== n) throw new Error(`${n - seen.size} article${n - seen.size === 1 ? " is" : "s are"} in no group`);
   return out;
+}
+
+/** How many stage executions a run may take: more for a run that writes many articles. */
+export function stepLimit(p: Pipeline, run: Run): number {
+  return p.limits.max_steps + (p.limits.steps_per_subject ?? 0) * Math.max(0, subjectsOf(run).length - 1);
+}
+
+/** How many items a loop takes: every subject (for items: subjects), plus max_items of fixes. */
+function itemLimit(loop: LoopStage, run: Run): number {
+  return loop.items === "subjects" ? subjectsOf(run).length + loop.max_items : loop.max_items;
 }
 
 /** A run's subjects: the ones it was given, or its title. */

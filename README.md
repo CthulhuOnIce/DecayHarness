@@ -223,6 +223,9 @@ permission settings). What's new:
 name: Article
 guides: [research-rules.md]   # house rules every agent reads first: files (next to the pipelines,
                               # or bundled: research-rules.md, nwi-research.md) or inline text
+limits:
+  max_steps: 40               # stage executions per run
+  steps_per_subject: 12       # added for each subject past the first (a run writing 45 articles gets 568)
 article:
   dir: ../articles            # where run folders go (default: --articles, <data>/articles)
   revisions: true             # a revision after each writer submission
@@ -254,7 +257,7 @@ stages:
 
   pages:
     type: loop
-    items: subjects           # one item per subject of the run (also: plan, or a fixed list)
+    items: subjects           # one item per subject of the run, however many (also: plan, or a fixed list)
     sessions: shared          # the same writer for every page
     on: { next: write, done: check }
 
