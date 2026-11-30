@@ -16,7 +16,7 @@
     <script>
       // If the app can't load or start, say why instead of leaving a blank page.
       (function () {
-        var KEY = "gauntlet.reloaded";
+        var KEY = "decayharness.reloaded";
         function app() {
           return document.getElementById("app");
         }
@@ -36,7 +36,7 @@
             location.reload();
           };
         }
-        window.__gauntletFail = show;
+        window.__decayharnessFail = show;
         window.addEventListener(
           "error",
           function (e) {

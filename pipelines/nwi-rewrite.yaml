@@ -62,6 +62,7 @@ stages:
       ids_only: true
       site: Decaynet NWI
     max_visits: 6
+    reset_on_exhausted: true
     on: { pass: review, fail: write, exhausted: approve }
 
   review:
@@ -75,6 +76,7 @@ stages:
       with its tenant, or a timeline that doesn't end at the real fate. Give
       `todos` when you fail it.
     max_visits: 3
+    reset_on_exhausted: true
     on: { pass: approve, fail: write, exhausted: approve }
 
   approve:

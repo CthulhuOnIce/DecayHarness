@@ -67,7 +67,7 @@
       label="Default model for this pipeline"
       value={oc.model}
       variant={oc.variant}
-      inheritLabel={models.settings.defaultModel ? "Gauntlet default" : "OpenCode's default"}
+      inheritLabel={models.settings.defaultModel ? "Default model" : "OpenCode's default"}
       inheritRef={models.fallback().ref}
       onchange={(m, v) => {
         onset(["opencode", "model"], m);

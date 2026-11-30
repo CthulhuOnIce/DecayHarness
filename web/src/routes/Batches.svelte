@@ -29,7 +29,7 @@
     return () => (off(), offRe());
   });
 
-  const STYLE = { parallel: "a run per article", together: "one writer, every article", orchestrated: "an orchestrator decides" };
+  const STYLE: Record<string, string> = { parallel: "a run per article", grouped: "a writer per group", together: "one writer, every article" };
   const done = (b: BatchSummary) => (b.counts.succeeded ?? 0) + (b.counts.failed ?? 0) + (b.counts.cancelled ?? 0);
 </script>
 

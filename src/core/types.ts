@@ -109,12 +109,8 @@ export interface RunMeta {
   seedImages?: string;
   /** The article's subjects: one page each (usually one; several when one writer covers a group). */
   subjects?: Subject[];
-  /** An orchestrator run that started this one. */
-  parentRunId?: string;
   /** Library sources handed to the agents on their first turn. */
   sourceIds?: string[];
-  /** An orchestrator's suggested articles (decay_spawn with `suggestion`). */
-  suggestions?: { title: string; issue?: string; seed?: unknown; subject?: Subject }[];
   /** Queued for the next free slot (settings.maxConcurrent). */
   autoStart?: boolean;
   lastCheck?: CheckSummary;
@@ -153,7 +149,7 @@ export interface Finding {
   rule?: string;
 }
 
-/** One entry on the simulated pull request. */
+/** One entry in a run's conversation log. */
 export interface LogEntry {
   id: number;
   runId: string;
@@ -259,7 +255,7 @@ export interface RunDetail {
   batch?: Batch | null;
 }
 
-export type BatchStyle = "parallel" | "together" | "orchestrated";
+export type BatchStyle = "parallel" | "grouped" | "together";
 
 /** A group of runs started together, e.g. one per page of an export. */
 export interface Batch {
@@ -268,8 +264,9 @@ export interface Batch {
   pipelineId: string;
   /**
    * parallel: one run per article, several working at once.
+   * grouped: the articles grouped by what ties them (links, streets, places,
+   *   names), one run (one writer) per group, the groups working at once.
    * together: one run (one writer) for every article, in one bundle.
-   * orchestrated: an orchestrator run that starts the articles itself.
    */
   style: BatchStyle;
   /** Shared instructions added to every run's brief. */
@@ -291,6 +288,8 @@ export interface PipelineSummary {
   errors: number;
   stages: number;
   updated: number;
+  /** DecayHarness ships this pipeline: "same" as shipped, or "changed" (edited, or older); absent for the user's own. */
+  bundled?: "same" | "changed";
 }
 
 /** A model OpenCode can run, as shown in the picker. */

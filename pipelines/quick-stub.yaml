@@ -27,7 +27,16 @@ stages:
       min_domains: 1
       require_conditions: false
     max_visits: 4
-    on: { pass: done, fail: write, exhausted: stuck }
+    reset_on_exhausted: true
+    on: { pass: done, fail: write, exhausted: help }
+
+  help:
+    type: gate
+    title: Needs a person
+    prompt: |
+      The writer couldn't get the stub past the check on its own (the
+      conversation says what's left). Approve it as it is, or send it back
+      with what to do.
+    on: { pass: done, fail: write }
 
   done: { type: end, title: Ready to import, status: success }
-  stuck: { type: end, title: Needs a person, status: failure }

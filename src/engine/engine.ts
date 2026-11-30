@@ -33,6 +33,7 @@ import { loopBody, loopBriefStages, loopOf } from "../core/graph";
 import { TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
 import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } from "../core/types";
+import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
 import { IMAGES_FILE, BUNDLE_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
@@ -104,8 +105,16 @@ export interface BatchItem {
 export interface CreateBatch {
   name: string;
   pipelineId: string;
-  /** parallel (default): a run per article. together: one run writes them all. orchestrated: one orchestrator run starts them. */
+  /**
+   * parallel (default): a run per article. grouped: the articles are grouped
+   * (links, streets, places, names) and one run writes each group. together:
+   * one run writes them all.
+   */
   style?: BatchStyle;
+  /** grouped: the most articles in a group (default 6). */
+  groupSize?: number;
+  /** grouped: the groups, as indices into `items` (from an edited preview); otherwise they're worked out. */
+  groups?: { name?: string; items: number[] }[];
   /** Added to every run's brief. */
   notes?: string;
   model?: string;
@@ -177,9 +186,6 @@ interface LiveRun {
   handoff?: Handoff | null;
   /** The cost cap stopped this run. */
   costHalted?: boolean;
-  /** An orchestrator asked to wait for the articles it started (decay_wait). */
-  wantsChildren?: "all" | "any";
-  childWait?: { ready: () => boolean; wait: Deferred<void> };
   loop: Promise<void>;
 }
 
@@ -193,6 +199,7 @@ export class Engine {
   readonly settings: SettingsStore;
   private catalog: ModelCatalog | null = null;
   private vocab: Vocabulary | null = null;
+  private vocabRefreshing = false;
   private linkCache = new Map<string, { at: number; v: SiteLink }>();
   private pumping = false;
   private pumpAgain = false;
@@ -544,7 +551,6 @@ export class Engine {
     }
     this.log(runId, { kind: "system", body: "Run cancelled." });
     const out = this.setRun(runId, { status: "cancelled" });
-    for (const k of this.store.children(runId)) if (!TERMINAL.includes(k.status)) await this.cancel(k.id);
     await this.detachTools(out);
     return out;
   }
@@ -633,8 +639,6 @@ export class Engine {
     if (name === "sources") return this.searchSourcesTool(String(args.query ?? args.q ?? ""), args.kind ? String(args.kind) : undefined);
     if (name === "source") return this.readSourceTool(String(args.id ?? ""), Number(args.offset ?? 0));
     if (name === "fetch") return this.fetchTool(run, String(args.url ?? ""), Number(args.offset ?? 0), args.refresh === true);
-    if (name === "runs") return this.childrenStatus(runId) ?? "You haven't started any articles yet.";
-    if (name === "read") return this.readChild(runId, String(args.run ?? args.id ?? ""));
 
     const l = this.live.get(runId);
     if (!l?.activeStage) return "No DecayHarness stage is waiting on this tool right now.";
@@ -687,24 +691,6 @@ export class Engine {
         data: { askId, context, options },
       });
       return "Your question is posted to the conversation and the run is paused for the human. End your turn now; the answer will arrive as your next message.";
-    }
-
-    if (name === "spawn" || name === "wait" || name === "done") {
-      if (role !== "orchestrator") return `Only an orchestrator can ${name === "spawn" ? "start articles" : name === "wait" ? "wait for articles" : "finish with decay_done"}; finish with ${finishTool(stage)}.`;
-      if (name === "spawn") return this.spawnChild(run, stage, args);
-      const kids = this.store.children(runId);
-      const active = kids.filter((k) => !TERMINAL.includes(k.status));
-      if (name === "wait") {
-        if (!active.length) return kids.length ? `All ${kids.length} of your articles have finished.\n\n${this.childrenStatus(runId)}` : "You haven't started any articles to wait for.";
-        l.wantsChildren = String(args.for ?? "all") === "any" ? "any" : "all";
-        return `Waiting for ${l.wantsChildren === "any" ? "the next of" : "all"} your ${active.length} running article${active.length === 1 ? "" : "s"}. End your turn now; you'll hear how they went.`;
-      }
-      if (pending) return "You have an unanswered question in the conversation. End your turn and wait for the answer before finishing.";
-      const summary = String(args.summary ?? "").trim();
-      if (!summary) return "A non-empty `summary` is required: which articles you started, how they went, and what's left.";
-      if (active.length && args.leave_running !== true) return `${active.length} of your articles are still working (${active.map((k) => `"${k.title}"`).join(", ")}). Wait for them with decay_wait, or pass leave_running: true.`;
-      l.signal = { outcome: "done", summary };
-      return "Recorded. End your turn now.";
     }
 
     const finishing = name === "submit" || name === "verdict" || name === "plan" || name === "answer";
@@ -779,6 +765,33 @@ export class Engine {
 
   detail(runId: string) {
     return this.store.detail(runId);
+  }
+
+  /**
+   * A researcher's answer goes into the source library, with the sources it
+   * names, so the next article that asks the same thing finds it there.
+   */
+  private keepAnswer(run: Run, author: string, sig: { summary?: string; answer?: string; sources?: string[]; confidence?: string }) {
+    try {
+      const use = { runId: run.id, page: null };
+      for (const line of sig.sources ?? []) {
+        const url = /https?:\/\/[^\s)>\]]+/.exec(line)?.[0]?.replace(/[.,;]+$/, "");
+        if (!url) continue;
+        const title = line.replace(url, "").replace(/[<>()[\]]/g, " ").replace(/^[\s:–—-]+|[\s:–—-]+$/g, "").replace(/\s+/g, " ").trim();
+        this.library.upsert({ title: title || url, kind: "web", url }, "answer", use);
+      }
+      this.library.upsert(
+        {
+          title: `Research: ${firstLine(sig.summary || run.title).slice(0, 160)}`,
+          kind: "note",
+          notes: `Answered by ${author} for "${run.title}"${sig.confidence ? ` (confidence: ${sig.confidence})` : ""}.`,
+          text: `${sig.answer ?? ""}${sig.sources?.length ? `\n\nSources:\n${sig.sources.map((s) => `- ${s}`).join("\n")}` : ""}`,
+          tags: ["research-answer"],
+        },
+        "answer",
+        use,
+      );
+    } catch {}
   }
 
   // -------------------------------------------------------------------------
@@ -995,7 +1008,6 @@ export class Engine {
       place: firstTurn ? this.placeText(run) : undefined,
       sourcePack: firstTurn ? this.sourcePack(run) : undefined,
       kinds: firstTurn ? this.kindGuide(run, files?.bundle) : undefined,
-      children: stage.role === "orchestrator" ? this.childrenStatus(run.id) : undefined,
       format: firstTurn ? this.formatCard() : undefined,
       site: this.settings.get().decaynetUrl,
       plan,
@@ -1021,14 +1033,6 @@ export class Engine {
       }
       last = res.lastText || last;
       if (l.signal) break;
-      // An orchestrator waits for its articles, then hears how they went.
-      if (res.ok && l.wantsChildren) {
-        const mode = l.wantsChildren;
-        l.wantsChildren = undefined;
-        text = await this.waitForChildren(run.id, mode, l);
-        label = "Articles";
-        continue;
-      }
       if (!res.ok) {
         this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", author: title, body: `Agent error: ${res.error ?? "unknown"}` });
         return "error";
@@ -1067,6 +1071,7 @@ export class Engine {
         body: sig.answer + sources,
         data: { sessionId, summary: sig.summary, sources: sig.sources ?? [], confidence: sig.confidence ?? null },
       });
+      this.keepAnswer(run, title, sig);
       return sig.outcome;
     }
     if (sig.plan !== undefined && !sig.forcedBy) {
@@ -1094,7 +1099,7 @@ export class Engine {
       .filter(Boolean)
       .join("\n\n");
     this.log(run.id, {
-      kind: sig.forcedBy ? "comment" : stage.role === "worker" || stage.role === "orchestrator" ? "submission" : "verdict",
+      kind: sig.forcedBy ? "comment" : stage.role === "worker" ? "submission" : "verdict",
       stage: stageId,
       visit: visit.n,
       author: sig.forcedBy ?? title,
@@ -1341,7 +1346,7 @@ export class Engine {
     st.current = idx;
     // A briefing agent writes this item's instructions, unless the plan already did.
     if (stage.item_briefs === "agent" && !it.briefs) {
-      this.setRun(run.id, { meta }); // so the PR log and UI show the item while it's briefed
+      this.setRun(run.id, { meta }); // so the conversation and UI show the item while it's briefed
       const briefs = await this.briefItem(this.mustRun(run.id), p, stageId, stage, st, it, l);
       if (briefs) {
         it.briefs = briefs;
@@ -1536,7 +1541,7 @@ export class Engine {
   }
 
   /** Check a run's article (its folder, or a revision) with the site's vocabulary. */
-  async checkRun(run: Run, rules: Partial<CheckRules>, files?: { bundle: string; images: string }): Promise<CheckReport> {
+  async checkRun(run: Run, rules: Partial<CheckRules>, files?: { bundle: string; images: string }, links: "fetch" | "cached" = "fetch"): Promise<CheckReport> {
     const f = files ?? readArticle(run.workspace);
     const parsed = parseBundleText(f.bundle).bundle;
     return checkBundle({
@@ -1546,16 +1551,22 @@ export class Engine {
       vocabulary: await this.vocabulary(),
       rules,
       subjects: run.meta?.subjects?.map((x) => x.name),
-      siteLinks: parsed ? await this.siteLinks(parsed) : undefined,
+      siteLinks: parsed ? await this.siteLinks(parsed, links) : undefined,
     });
   }
 
   /** Look the bundle's outside links up on the Decaynet site (cached for ten minutes). */
-  async siteLinks(bundle: Bundle): Promise<Record<string, SiteLink> | undefined> {
+  /**
+   * Look the bundle's outside links up on the Decaynet site. "cached" answers
+   * only from what's already known (and looks the rest up in the background,
+   * for next time), so showing an article never waits on the site.
+   */
+  async siteLinks(bundle: Bundle, mode: "fetch" | "cached" = "fetch"): Promise<Record<string, SiteLink> | undefined> {
     const site = this.site();
     if (!site) return undefined;
     const targets = siteLinkTargets(bundle).slice(0, 40);
     const out: Record<string, SiteLink> = {};
+    const missing: string[] = [];
     const norm = (x: unknown) => String(x ?? "").toLowerCase().replace(/&/g, " and ").replace(/[.,'’"()]/g, "").replace(/^the /, "").replace(/\s+/g, " ").trim();
     const one = async (t: string) => {
       const key = `${site}|${t}`;
@@ -1563,10 +1574,17 @@ export class Engine {
       if (hit && Date.now() - hit.at < VOCAB_TTL) return (out[t] = hit.v);
       const slug = /^\[\[(.+)\]\]$/.exec(t)?.[1];
       const q = slug ? slug.replace(/[-_]+/g, " ") : t;
+      const url = `${site}/api/search?q=${encodeURIComponent(q)}&limit=6`;
       try {
-        const res = await this.siteFetch(`${site}/api/search?q=${encodeURIComponent(q)}&limit=6`, { signal: AbortSignal.timeout(10_000) });
-        if (!res.ok) return;
-        const rows = (await res.json()) as Record<string, unknown>[];
+        let rows: Record<string, unknown>[];
+        const known = this.cache.peek(url, "site");
+        if (known && known.status < 400) rows = JSON.parse(known.body);
+        else if (mode === "cached") return void missing.push(t);
+        else {
+          const res = await this.siteFetch(url);
+          if (!res.ok) return;
+          rows = (await res.json()) as Record<string, unknown>[];
+        }
         const match = rows.find((r) => (slug ? r.slug === slug : String(r.slug ?? "") === t.toLowerCase() || norm(r.name) === norm(t) || norm(r.matched_name) === norm(t)));
         const v: SiteLink = {
           found: !!match,
@@ -1578,8 +1596,15 @@ export class Engine {
       } catch {}
     };
     for (let i = 0; i < targets.length; i += 6) await Promise.all(targets.slice(i, i + 6).map(one));
+    if (missing.length && !this.warming) {
+      this.warming = true;
+      void this.siteLinks({ pages: [{ name: "", links: missing.filter((t) => !t.startsWith("[[")).map((target) => ({ predicate: "part_of", target })), article: missing.filter((t) => t.startsWith("[[")).join(" ") }] }, "fetch")
+        .catch(() => {})
+        .finally(() => (this.warming = false));
+    }
     return out;
   }
+  private warming = false;
 
   // -------------------------------------------------------------------------
   // Where the subject is
@@ -1662,8 +1687,23 @@ export class Engine {
   async vocabulary(refresh = false): Promise<Vocabulary> {
     const url = this.settings.get().decaynetUrl;
     if (!url) return DEFAULT_VOCABULARY;
-    if (!refresh && this.vocab && this.vocab.origin === url && Date.now() - (this.vocab.fetched ?? 0) < VOCAB_TTL) return this.vocab;
     const cache = join(this.opts.dataDir, "vocabulary.json");
+    // Stale while it refreshes: what's known (in memory, or saved) is answered at once.
+    if (!refresh) {
+      if (!this.vocab || this.vocab.origin !== url) {
+        try {
+          const saved = JSON.parse(readFileSync(cache, "utf8")) as { url: string; raw: unknown };
+          if (saved.url === url) this.vocab = { ...fromDecaynet(saved.raw, url), fetched: 0 };
+        } catch {}
+      }
+      if (this.vocab?.origin === url) {
+        if (Date.now() - (this.vocab.fetched ?? 0) >= VOCAB_TTL && !this.vocabRefreshing) {
+          this.vocabRefreshing = true;
+          void this.vocabulary(true).finally(() => (this.vocabRefreshing = false));
+        }
+        return this.vocab;
+      }
+    }
     try {
       const res = await this.http(`${url.replace(/\/+$/, "")}/api/vocabulary`, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1827,9 +1867,7 @@ export class Engine {
     await this.checkModels(pipeline);
     const now = Date.now();
     const style: BatchStyle = input.style ?? "parallel";
-    if (style !== "orchestrated" && !input.items.length) throw new Error("a batch needs at least one article");
-    if (style === "orchestrated" && !Object.values(pipeline.stages).some((x) => x.type === "agent" && x.role === "orchestrator"))
-      throw new Error(`"${pipeline.name}" has no orchestrator stage; pick an orchestrator pipeline for an orchestrated batch`);
+    if (!input.items.length) throw new Error("a batch needs at least one article");
     const packIds = input.sources?.length ? (await this.preload(input.sources)).map((x) => x.id) : [];
     const pack = packIds.length ? { sourceIds: packIds } : {};
     const batch = this.store.insertBatch({ id: newId(), name, pipelineId: input.pipelineId, style, notes: input.notes?.trim() ?? "", created: now, updated: now });
@@ -1838,31 +1876,35 @@ export class Engine {
     const errors: string[] = [];
     const notes = batch.notes ? `\n\n## Notes for this batch\n\n${batch.notes}` : "";
     if (style !== "parallel") {
-      const subjects = input.items.map((it) => it.subject ?? { name: it.title });
-      const seeds = input.items.filter((it) => it.seed).map((it) => it.seed);
-      const list = input.items.map((it, k) => `### ${k + 1}. ${it.title}\n\n${it.issue?.trim() || "_(No brief.)_"}`).join("\n\n");
-      const issue =
+      const groups: { name: string; items: number[] }[] =
         style === "together"
-          ? `Write ${input.items.length} Decaynet article${input.items.length === 1 ? "" : "s"}, one page each, in this one bundle. Link them to each other where they're related.\n\n${list}${notes}`
-          : `${batch.notes || `Decide which Decaynet articles "${name}" needs, and start a run for each.`}${input.items.length ? `\n\n## Suggested subjects\n\nStart these with \`decay_spawn\` (\`suggestion\`: its number), plus any others the topic needs.\n\n${list}` : ""}`;
-      try {
-        runs.push(
-          await this.createRun({
-            pipelineId: input.pipelineId,
-            title: name,
-            issue,
-            model: input.model,
-            variant: input.variant,
-            deferred: true,
-            batchId: batch.id,
-            ...(style === "together"
-              ? { subjects, seed: seeds.length ? mergeBundles(seeds).bundle : undefined }
-              : { meta: input.items.length || packIds.length ? { ...(input.items.length ? { suggestions: input.items } : {}), ...pack } : null }),
-            ...(style === "together" ? { meta: packIds.length ? pack : null } : {}),
-          }),
-        );
-      } catch (err) {
-        errors.push(`${name}: ${(err as Error).message}`);
+          ? [{ name, items: input.items.map((_, i) => i) }]
+          : input.groups?.length
+            ? checkGroups(input.groups, input.items.length)
+            : groupItems(input.items, { maxSize: input.groupSize });
+      for (const g of groups) {
+        const its = g.items.map((i) => input.items[i]!);
+        const seeds = its.filter((it) => it.seed).map((it) => it.seed);
+        const list = its.map((it, k) => `### ${k + 1}. ${it.title}\n\n${it.issue?.trim() || "_(No brief.)_"}`).join("\n\n");
+        const title = style === "together" ? name : g.name || its[0]!.title;
+        try {
+          runs.push(
+            await this.createRun({
+              pipelineId: input.pipelineId,
+              title,
+              issue: `Write ${its.length === 1 ? "this Decaynet article" : `these ${its.length} Decaynet articles, one page each, in this one bundle. They belong together: link them to each other where they're related, and keep shared names and dates consistent`}.\n\n${list}${notes}`,
+              model: input.model,
+              variant: input.variant,
+              deferred: true,
+              batchId: batch.id,
+              subjects: its.map((it) => it.subject ?? { name: it.title }),
+              seed: seeds.length ? mergeBundles(seeds).bundle : undefined,
+              meta: packIds.length ? pack : null,
+            }),
+          );
+        } catch (err) {
+          errors.push(`${title}: ${(err as Error).message}`);
+        }
       }
       if (input.start) await this.startBatch(batch.id);
       return { batch, runs: runs.map((r) => this.mustRun(r.id)), errors };
@@ -1937,7 +1979,7 @@ export class Engine {
         seed: r.meta?.seed,
         seedImages: r.meta?.seedImages,
         subjects: r.meta?.subjects,
-        meta: r.meta?.suggestions || r.meta?.sourceIds ? { ...(r.meta.suggestions ? { suggestions: r.meta.suggestions } : {}), ...(r.meta.sourceIds ? { sourceIds: r.meta.sourceIds } : {}) } : null,
+        meta: r.meta?.sourceIds ? { sourceIds: r.meta.sourceIds } : null,
       });
       this.setRun(r.id, { batchId: null });
       this.log(r.id, { kind: "system", body: `Re-run as ${fresh.id}; this run left the batch "${batch.name}".` });
@@ -1946,120 +1988,6 @@ export class Engine {
     }
     if (start) await this.startBatch(batchId);
     return out.map((r) => this.mustRun(r.id));
-  }
-
-  // -------------------------------------------------------------------------
-  // Orchestrators: an agent that starts the articles itself
-  // -------------------------------------------------------------------------
-
-  private async spawnChild(run: Run, stage: AgentStage, args: Record<string, unknown>): Promise<string> {
-    const kids = this.store.children(run.id);
-    if (kids.length >= stage.max_children) return `You've started ${kids.length} articles, the most this stage allows (max_children ${stage.max_children}).`;
-    const suggestions = run.meta?.suggestions ?? [];
-    const pick = args.suggestion !== undefined ? suggestions[Number(args.suggestion) - 1] : undefined;
-    if (args.suggestion !== undefined && !pick) return `There's no suggestion ${args.suggestion}; there are ${suggestions.length}.`;
-    const title = String(args.title ?? pick?.title ?? "").trim();
-    if (!title) return "Give the article's `title` (its subject), or a `suggestion` number.";
-    const dup = kids.find((k) => k.title.toLowerCase() === title.toLowerCase() && k.status !== "failed" && k.status !== "cancelled");
-    if (dup) return `You already started "${dup.title}" (${dup.id}, ${dup.status}).`;
-    const pipelineId = String(args.pipeline ?? stage.child_pipeline ?? "article");
-    if (!this.pipelines.exists(pipelineId)) return `There's no "${pipelineId}" pipeline. Pipelines: ${this.pipelines.list().map((x) => x.id).join(", ")}.`;
-    let seed: unknown = pick?.seed;
-    const slug = String(args.slug ?? "").trim();
-    if (slug) {
-      try {
-        seed = await this.siteBundle(slug);
-      } catch (err) {
-        return (err as Error).message;
-      }
-    }
-    let batchId = run.batchId;
-    if (!batchId) {
-      const now = Date.now();
-      const b = this.store.insertBatch({ id: newId(), name: run.title, pipelineId: run.pipelineId, style: "orchestrated", notes: "", created: now, updated: now });
-      this.bus.emit({ type: "batch", batch: b });
-      this.setRun(run.id, { batchId: b.id });
-      batchId = b.id;
-    }
-    const brief = String(args.brief ?? "").trim();
-    const kind = String(args.kind ?? pick?.subject?.kind ?? "").trim() || undefined;
-    const address = String(args.address ?? pick?.subject?.address ?? "").trim() || undefined;
-    const o = this.overridesOf(run);
-    try {
-      const child = await this.createRun({
-        pipelineId,
-        title,
-        issue: [pick?.issue, brief, `_Started by the orchestrator of "${run.title}"._`].filter(Boolean).join("\n\n"),
-        model: o.model,
-        variant: o.variant,
-        batchId,
-        seed,
-        subjects: [{ name: title, ...(kind ? { kind } : {}), ...(address ? { address } : {}) }],
-        meta: { parentRunId: run.id },
-      });
-      this.log(run.id, { kind: "system", body: `Started the article **${title}** (${child.id}, ${pipelineId}).` });
-      return `Started "${title}" as run ${child.id} with the ${pipelineId} pipeline: ${child.status === "running" ? "it's working now" : "it's queued for a free slot"}. Start the others you need, then call decay_wait.`;
-    } catch (err) {
-      return `Couldn't start "${title}": ${(err as Error).message}`;
-    }
-  }
-
-  /** What the articles an orchestrator started are doing (markdown), or undefined if none. */
-  childrenStatus(runId: string): string | undefined {
-    const kids = this.store.children(runId);
-    if (!kids.length) return undefined;
-    const row = (k: Run) => {
-      const c = k.meta?.lastCheck;
-      const check = c ? ` · check ${c.ok ? "passes" : "fails"} (${c.words} words, ${c.sources} sources${c.counts.major || c.counts.blocker ? `, ${c.counts.blocker + c.counts.major} serious findings` : ""})` : "";
-      const rev = this.store.revision(k.id);
-      return `- \`${k.id}\` **${k.title}** · ${k.status}${k.stage && !TERMINAL.includes(k.status) ? ` at ${k.stage}` : ""}${rev ? ` · revision ${rev.n}, ${rev.words} words` : ""}${check}${k.error ? ` · ${k.error}` : ""}`;
-    };
-    const done = kids.filter((k) => TERMINAL.includes(k.status)).length;
-    return `## Your articles (${done} of ${kids.length} finished)\n\n${kids.map(row).join("\n")}`;
-  }
-
-  private readChild(runId: string, childId: string): string {
-    const kid = this.store.children(runId).find((k) => k.id === childId || k.title.toLowerCase() === childId.toLowerCase());
-    if (!kid) return `"${childId}" isn't one of your articles. decay_runs lists them.`;
-    const f = this.articleFiles(kid);
-    if (f.source === "none") return `"${kid.title}" has no article yet (${kid.status}).`;
-    return `# ${kid.title} (${kid.status})\n\n\`\`\`json\n${truncateMiddle(f.bundle.trim(), MAX_BUNDLE_IN_TOOL)}\n\`\`\`${f.images.trim() ? `\n\nImages:\n\n${truncateMiddle(f.images.trim(), 6000)}` : ""}`;
-  }
-
-  /**
-   * An orchestrator waits (its run shows "waiting", so its slot goes to its
-   * articles) until all of them, or the next one, finish. Returns the news.
-   */
-  private async waitForChildren(runId: string, mode: "all" | "any", l: LiveRun): Promise<string> {
-    const finished = () => new Set(this.store.children(runId).filter((k) => TERMINAL.includes(k.status)).map((k) => k.id));
-    const before = finished();
-    const ready = () => {
-      const kids = this.store.children(runId);
-      const active = kids.filter((k) => !TERMINAL.includes(k.status));
-      if (!active.length) return true;
-      return mode === "any" && kids.some((k) => TERMINAL.includes(k.status) && !before.has(k.id));
-    };
-    if (!ready()) {
-      const wait = deferred<void>();
-      l.childWait = { ready, wait };
-      this.setRun(runId, { status: "waiting" });
-      const onAbort = () => wait.resolve();
-      l.abort.signal.addEventListener("abort", onAbort, { once: true });
-      if (ready()) wait.resolve();
-      await wait.promise;
-      l.abort.signal.removeEventListener("abort", onAbort);
-      l.childWait = undefined;
-      if (l.abort.signal.aborted) throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
-      this.setRun(runId, { status: "running" });
-    }
-    const stuck = this.store.children(runId).filter((k) => k.status === "waiting" || k.status === "paused");
-    return [
-      this.childrenStatus(runId) ?? "",
-      stuck.length ? `${stuck.length} article${stuck.length === 1 ? " is" : "s are"} waiting on a human (a question or an approval); they continue once answered.` : "",
-      "Read any of them with decay_read; start more with decay_spawn; wait again with decay_wait; finish with decay_done.",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
   }
 
   /** decay_nearby: what the site's map shows around a point (or the subject) in a year. */
@@ -2434,9 +2362,6 @@ export class Engine {
     this.bus.emit({ type: "run", run });
     // A slot came free: start the next queued run.
     if (before === "running" && patch.status && patch.status !== "running") queueMicrotask(() => void this.pump());
-    // An orchestrator waiting on its articles: is that enough?
-    const parent = patch.status && run.meta?.parentRunId ? this.live.get(run.meta.parentRunId) : undefined;
-    if (parent?.childWait?.ready()) parent.childWait.wait.resolve();
     return run;
   }
 
@@ -2561,6 +2486,22 @@ export function parseSteps(raw: unknown): string[] {
 function firstLine(s: string): string {
   const l = s.trim().split("\n")[0] ?? "";
   return l.length > 72 ? l.slice(0, 69) + "…" : l;
+}
+
+/** Groups given by hand: every article exactly once. */
+function checkGroups(groups: { name?: string; items: number[] }[], n: number): { name: string; items: number[] }[] {
+  const seen = new Set<number>();
+  const out = groups
+    .map((g) => ({ name: (g.name ?? "").trim(), items: g.items.map(Number) }))
+    .filter((g) => g.items.length);
+  for (const g of out)
+    for (const i of g.items) {
+      if (!Number.isInteger(i) || i < 0 || i >= n) throw new Error(`group "${g.name}" has article ${i}, but there are ${n}`);
+      if (seen.has(i)) throw new Error(`article ${i} is in two groups`);
+      seen.add(i);
+    }
+  if (seen.size !== n) throw new Error(`${n - seen.size} article${n - seen.size === 1 ? " is" : "s are"} in no group`);
+  return out;
 }
 
 /** A run's subjects: the ones it was given, or its title. */

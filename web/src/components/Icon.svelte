@@ -20,6 +20,7 @@
     branch: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9c0 6-12 3-12 6",
     commit: "M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M3 12h6M15 12h6",
     file: "M6 3h8l4 4v14H6zM14 3v4h4",
+    download: "M12 4v11M7 10l5 5 5-5M5 20h14",
     code: "M9 8l-5 4 5 4M15 8l5 4-5 4",
     repeat: "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
     layout: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",

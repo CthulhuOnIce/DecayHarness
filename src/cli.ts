@@ -9,6 +9,7 @@ import { OpencodeBackend } from "./backends/opencode";
 import type { AgentBackend } from "./backends/types";
 import { loadPipeline } from "./core/yamlio";
 import { Engine } from "./engine/engine";
+import { syncBundled } from "./engine/bundled";
 import { PipelineRepo } from "./engine/pipelines";
 import { SettingsStore } from "./engine/settings";
 import { Store } from "./engine/store";
@@ -33,7 +34,7 @@ Usage:
                                       Check a bundle the way a check stage does (offline:
                                       the built-in vocabulary, or --site's)
   decayharness validate <file.yaml>   Check a pipeline file
-  decayharness run <pipeline> --title T [--issue TEXT|@file] [--seed @bundle.json]
+  decayharness run <pipeline> --title T [--brief TEXT|@file] [--seed @bundle.json]
                                       Start one article on a running server
   decayharness batch <pipeline> (--subjects @file | --bundle @export.json) [--name N] [--queue]
                                       Start many articles: one per subject line
@@ -95,8 +96,12 @@ async function serve(argv: string[]) {
   const port = Number(v.port);
   const dataDir = resolve(v.data ?? defaultDataDir());
   mkdirSync(dataDir, { recursive: true });
-  const pipelines = new PipelineRepo(resolve(v.pipelines ?? join(dataDir, "pipelines")));
-  seedExamples(pipelines.dir);
+  const pipelines = new PipelineRepo(resolve(v.pipelines ?? join(dataDir, "pipelines")), join(ROOT, "pipelines"));
+  const synced = syncBundled(join(ROOT, "pipelines"), pipelines.dir);
+  if (synced.added.length) console.log(`  added pipelines: ${synced.added.join(", ")}`);
+  if (synced.updated.length) console.log(`  updated pipelines to this version: ${synced.updated.join(", ")}`);
+  if (synced.removed.length) console.log(`  removed retired pipelines: ${synced.removed.join(", ")}`);
+  if (synced.edited.length) console.log(`  kept your edited pipelines: ${synced.edited.join(", ")} (Pipelines › Reset to bundled for the new version)`);
 
   let backend: AgentBackend;
   if (v.backend === "mock") backend = new MockBackend({ delayMs: Number(v["mock-delay"]) });
@@ -166,32 +171,6 @@ function resolveHosts(host: string): string[] {
   }
 }
 
-/**
- * Copy bundled example pipelines that haven't been offered before. A small
- * ledger remembers what was copied, so deleting an example keeps it deleted
- * while new examples from an update still show up.
- */
-function seedExamples(dir: string) {
-  const src = join(ROOT, "pipelines");
-  if (!existsSync(src)) return;
-  const ledger = join(dir, ".examples.json");
-  let offered: string[] = [];
-  try {
-    offered = JSON.parse(readFileSync(ledger, "utf8"));
-  } catch {}
-  const added: string[] = [];
-  for (const f of readdirSync(src).filter((x) => /\.ya?ml$/.test(x))) {
-    if (offered.includes(f)) continue;
-    if (!existsSync(join(dir, f))) {
-      copyFileSync(join(src, f), join(dir, f));
-      added.push(f);
-    }
-    offered.push(f);
-  }
-  writeFileSync(ledger, JSON.stringify(offered, null, 2) + "\n");
-  if (added.length) console.log(`  added example pipelines: ${added.join(", ")}`);
-}
-
 function validate(file: string | undefined) {
   if (!file) throw new Error("usage: decayharness validate <file.yaml>");
   const { pipeline, diagnostics } = loadPipeline(readFileSync(file, "utf8"));
@@ -250,6 +229,7 @@ async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "ba
     options: {
       server: { type: "string", default: process.env.DECAYHARNESS_SERVER ?? "http://127.0.0.1:7319" },
       title: { type: "string" },
+      brief: { type: "string", default: "" },
       issue: { type: "string", default: "" },
       seed: { type: "string" },
       subjects: { type: "string" },
@@ -319,10 +299,10 @@ async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "ba
     console.log(`${v.server}/batches/${res.batch.id}`);
     return;
   }
-  if (!pipelineId || !v.title) throw new Error("usage: decayharness run <pipeline> --title T [--issue TEXT|@file] [--seed @bundle.json]");
+  if (!pipelineId || !v.title) throw new Error("usage: decayharness run <pipeline> --title T [--brief TEXT|@file] [--seed @bundle.json]");
   const run = (await call("/api/runs", {
     method: "POST",
-    body: JSON.stringify({ pipelineId, title: v.title, issue: fileArg(v.issue) ?? "", seed: fileArg(v.seed) }),
+    body: JSON.stringify({ pipelineId, title: v.title, brief: fileArg(v.brief || v.issue) ?? "", seed: fileArg(v.seed) }),
   })) as { id: string; status: string; workspace: string };
   console.log(`${run.status === "queued" ? "queued" : "started"} ${run.id}${run.workspace ? ` in ${run.workspace}` : ""}\n${v.server}/runs/${run.id}`);
 }

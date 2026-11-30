@@ -363,7 +363,6 @@ label.check {
   background: var(--info-soft);
   color: var(--info);
 }
-.badge.merged,
 .badge.done {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -411,7 +410,6 @@ label.check {
 .dot.blocked {
   background: var(--wait);
 }
-.dot.merged,
 .dot.done {
   background: var(--accent);
 }

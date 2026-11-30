@@ -19,7 +19,6 @@
     if (e.author === "decayharness") return "decayharness";
     const s = stageOf(e.stage);
     if (s?.type === "command" || s?.type === "check") return "command";
-    if (s?.role === "orchestrator") return "planner";
     if (s?.role === "reviewer") return "reviewer";
     if (s?.role === "planner") return "planner";
     if (s?.role === "researcher") return "researcher";
@@ -27,8 +26,8 @@
   };
   const verb = (e: LogEntry) =>
     ({
-      issue: "opened this run",
-      submission: stageOf(e.stage)?.role === "orchestrator" ? "finished orchestrating" : "submitted the article",
+      issue: "wrote the brief",
+      submission: "submitted the article",
       check: "checked the bundle",
       verdict: "reviewed",
       command: "ran a command",

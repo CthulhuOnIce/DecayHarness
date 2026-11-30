@@ -158,7 +158,7 @@
             <div class="row wrap gap4">
               <b>{m.name}</b>
               {#if m.ref === models.catalog?.opencodeDefault}<span class="badge running">OpenCode default</span>{/if}
-              {#if m.ref === models.settings.defaultModel}<span class="badge pass">Gauntlet default</span>{/if}
+              {#if m.ref === models.settings.defaultModel}<span class="badge pass">default</span>{/if}
             </div>
             <button class="ref mono small" title="Copy" onclick={async () => toasts.show((await copyText(m.ref)) ? `Copied ${m.ref}` : "Couldn't copy")}>{m.ref}</button>
           </div>

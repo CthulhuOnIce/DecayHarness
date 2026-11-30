@@ -14,13 +14,12 @@ export const UNIVERSAL_OUTCOMES = ["error", "exhausted"] as const;
 /**
  * worker: researches and writes the article (decay_submit).
  * reviewer: judges it (decay_verdict). planner: plans it (decay_plan).
- * researcher: answers a question (decay_answer).
- * orchestrator: decides which articles to write and starts a run for each (decay_spawn … decay_done).
+ * researcher: answers a question with sources (decay_answer).
  */
-export const AGENT_ROLES = ["worker", "reviewer", "planner", "researcher", "orchestrator"] as const;
+export const AGENT_ROLES = ["worker", "reviewer", "planner", "researcher"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 /** What DecayHarness puts in each agent turn: the brief, the plan, the conversation, the current bundle. */
-export const INCLUDE = ["issue", "plan", "log", "bundle"] as const;
+export const INCLUDE = ["brief", "plan", "log", "bundle"] as const;
 
 const stageId = z.string().regex(STAGE_ID, "stage ids are lowercase letters, digits, - or _, starting with a letter");
 const outcomeId = z.string().regex(OUTCOME_ID, "outcomes are lowercase letters, digits, - or _");
@@ -84,17 +83,14 @@ export const AgentStage = z.object({
   /** Questions allowed per visit before the agent must decide for itself. */
   max_questions: z.number().int().min(1).max(50).default(5),
   /** What DecayHarness puts in each turn. */
-  include: z.array(z.enum(INCLUDE)).default([...INCLUDE]),
+  // "issue" is the old name of "brief".
+  include: z.array(z.preprocess((v) => (v === "issue" ? "brief" : v), z.enum(INCLUDE))).default([...INCLUDE]),
   /** Include the pipeline's guides on this agent's first turn. */
   guides: z.boolean().default(true),
   /** Planners: the only stages it may write briefs for (default: every agent stage). */
   briefs_for: z.array(stageId).optional(),
   /** Planners: the most steps its plan may have. */
   max_plan_steps: z.number().int().positive().max(50).optional(),
-  /** Orchestrators: the pipeline each article it starts runs (default: article). */
-  child_pipeline: z.string().optional(),
-  /** Orchestrators: the most articles it may start. */
-  max_children: z.number().int().positive().max(200).default(20),
 });
 
 export const CommandStage = z.object({
@@ -106,7 +102,7 @@ export const CommandStage = z.object({
   env: z.record(z.string(), z.string()).optional(),
   /** Exit codes treated as pass. */
   pass_codes: z.array(z.number().int()).default([0]),
-  /** Bytes of output kept on the PR log (tail). */
+  /** Bytes of output kept in the conversation (tail). */
   output_limit: z.number().int().positive().default(12000),
 });
 
@@ -269,7 +265,6 @@ export function stageOutcomes(stage: Stage): string[] {
       if (stage.role === "worker") return ["submitted", ...UNIVERSAL_OUTCOMES];
       if (stage.role === "planner") return ["planned", ...UNIVERSAL_OUTCOMES];
       if (stage.role === "researcher") return ["answered", ...UNIVERSAL_OUTCOMES];
-      if (stage.role === "orchestrator") return ["done", ...UNIVERSAL_OUTCOMES];
       return [...stage.verdicts, ...UNIVERSAL_OUTCOMES];
     case "command":
     case "check":

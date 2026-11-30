@@ -9,7 +9,7 @@ export interface GStage {
   id: string;
   type: StageType | string;
   title: string;
-  role?: "worker" | "reviewer" | "planner" | "researcher" | "orchestrator";
+  role?: "worker" | "reviewer" | "planner" | "researcher";
   permissions?: string;
   maxVisits?: number;
   resetOnExhausted?: boolean;
@@ -41,7 +41,6 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
     case "agent": {
       if (raw.role === "planner") return ["planned", ...UNIVERSAL];
       if (raw.role === "researcher") return ["answered", ...UNIVERSAL];
-      if (raw.role === "orchestrator") return ["done", ...UNIVERSAL];
       if (raw.role === "reviewer") {
         const v = Array.isArray(raw.verdicts) && raw.verdicts.length ? raw.verdicts.map(String) : ["pass", "fail"];
         return [...v, ...UNIVERSAL];
@@ -79,13 +78,13 @@ export function toGraph(js: unknown): GPipeline {
       id,
       type,
       title: typeof raw.title === "string" && raw.title ? raw.title : id,
-      role: type === "agent" ? (["reviewer", "planner", "researcher", "orchestrator"].includes(raw.role) ? raw.role : "worker") : undefined,
+      role: type === "agent" ? (["reviewer", "planner", "researcher"].includes(raw.role) ? raw.role : "worker") : undefined,
       permissions:
         typeof raw.permissions === "string"
           ? raw.permissions
           : Array.isArray(raw.permissions)
             ? "custom"
-            : type === "agent" && ["reviewer", "planner", "researcher", "orchestrator"].includes(raw.role)
+            : type === "agent" && ["reviewer", "planner", "researcher"].includes(raw.role)
               ? "read_only"
               : undefined,
       maxVisits: typeof raw.max_visits === "number" ? raw.max_visits : undefined,
@@ -156,6 +155,13 @@ export function happyOutcome(s: GStage): string | undefined {
 }
 
 /** The happy path from the start stage, then everything else breadth-first. */
+/** A pipeline with agents but no writer: it answers a question rather than writing an article. */
+export function isQuestionPipeline(raw: Record<string, any>): boolean {
+  const stages = Object.values((raw?.stages ?? {}) as Record<string, any>).filter((s) => s && typeof s === "object");
+  const agents = stages.filter((s) => s.type === "agent");
+  return agents.length > 0 && agents.every((s) => s.role === "researcher") && !stages.some((s) => s.type === "loop" || s.type === "check");
+}
+
 export function stageOrder(g: GPipeline): string[] {
   const byId = new Map(g.stages.map((s) => [s.id, s]));
   const seen: string[] = [];
@@ -230,17 +236,6 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     label: "Writer agent",
     base: "write",
     stage: { type: "agent", title: "Writer", role: "worker", prompt: "Research the subject and write its article in bundle.json, citing every claim.\n" },
-  },
-  orchestrator: {
-    label: "Orchestrator agent",
-    base: "orchestrate",
-    stage: {
-      type: "agent",
-      title: "Orchestrator",
-      role: "orchestrator",
-      child_pipeline: "article",
-      prompt: "Work out which articles the topic needs, start a run for each, wait for them, and fill the gaps.\n",
-    },
   },
   reviewer: {
     label: "Reviewer agent",

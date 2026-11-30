@@ -354,10 +354,6 @@ export class Store {
     return (this.db.query("SELECT * FROM runs WHERE batch_id = ? ORDER BY created").all(batchId) as Row[]).map(toRun);
   }
 
-  children(parentRunId: string): Run[] {
-    return (this.db.query("SELECT * FROM runs WHERE json_extract(meta, '$.parentRunId') = ? ORDER BY created").all(parentRunId) as Row[]).map(toRun);
-  }
-
   /** Queued runs waiting for a free slot, oldest first. */
   waitingForSlot(): Run[] {
     return (this.db.query("SELECT * FROM runs WHERE status = 'queued' ORDER BY created").all() as Row[]).map(toRun).filter((r) => r.meta?.autoStart);

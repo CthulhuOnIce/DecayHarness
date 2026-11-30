@@ -82,7 +82,7 @@
           </div>
           {#if p.description}<p class="desc small">{p.description}</p>{/if}
           <div class="row small muted foot">
-            <span class="when">{p.stages} stages · edited {ago(p.updated)}</span>
+            <span class="when">{p.stages} stages · {p.bundled === "same" ? "built in" : p.bundled === "changed" ? "built in, changed here" : `edited ${ago(p.updated)}`}</span>
             <div class="grow"></div>
             <button class="btn sm ghost above" onclick={() => duplicate(p.id)} title="Duplicate this pipeline"><Icon name="copy" size={14} /> Duplicate</button>
             {#if p.valid}

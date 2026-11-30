@@ -3,7 +3,8 @@
 # time by the same writer, who keeps one session and so remembers the
 # sources and the pages it already wrote. Each page is checked and reviewed on
 # its own, then the whole bundle once more. Use it with a batch in the
-# "together" style.
+# "grouped" style (a writer per group of related articles) or "together"
+# (one writer for every article).
 name: Group of articles (one writer)
 description: The same writer covers every subject in turn, with a review per page and one at the end.
 
@@ -44,7 +45,8 @@ stages:
     title: Bundle check
     rules: { min_words: 250 }
     max_visits: 4
-    on: { pass: review_all, fail: pages, exhausted: stuck }
+    reset_on_exhausted: true
+    on: { pass: review_all, fail: pages, exhausted: help }
 
   review_all:
     type: agent
@@ -56,7 +58,17 @@ stages:
       dates, who occupied what), do their links meet, and is anything missing?
       If you fail it, give `todos`: each becomes a fix for the writer.
     max_visits: 2
-    on: { pass: done, fail: pages, exhausted: stuck }
+    reset_on_exhausted: true
+    on: { pass: done, fail: pages, exhausted: help }
+
+  help:
+    type: gate
+    title: Needs a person
+    prompt: |
+      The writer couldn't get the group past the check or the group review
+      on its own (the conversation says what's left). Approve the pages as
+      they are, or send them back with what to do (it becomes a fix for the
+      writer).
+    on: { pass: done, fail: pages }
 
   done: { type: end, title: Ready to import, status: success }
-  stuck: { type: end, title: Needs a person, status: failure }

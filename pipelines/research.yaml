@@ -1,6 +1,8 @@
-# Ask a historical question (who owned it, when did it close, what stood here
-# in 1930) and get a sourced answer posted to the run's conversation. Put the
-# question in the run's brief. Nothing is written: the researcher is read-only.
+# Ask a question (who owned it, when did it close, what stood here in 1930,
+# which of two people is the one in the photograph) and get a sourced answer
+# posted to the run's conversation. The question is the run's title (and
+# brief). Nothing is written: the researcher is read-only. The answer and its
+# sources go into the source library, so later articles start from them.
 name: Research question
 description: A read-only researcher investigates and posts a sourced answer.
 
@@ -13,9 +15,10 @@ stages:
     title: Researcher
     role: researcher
     prompt: |
-      Answer the question in the brief. Search newspapers, directories,
-      maps, archives and the Decaynet site (if one is configured) before you
-      answer, and cite where each part of the answer comes from.
+      Answer the question (the title, and the brief if there is one).
+      Search the source library first, then newspapers, directories, maps,
+      archives and the Decaynet site (if one is configured), and cite where
+      each part of the answer comes from.
     on: { answered: done }
 
   done:

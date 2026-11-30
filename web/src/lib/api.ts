@@ -78,9 +78,15 @@ export interface CacheEntry {
 
 export interface BatchDraft {
   title: string;
-  issue: string;
+  brief: string;
   subject?: Subject;
   seeded: boolean;
+}
+
+export interface BatchGroup {
+  name: string;
+  items: number[];
+  reasons: string[];
 }
 
 async function call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
@@ -104,17 +110,18 @@ async function call<T>(path: string, init?: RequestInit & { json?: unknown }): P
 export const api = {
   info: () => call<{ version: string; backend: string; pipelinesDir: string; maxConcurrent: number; running: number }>("/info"),
   pipelines: () => call<PipelineSummary[]>("/pipelines"),
-  pipeline: (id: string) => call<{ id: string; yaml: string; diagnostics: Diagnostic[] }>(`/pipelines/${encodeURIComponent(id)}`),
+  pipeline: (id: string) => call<{ id: string; yaml: string; diagnostics: Diagnostic[]; bundled?: "same" | "changed" }>(`/pipelines/${encodeURIComponent(id)}`),
+  resetPipeline: (id: string) => call<{ id: string; yaml: string; diagnostics: Diagnostic[] }>(`/pipelines/${encodeURIComponent(id)}/reset`, { method: "POST", json: {} }),
   savePipeline: (id: string, yaml: string, create = false) =>
     call<{ id: string; diagnostics: Diagnostic[] }>(`/pipelines/${encodeURIComponent(id)}`, { method: "PUT", json: { yaml, create } }),
   deletePipeline: (id: string) => call(`/pipelines/${encodeURIComponent(id)}`, { method: "DELETE" }),
   runs: () => call<RunListItem[]>("/runs"),
   run: (id: string) => call<RunDetail>(`/runs/${id}`),
-  createRun: (b: { pipelineId: string; title: string; issue: string; model?: string; variant?: string; deferred?: boolean; seed?: string; subject?: Subject; batchId?: string; slug?: string; sources?: string[] }) =>
+  createRun: (b: { pipelineId: string; title: string; brief: string; model?: string; variant?: string; deferred?: boolean; seed?: string; subject?: Subject; batchId?: string; slug?: string; sources?: string[] }) =>
     call<Run>("/runs", { method: "POST", json: b }),
   startRun: (id: string, now = false) => call<Run>(`/runs/${id}/start${now ? "?now=1" : ""}`, { method: "POST", json: {} }),
   /** Change a queued run: refresh ({}), switch pipeline, edit title/brief/model. */
-  updateRun: (id: string, patch: { pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null }) =>
+  updateRun: (id: string, patch: { pipelineId?: string; title?: string; brief?: string; model?: string | null; variant?: string | null }) =>
     call<Run>(`/runs/${id}`, { method: "PATCH", json: patch }),
   article: (id: string, rev?: number) => call<ArticleFiles>(`/runs/${id}/article${rev !== undefined ? `?rev=${rev}` : ""}`),
   saveArticle: (id: string, b: { bundle?: string; images?: string; note?: string }) => call<Run>(`/runs/${id}/article`, { method: "PUT", json: b }),
@@ -126,8 +133,23 @@ export const api = {
   vocabulary: (refresh = false) => call<Vocabulary>(`/vocabulary${refresh ? "?refresh=1" : ""}`),
   batches: () => call<BatchSummary[]>("/batches"),
   batch: (id: string) => call<BatchDetail>(`/batches/${id}`),
-  previewBatch: (b: { subjects?: string; bundle?: string; instructions?: string }) => call<BatchDraft[]>("/batches/preview", { method: "POST", json: b }),
-  createBatch: (b: { name: string; pipelineId: string; style: BatchStyle; notes?: string; model?: string; variant?: string; subjects?: string; bundle?: string; instructions?: string; start: boolean; sources?: string[] }) =>
+  previewBatch: (b: { subjects?: string; bundle?: string; instructions?: string; groupSize?: number }) =>
+    call<{ items: BatchDraft[]; groups?: BatchGroup[] }>("/batches/preview", { method: "POST", json: b }),
+  createBatch: (b: {
+    name: string;
+    pipelineId: string;
+    style: BatchStyle;
+    notes?: string;
+    model?: string;
+    variant?: string;
+    subjects?: string;
+    bundle?: string;
+    instructions?: string;
+    start: boolean;
+    sources?: string[];
+    groupSize?: number;
+    groups?: { name: string; items: number[] }[];
+  }) =>
     call<{ batch: Batch; runs: RunListItem[]; errors: string[] }>("/batches", { method: "POST", json: b }),
   updateBatch: (id: string, b: { name?: string; notes?: string }) => call<Batch>(`/batches/${id}`, { method: "PATCH", json: b }),
   deleteBatch: (id: string, runs = false) => call(`/batches/${id}${runs ? "?runs=1" : ""}`, { method: "DELETE" }),

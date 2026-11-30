@@ -55,7 +55,7 @@
   );
   const counts = $derived({
     active: (runs ?? []).filter(active).length,
-    waiting: (runs ?? []).filter((r) => r.status === "waiting" && !r.meta?.suggestions && !(runs ?? []).some((k) => k.meta?.parentRunId === r.id && !["succeeded", "failed", "cancelled"].includes(k.status))).length,
+    waiting: (runs ?? []).filter((r) => r.status === "waiting").length,
     failed: (runs ?? []).filter(bad).length,
     queued: (runs ?? []).filter((r) => r.status === "queued").length,
   });
@@ -84,7 +84,7 @@
   {#if counts.waiting}
     <div class="notice">
       <Icon name="gate" size={16} />
-      <span>{counts.waiting} run{counts.waiting > 1 ? "s are" : " is"} waiting for you.</span>
+      <span>{counts.waiting} article{counts.waiting > 1 ? "s are" : " is"} waiting for you: a question to answer or a draft to approve.</span>
     </div>
   {/if}
 
@@ -116,7 +116,7 @@
               </div>
             </div>
             {#if r.status === "queued" && r.pipelineStatus === "changed"}
-              <span class="badge pending-merge" title="The pipeline changed since this run was queued; open it to update">pipeline changed</span>
+              <span class="badge changed" title="The pipeline changed since this run was queued; open it to update">pipeline changed</span>
             {/if}
             {#if r.meta?.lastCheck}
               <span class="badge {r.meta.lastCheck.ok ? 'succeeded' : 'failed'}" title="The latest check of its bundle">{r.meta.lastCheck.ok ? "check ✓" : "check ✗"}</span>
@@ -151,11 +151,7 @@
     cursor: pointer;
     min-height: 32px;
   }
-  .badge.merged {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .badge.pending-merge {
+  .badge.changed {
     background: var(--wait-soft);
     color: var(--wait);
   }

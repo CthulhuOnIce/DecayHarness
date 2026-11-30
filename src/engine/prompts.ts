@@ -21,16 +21,11 @@ export const TOOL_NAMES = {
   sources: "decay_sources",
   source: "decay_source",
   fetch: "decay_fetch",
-  spawn: "decay_spawn",
-  runs: "decay_runs",
-  read: "decay_read",
-  wait: "decay_wait",
-  done: "decay_done",
 } as const;
 
 /** The tool that ends a stage for this role. */
 export function finishTool(s: AgentStage): string {
-  return { worker: TOOL_NAMES.submit, planner: TOOL_NAMES.plan, researcher: TOOL_NAMES.answer, reviewer: TOOL_NAMES.verdict, orchestrator: TOOL_NAMES.done }[s.role];
+  return { worker: TOOL_NAMES.submit, planner: TOOL_NAMES.plan, researcher: TOOL_NAMES.answer, reviewer: TOOL_NAMES.verdict }[s.role];
 }
 
 const MAX_PLAN = 30_000;
@@ -60,8 +55,6 @@ export interface PromptInput {
   site?: string;
   /** PLACE.md: where the subject is and what's around it (first turn). */
   place?: string;
-  /** Orchestrators: the articles started so far. */
-  children?: string;
   /** Library sources handed to this run (first turn). */
   sourcePack?: string;
   /** Guidance for the kinds of page the article is about (first turn). */
@@ -135,8 +128,6 @@ const ROLE_JOB: Record<AgentStage["role"], string> = {
   reviewer: "You check the article adversarially against its sources and the rules. You don't edit it.",
   planner: "You plan the research and the article for the agents after you. You don't write it.",
   researcher: "You research a question and answer it with sources. You don't edit the article.",
-  orchestrator:
-    "You decide which articles the topic needs and start a run for each (each gets its own writer and reviewers); you follow them, read what they wrote, and start more where there are gaps. You don't write them yourself.",
 };
 
 export function composePrompt(i: PromptInput): string {
@@ -166,7 +157,7 @@ export function composePrompt(i: PromptInput): string {
       ].join("\n"),
       `## Your instructions\n\n${expandVars(i.stage.prompt, vars).trim()}`,
     );
-    if (i.stage.include.includes("issue")) parts.push(`## The subject\n\n**${i.run.title}**\n\n${i.run.issue.trim() || "_(No brief beyond the title.)_"}`);
+    if (i.stage.include.includes("brief")) parts.push(`## The subject\n\n**${i.run.title}**\n\n${i.run.issue.trim() || "_(No brief beyond the title.)_"}`);
     for (const g of i.guides ?? []) parts.push(`## Guide: ${g.title}\n\n${truncateMiddle(g.text.trim(), MAX_GUIDE)}`);
     if (i.kinds && i.stage.role !== "researcher") parts.push(`## Writing this kind of page\n\n${i.kinds.trim()}`);
     if (i.place) parts.push(`## Where the subject is (PLACE.md)\n\n${i.place.replace(/^# .*\n+/, "").trim()}`);
@@ -202,9 +193,7 @@ export function composePrompt(i: PromptInput): string {
     if (entries.length) parts.push(`## Conversation${i.firstTurn ? "" : " (new entries)"}\n\n${entries.map(formatEntry).join("\n\n---\n\n")}`);
   }
 
-  if (i.children) parts.push(i.children);
-
-  if (i.stage.include.includes("bundle") && i.article && i.stage.role !== "orchestrator") {
+  if (i.stage.include.includes("bundle") && i.article) {
     const a = i.article;
     if (!a.exists) parts.push(`## The article now\n\nThere is no \`${BUNDLE_FILE}\` in the folder yet.`);
     else
@@ -351,20 +340,6 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
         "The answer is posted to the run's conversation, and later stages will read it.",
       ].join("\n"),
     );
-  } else if (s.role === "orchestrator") {
-    const child = s.child_pipeline ?? "article";
-    parts.push(
-      [
-        "You are the orchestrator. Don't write articles yourself: work out which pages the topic needs (the subject itself, the buildings on a block, the businesses and people " +
-          "connected to them, the events), check what the site already has, then start a run for each article. Each run researches, writes and reviews its article on its own, several at a time.",
-        `- \`${TOOL_NAMES.spawn}\`: start an article: \`title\` (its subject), \`brief\` (what it is, what you know, what to find out, which other articles it should link to), optional \`kind\`, \`address\`, ` +
-          `\`slug\` (an existing site page to rewrite), \`suggestion\` (the number of a suggested subject), \`pipeline\` (default \`${child}\`). At most ${s.max_children}.`,
-        `- \`${TOOL_NAMES.wait}\`: then end your turn; you're woken when all your articles have finished (\`for: "any"\`: when the next one does), with how each went.`,
-        `- \`${TOOL_NAMES.runs}\` lists them; \`${TOOL_NAMES.read}\` (\`run\`) reads one's bundle, to check the links between them and spot gaps.`,
-        `- \`${TOOL_NAMES.done}\` with a \`summary\` (what you started, how each went, what's still missing) when the set is complete.`,
-        "Give each article the same names for the pages they share, so their links meet. Don't start two articles about the same subject.",
-      ].join("\n"),
-    );
   } else {
     parts.push(
       [
@@ -413,7 +388,6 @@ function reminder(s: AgentStage): string {
   if (s.role === "planner")
     return `Revise the plan (and the briefs) to address what happened above, then call \`${TOOL_NAMES.plan}\` again with the complete new plan.`;
   if (s.role === "researcher") return `Answer again in light of what happened above, then call \`${TOOL_NAMES.answer}\` with the complete updated answer.`;
-  if (s.role === "orchestrator") return `Start what's still missing with \`${TOOL_NAMES.spawn}\` and \`${TOOL_NAMES.wait}\` for it, or finish with \`${TOOL_NAMES.done}\`.`;
   return `Review the article as it is now and call \`${TOOL_NAMES.verdict}\` (${s.verdicts.join(" / ")}).`;
 }
 
@@ -426,8 +400,6 @@ export function nudge(s: AgentStage, attempt: number, max: number): string {
         ? `When the plan is ready, call \`${tool}\` with the plan and its steps.`
         : s.role === "researcher"
           ? `When you can answer, call \`${tool}\` with the answer, its sources and your confidence. If you cannot find out, answer with what you found and confidence low.`
-          : s.role === "orchestrator"
-            ? `Start the articles with \`${TOOL_NAMES.spawn}\` and call \`${TOOL_NAMES.wait}\`, or, if the set is complete, call \`${tool}\` with your summary.`
           : `Finish your review and call \`${tool}\` with one of: ${s.verdicts.join(", ")}.`;
   const ask = s.ask_human ? ` If you are stuck on a decision only the human can make, call \`${TOOL_NAMES.ask}\` instead.` : "";
   return `You went idle without calling \`${tool}\` (reminder ${attempt} of ${max}). ${what}${ask}`;

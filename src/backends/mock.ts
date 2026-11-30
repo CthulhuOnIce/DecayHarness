@@ -1,7 +1,6 @@
 /**
  * A scripted stand-in for OpenCode. Writers write a cited bundle and submit;
- * reviewers fail their first look and pass after that; orchestrators start
- * articles and wait for them. Used for tests,
+ * reviewers fail their first look and pass after that. Used for tests,
  * demos and developing the UI without spending tokens.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -105,7 +104,6 @@ export function defaultScript(delayMs: number): MockScript {
     const reviewer = has("decay_verdict");
     const planner = has("decay_plan");
     const researcher = has("decay_answer");
-    const orchestrator = t.text.includes("You are the orchestrator") || has("decay_spawn") || t.text.includes("## Your articles (");
     const stream = async (text: string) => {
       for (const word of text.split(/(?<= )/)) {
         t.hooks.delta({ runId: t.runId, stage: t.stage, sessionId: t.sessionId, kind: "text", text: word });
@@ -131,26 +129,6 @@ export function defaultScript(delayMs: number): MockScript {
       cost(0.002, 400);
       return { lastText: "Briefed." };
     }
-    if (orchestrator) {
-      if (t.text.includes("## Your articles (")) {
-        await stream("All the articles are back. Checking that their links meet.");
-        const result = await t.hooks.tool(t.runId, "decay_done", { summary: "Started and followed the articles; each finished and links to the others by the same names." });
-        tool("decay_done", {}, result);
-        cost(0.004, 600);
-        return { lastText: "Done." };
-      }
-      await stream("Reading the topic and the site's existing pages to decide which articles it needs.");
-      const suggested = [...t.text.matchAll(/^### (\d+)\. (.+)$/gm)].map((m) => Number(m[1]));
-      const picks = suggested.length ? suggested.map((n) => ({ suggestion: n })) : [{ title: "Example Building", kind: "building", brief: "The building at the heart of the topic." }, { title: "Example Company", kind: "organization", brief: "Its long-time tenant." }];
-      for (const a of picks) {
-        const r = await t.hooks.tool(t.runId, "decay_spawn", a);
-        tool("decay_spawn", a, r);
-      }
-      const w = await t.hooks.tool(t.runId, "decay_wait", {});
-      tool("decay_wait", {}, w);
-      cost(0.006, 900);
-      return { lastText: "Started the articles; waiting for them." };
-    }
     if (researcher) {
       await stream("Searching newspapers and directories for the answer.");
       tool("webfetch", { url: "https://example.org/directory-1925" }, "(directory page)");
@@ -173,10 +151,13 @@ export function defaultScript(delayMs: number): MockScript {
       const steps = ["Verify the subject against the address", "Read the city directories for its occupants", "Find newspaper coverage of its opening and its end", "Write the article"];
       const result = await t.hooks.tool(t.runId, "decay_plan", {
         summary: t.stageTurn > 1 ? "Revised plan addressing the reviewers' concerns." : "Verify the subject, read directories and newspapers, then write.",
-        plan: `## What it is\n\nConfirm the name against the address first.\n\n## Sources\n\n- City directories for occupants by year\n- Newspapers for the opening and the end\n\n## Outline\n\nOpening · the building · decline · now`,
+        plan: `## What it is\n\nConfirm the name against the address first.\n\n## Sources\n\n- City directories for occupants by year\n- Newspapers for the opening and the end\n\n## Open questions\n\n1. When did it open?\n2. What happened to it after it closed?\n\n## Outline\n\nOpening · the building · decline · now`,
         steps: keys.length ? steps.map((step) => ({ step, briefs: Object.fromEntries(keys.map((k) => [k, `${k.includes("review") ? "Check" : "Do"} "${step}" (from the plan).`])) })) : steps,
         briefs: Object.fromEntries(
-          [...(/keyed by stage id \(([^)]*)\)/.exec(t.text)?.[1] ?? "").matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => [m[1], `Focus for ${m[1]}: keep to the plan and cite every claim.`]),
+          [...(/keyed by stage id \(([^)]*)\)/.exec(t.text)?.[1] ?? "").matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((m) => [
+            m[1],
+            m[1]!.includes("research") ? "Open questions: 1. When did it open? 2. What happened to it after it closed?" : `Focus for ${m[1]}: keep to the plan and cite every claim.`,
+          ]),
         ),
       });
       tool("decay_plan", {}, result);
@@ -262,6 +243,7 @@ const OTHER_PROSE = (name: string, kind: string) =>
     `**${name}** first appears in the 1925 city directory, the earliest record of the ${kind} found so far.[cite:polk-1925]`,
     `## What the record shows\n\nThe local newspaper described it in the spring of 1925 and named the people involved; its account agrees with the directory on the date and the address, and adds the circumstances, which the directory does not record.[cite:times-1925] The directory entries of the following years give the same address and the same name, so the identification is consistent across the sources read.[cite:polk-1925]`,
     `## Later years\n\nLater directories carry the same entry through the 1950s and the 1960s, with small changes in the wording of the listing and, for a few years, a second address.[cite:polk-1925] By 1972 the entry is gone; the directory gives only the year in which it is first missing, so the end is approximate.[cite:polk-1925]`,
+    `## The people and places around it\n\nThe same newspaper names the address it was tied to and the people who stood behind it in those first years, and the directory lists them at that address in the years that follow.[cite:times-1925] Read together, the two sources place it firmly on the street, among the shops, offices and halls that the directory records on the same block, and they show how closely its fortunes followed those of the street itself as the town grew and then emptied out.[cite:polk-1925]`,
     `## Afterwards\n\nA 1990 newspaper report on the clearance of the street mentions it in passing, as part of what had been there.[cite:news-1990] No other account of its later history has been found, and nothing here should be read as more precise than the directory years allow.`,
     `## Note on the evidence\n\nThe beginning rests on the directory and the newspaper together; the end is bracketed by the first directory that omits it. Both are approximate, and a fuller account would need the newspaper's own archive for the years in between, which has not been read.[cite:polk-1925]`,
   ].join("\n\n");

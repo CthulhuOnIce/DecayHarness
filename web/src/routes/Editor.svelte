@@ -31,25 +31,33 @@
   let { id, isNew }: { id: string; isNew: boolean } = $props();
 
   const TEMPLATE = `name: New pipeline
-description: A worker and an adversarial reviewer.
+description: A writer and a fact-checking reviewer.
 
 stages:
-  dev:
+  write:
     type: agent
-    title: Developer
+    title: Writer
     prompt: |
-      Implement the issue. Call the gauntlet \`submit\` tool when done.
-    on: { submitted: review }
+      Research the subject and write its article in bundle.json, citing every claim.
+      Call \`decay_submit\` when done.
+    max_visits: 5
+    on: { submitted: check }
+
+  check:
+    type: check
+    title: Check
+    min_words: 300
+    on: { pass: review, fail: write }
 
   review:
     type: agent
-    title: Reviewer
+    title: Fact-checker
     role: reviewer
     permissions: read_only
     prompt: |
-      Adversarially review the change. Fail with concrete findings.
+      Check every claim against its source. Fail with concrete findings.
     max_visits: 4
-    on: { pass: done, fail: dev }
+    on: { pass: done, fail: write }
 
   done:
     type: end
@@ -58,6 +66,8 @@ stages:
   let yaml = $state("");
   let saved = $state("");
   let loading = $state(true);
+  /** DecayHarness ships this pipeline: is the copy here the same as the shipped one? */
+  let bundled = $state<"same" | "changed" | undefined>(undefined);
   let saving = $state(false);
   let selected = $state<string | null>(null);
   let expanded = $state<string | null>(null);
@@ -105,6 +115,7 @@ stages:
         try {
           const p = await api.pipeline(id);
           yaml = saved = p.yaml;
+          bundled = p.bundled;
         } catch (err) {
           toasts.error(err);
         }
@@ -255,6 +266,15 @@ stages:
     }
   }
 
+  async function resetToBundled() {
+    if (!confirm(`Put DecayHarness's own version of "${graph.name}" back? Your changes to it are lost (Duplicate it first to keep them).`)) return;
+    const res = await attempt(() => api.resetPipeline(id), "Reset to the bundled version.");
+    if (res) {
+      yaml = saved = res.yaml;
+      bundled = "same";
+    }
+  }
+
   async function remove() {
     if (!confirm(`Delete pipeline "${graph.name}"? Runs that used it keep their own copy.`)) return;
     if (await attempt(() => api.deletePipeline(id), "Pipeline deleted.")) {
@@ -308,6 +328,7 @@ stages:
     </button>
     {#if !isNew}
       <button class="btn sm hide-sm" onclick={duplicate} title="Save a copy under a new name"><Icon name="copy" size={14} /> Duplicate</button>
+      {#if bundled === "changed" && !dirty}<button class="btn sm hide-sm" onclick={resetToBundled} title="Put DecayHarness's own version back"><Icon name="repeat" size={14} /> Reset to bundled</button>{/if}
       <a class="btn sm hide-sm" href="/new?pipeline={encodeURIComponent(id)}" aria-disabled={errors > 0}><Icon name="play" size={14} /> Run</a>
     {/if}
     <button class="btn primary sm" onclick={save} disabled={saving || (!dirty && !isNew)}>
@@ -468,6 +489,9 @@ stages:
       {#if !isNew}
         <div class="danger-zone row wrap">
           <button class="btn sm" onclick={duplicate}><Icon name="copy" size={14} /> Duplicate pipeline</button>
+          {#if bundled === "changed"}
+            <button class="btn sm" onclick={resetToBundled} title="This is one of DecayHarness's own pipelines, changed here: put the bundled version back"><Icon name="repeat" size={14} /> Reset to bundled</button>
+          {/if}
           <button class="btn danger sm" onclick={remove}><Icon name="trash" size={14} /> Delete pipeline</button>
         </div>
       {/if}

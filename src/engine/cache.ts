@@ -79,6 +79,12 @@ export class HttpCache {
     return out;
   }
 
+  /** What's cached for a URL, however old, without going to the network. */
+  peek(url: string, kind: CacheKind): CachedResponse | null {
+    const row = this.db.query("SELECT * FROM cache WHERE key = ?").get(`${kind}|${url}`) as Record<string, any> | null;
+    return row ? { url, status: row.status, contentType: row.content_type, body: row.body, fromCache: true, fetched: row.fetched } : null;
+  }
+
   /** A fetch() that answers from the cache: hand it to code that expects fetch. */
   fetcher(kind: CacheKind): typeof fetch {
     return (async (input: string | URL | Request) => {

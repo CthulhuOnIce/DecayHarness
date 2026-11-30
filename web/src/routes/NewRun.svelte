@@ -9,7 +9,7 @@
   import ModelPicker from "../components/ModelPicker.svelte";
   import { api } from "../lib/api";
   import { md } from "../lib/format";
-  import { stageOrder, toGraph } from "../lib/graph-model";
+  import { isQuestionPipeline, stageOrder, toGraph } from "../lib/graph-model";
   import { models } from "../lib/models.svelte";
   import { router } from "../lib/router.svelte";
   import { toasts } from "../lib/toast.svelte";
@@ -54,6 +54,17 @@
   });
 
   const selected = $derived(pipelines.find((p) => p.id === pipelineId));
+  /** A pipeline with no writer (Research question) answers a question instead of writing an article. */
+  const question = $derived(Object.keys(pipelineJs.stages ?? {}).length > 0 && isQuestionPipeline(pipelineJs));
+  const questionPipeline = $derived(pipelines.find((p) => p.id === "research" && p.valid)?.id);
+  let lastArticlePipeline = "article";
+  function mode(q: boolean) {
+    if (q === question) return;
+    if (q && questionPipeline) {
+      lastArticlePipeline = pipelineId;
+      pipelineId = questionPipeline;
+    } else if (!q) pipelineId = pipelines.some((p) => p.id === lastArticlePipeline && p.valid) ? lastArticlePipeline : (pipelines.find((p) => p.id === "article")?.id ?? pipelineId);
+  }
   const seedError = $derived.by(() => {
     if (start !== "bundle" || !seed.trim()) return null;
     try {
@@ -120,12 +131,12 @@
       const run = await api.createRun({
         pipelineId,
         title: title.trim(),
-        issue,
+        brief: issue,
         model,
         variant,
         deferred,
         batchId: batchId || undefined,
-        subject: { name: title.trim(), ...(kind ? { kind } : {}), ...(address.trim() ? { address: address.trim() } : {}) },
+        ...(question ? {} : { subject: { name: title.trim(), ...(kind ? { kind } : {}), ...(address.trim() ? { address: address.trim() } : {}) } }),
         ...(start === "slug" && slug.trim() ? { slug: slug.trim() } : {}),
         ...(start === "bundle" && seed.trim() ? { seed } : {}),
         ...(sources.trim() ? { sources: sources.split(/\s+/).filter(Boolean) } : {}),
@@ -141,8 +152,19 @@
 
 <div class="page narrow">
   <a class="back small" href="/"><Icon name="back" size={14} /> Articles</a>
-  <h1>New article</h1>
-  <p class="muted lead">Any subject: a building, a business, a person, an event, a photograph. Name it and say what's known. The pipeline's agents research it and write a Decaynet page bundle; for many subjects at once, make a <a href="/batches/new">batch</a>.</p>
+  <h1>{question ? "Ask a question" : "New article"}</h1>
+  {#if question}
+    <p class="muted lead">Who owned it, when did it close, what stood here in 1930, which of two people is the one in the photograph. A researcher searches the library, the web and the Decaynet site, and posts a sourced answer; the answer and its sources go into the <a href="/library">library</a>, so later articles start from them.</p>
+  {:else}
+    <p class="muted lead">Any subject: a building, a business, a person, an event, a photograph. Name it and say what's known. The pipeline's agents research it and write a Decaynet page bundle; for many subjects at once, make a <a href="/batches/new">batch</a>.</p>
+  {/if}
+
+  {#if questionPipeline}
+    <div class="seg modes" role="radiogroup" aria-label="What to do">
+      <label class:on={!question}><input type="radio" checked={!question} onchange={() => mode(false)} /> <Icon name="file" size={14} /> Write an article</label>
+      <label class:on={question}><input type="radio" checked={question} onchange={() => mode(true)} /> <Icon name="question" size={14} /> Ask a question</label>
+    </div>
+  {/if}
 
   <form class="card card-pad form" onsubmit={submit}>
     <label class="field">
@@ -156,9 +178,16 @@
     </label>
 
     <label class="field">
-      Subject
-      <input type="text" bind:value={title} placeholder="Palace Theater · Gary Works · Tom Lee · the 1919 steel strike" required maxlength="200" />
+      {question ? "Question" : "Subject"}
+      <input
+        type="text"
+        bind:value={title}
+        placeholder={question ? "When did the Palace Theater on Broadway close?" : "Palace Theater · Gary Works · Tom Lee · the 1919 steel strike"}
+        required
+        maxlength="200"
+      />
     </label>
+    {#if !question}
     <div class="two">
       <label class="field">
         Kind
@@ -191,10 +220,11 @@
         <span class="hint">Set a Decaynet site in <a href="/settings">Settings</a> to start from one of its pages, and to give agents the streets and pages around the subject.</span>
       {/if}
     </div>
+    {/if}
 
     <div class="field">
       <div class="row">
-        <span class="grow">Brief</span>
+        <span class="grow">{question ? "Context" : "Brief"} {#if question}<span class="hint">optional: what you know already, where you've looked</span>{/if}</span>
         <button type="button" class="btn ghost sm" onclick={() => (preview = !preview)}>{preview ? "Write" : "Preview"}</button>
       </div>
       {#if preview}
@@ -274,6 +304,27 @@
     .two {
       grid-template-columns: 1fr;
     }
+  }
+  .modes {
+    margin-bottom: 12px;
+  }
+  .modes label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .modes label.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .modes input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
   }
   .seg {
     display: flex;

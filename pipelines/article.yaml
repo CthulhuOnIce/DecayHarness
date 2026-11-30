@@ -22,8 +22,25 @@ stages:
       library and the Decaynet site for what's already known and the pages it
       should link to, and find where the evidence is. Plan the article from
       that.
-    briefs_for: [write, review]
-    on: { planned: write }
+
+      Then list the open questions: what the evidence still has to settle
+      before the writer can write with confidence (which of two buildings,
+      when it really opened or closed, who owned or ran it, what replaced it).
+      Brief the researcher with them, most important first.
+    briefs_for: [research, write, review]
+    on: { planned: research }
+
+  research:
+    type: agent
+    title: Researcher
+    role: researcher
+    prompt: |
+      Answer the planner's open questions (in your brief), each with its
+      sources and how sure you are. If you were given none, settle the
+      subject's identity and lifespan. Search the source library first: an
+      earlier article may already have answered the same thing.
+    max_visits: 2
+    on: { answered: write, exhausted: write }
 
   write:
     type: agent
@@ -31,9 +48,9 @@ stages:
     role: worker
     prompt: |
       Research the subject and write its article in bundle.json, following the
-      plan: the structured data first (lifespan, names, conditions, facts,
-      addresses, links), then cited prose that explains it. Add photographs of
-      the subject to images.md if you find any.
+      plan and the researcher's answers: the structured data first (lifespan,
+      names, conditions, facts, addresses, links), then cited prose that
+      explains it. Add photographs of the subject to images.md if you find any.
     on: { submitted: check }
 
   check:
@@ -43,7 +60,8 @@ stages:
       min_words: 300
       min_domains: 2
     max_visits: 6
-    on: { pass: review, fail: write, exhausted: stuck }
+    reset_on_exhausted: true
+    on: { pass: review, fail: write, exhausted: help }
 
   review:
     type: agent
@@ -57,7 +75,17 @@ stages:
       dates are historical and not mapping metadata, and that the condition
       timeline ends at the subject's real fate.
     max_visits: 4
-    on: { pass: done, fail: write, exhausted: stuck }
+    reset_on_exhausted: true
+    on: { pass: done, fail: write, exhausted: help }
+
+  help:
+    type: gate
+    title: Needs a person
+    prompt: |
+      The agents couldn't get this article past the check or the fact-check
+      on their own (the conversation says what's left). Read it in the
+      Article tab: approve it as it is, or send it back to the writer with
+      what to do.
+    on: { pass: done, fail: write }
 
   done: { type: end, title: Ready to import, status: success }
-  stuck: { type: end, title: Needs a person, status: failure }

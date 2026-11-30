@@ -16,7 +16,8 @@
   import { type ArticleFiles, api } from "../lib/api";
   import type { Place } from "$core/place";
   import { ago, duration, outcomeClass, usd } from "../lib/format";
-  import { stageOrder, toGraph } from "../lib/graph-model";
+  import { isQuestionPipeline, stageOrder, toGraph } from "../lib/graph-model";
+  import { md } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { router } from "../lib/router.svelte";
   import { copyText } from "../lib/clipboard";
@@ -24,8 +25,8 @@
 
   let { id, initialTab }: { id: string; initialTab?: string } = $props();
 
-  type Tab = "conversation" | "article" | "bundle" | "agents" | "graph";
-  const TABS: Tab[] = ["conversation", "article", "bundle", "agents", "graph"];
+  type Tab = "conversation" | "article" | "bundle" | "answer" | "agents" | "graph";
+  const TABS: Tab[] = ["conversation", "article", "bundle", "answer", "agents", "graph"];
   let d = $state<RunDetail | null>(null);
   let notFound = $state(false);
   const startTab = untrack(() => initialTab);
@@ -74,7 +75,11 @@
   let now = $state(Date.now());
 
   const run = $derived(d?.run);
-  const graph = $derived(run ? toGraph(loadPipeline(run.pipelineYaml).doc.toJS()) : toGraph({}));
+  const pipelineJs = $derived(run ? ((loadPipeline(run.pipelineYaml).doc.toJS() ?? {}) as Record<string, any>) : {});
+  const graph = $derived(toGraph(pipelineJs));
+  /** A question (Research question): it ends in an answer, not an article. */
+  const question = $derived(isQuestionPipeline(pipelineJs));
+  const answers = $derived((d?.log ?? []).filter((e) => e.kind === "research"));
   const order = $derived(stageOrder(graph));
   const active = $derived(run && (run.status === "running" || run.status === "waiting" || run.status === "paused"));
   const openAsks = $derived(d?.asks.filter((a) => !a.resolved) ?? []);
@@ -117,9 +122,17 @@
   });
   const forceOptions = $derived(currentStage ? Object.keys(graph.stages.find((s) => s.id === currentStage)?.on ?? {}) : []);
 
+  let tabChosen = untrack(() => TABS.includes(startTab as Tab));
   async function load() {
     try {
       d = await api.run(id);
+      // A finished article opens on the article; one being written, on the conversation.
+      if (!tabChosen && d) {
+        tabChosen = true;
+        if (isQuestionPipeline((loadPipeline(d.run.pipelineYaml).doc.toJS() ?? {}) as Record<string, any>)) {
+          if (d.log.some((e) => e.kind === "research")) tab = "answer";
+        } else if (d.run.status === "succeeded" || (d.revisions.length && !["running", "waiting", "queued"].includes(d.run.status))) tab = "article";
+      }
     } catch (err) {
       if (/not found/i.test(String(err))) notFound = true;
       else toasts.error(err);
@@ -130,10 +143,10 @@
     loadingArticle = true;
     articleStale = false;
     try {
-      const [f, p, s] = await Promise.all([api.article(id, rev), place ? Promise.resolve(place) : api.place(id).catch(() => null), site === null ? api.settings() : null]);
-      files = f;
-      place = p;
-      if (s) site = s.decaynetUrl ?? "";
+      // The map comes on its own: the article never waits on the site.
+      if (!place) api.place(id).then((p) => (place = p), () => {});
+      if (site === null) api.settings().then((s) => (site = s.decaynetUrl ?? ""), () => (site = ""));
+      files = await api.article(id, rev);
     } catch (err) {
       toasts.error(err);
     } finally {
@@ -209,6 +222,7 @@
     document.getElementById(`ask-${openAsks[0]?.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function setTab(t: Tab) {
+    tabChosen = true;
     tab = t;
     const url = new URL(location.href);
     url.searchParams.set("tab", t);
@@ -248,9 +262,7 @@
   <div class="page empty"><div class="spinner" style="margin:auto"></div></div>
 {:else}
   <div class="page">
-    {#if run.meta?.parentRunId}
-      <a class="back small" href="/runs/{run.meta.parentRunId}"><Icon name="back" size={14} /> Orchestrator</a>
-    {:else if run.batchId}
+    {#if run.batchId}
       <a class="back small" href="/batches/{run.batchId}"><Icon name="back" size={14} /> {d.batch?.name ?? "Batch"}</a>
     {:else}
       <a class="back small" href="/"><Icon name="back" size={14} /> Articles</a>
@@ -259,6 +271,9 @@
       <div class="title-row">
         <h1 class="grow">{run.title}</h1>
         <div class="controls row">
+          {#if run.workspace && !question}
+            <a class="btn sm" href="/api/runs/{id}/bundle.json" download title="Download the article as a Decaynet bundle (bundle.json)"><Icon name="download" size={14} /><span class="hide-sm">Download</span></a>
+          {/if}
           <div class="menu-wrap">
             <button class="btn sm" onclick={() => (exportMenu = !exportMenu)} aria-expanded={exportMenu} title="Download the article or the conversation">
               <Icon name="file" size={14} /><span class="hide-sm">Export</span>
@@ -370,9 +385,15 @@
     </nav>
 
     <div class="tabs" role="tablist">
+      {#if question}
+        <button role="tab" aria-selected={tab === "answer"} onclick={() => setTab("answer")}>Answer{#if answers.length}<span class="count">{answers.length}</span>{/if}</button>
+      {:else}
+        <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Article</button>
+      {/if}
       <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision").length}</span></button>
-      <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Article</button>
-      <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle{#if d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}</button>
+      {#if !question}
+        <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle{#if d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}</button>
+      {/if}
       <button role="tab" aria-selected={tab === "agents"} onclick={() => setTab("agents")}>Agents<span class="count">{d.sessions.length}</span></button>
       <button role="tab" aria-selected={tab === "graph"} onclick={() => setTab("graph")}>Graph</button>
     </div>
@@ -436,7 +457,7 @@
             </div>
           {/if}
           <form class="composer card" onsubmit={postComment}>
-            <textarea bind:value={comment} rows="3" placeholder="Leave a comment on the PR. Every agent sees it on its next turn."></textarea>
+            <textarea bind:value={comment} rows="3" placeholder="Leave a note for the writers. Every agent sees it on its next turn."></textarea>
             <div class="row">
               <span class="small muted grow">Markdown supported</span>
               <button class="btn primary sm" disabled={posting || !comment.trim()}><Icon name="send" size={14} /> Comment</button>
@@ -480,6 +501,7 @@
             {#if files.source === "folder" && rev === undefined && !editing}
               <button class="btn sm" onclick={startEditing} title="Edit the name, summary, lifespan and timelines"><Icon name="edit" size={14} /> Edit details</button>
             {/if}
+            <a class="btn sm" href="/api/runs/{id}/bundle.json{rev !== undefined ? `?rev=${rev}` : ''}" download><Icon name="download" size={14} /> Download</a>
           </div>
           {#if editing}
             {#if run.status === "running"}<p class="small muted">An agent is working on this article: your edit becomes a revision it sees on its next turn.</p>{/if}
@@ -488,6 +510,24 @@
             <ArticleView bundle={files.bundle} images={files.images} {place} site={site || null} />
           {/if}
         {/if}
+      {:else if tab === "answer"}
+        <div class="answers">
+          {#each [...answers].reverse() as a (a.id)}
+            <article class="card card-pad answer">
+              <div class="row wrap small answer-head">
+                <span class="grow"><b>{a.author}</b> · {ago(a.ts)}</span>
+                {#if a.data?.confidence}<span class="badge conf {a.data.confidence}">{a.data.confidence} confidence</span>{/if}
+              </div>
+              <h2 class="q">{run.title}</h2>
+              <div class="md">{@html md(a.body)}</div>
+            </article>
+          {:else}
+            <div class="card card-pad"><p class="muted">{active || run.status === "queued" ? "The researcher hasn't answered yet." : "No answer was posted."}</p></div>
+          {/each}
+          {#if answers.length}
+            <p class="small muted">The answer and its sources are in the <a href="/library?q={encodeURIComponent(run.title)}">library</a>, where every later article's agents can find them. <a href="/new?pipeline={encodeURIComponent(run.pipelineId)}">Ask another question</a>.</p>
+          {/if}
+        </div>
       {:else if tab === "bundle"}
         <BundleTab {run} {files} revisions={d.revisions} bind:rev onsaved={load} />
       {/if}
@@ -496,6 +536,22 @@
 {/if}
 
 <style>
+  .answers {
+    display: grid;
+    gap: 12px;
+  }
+  .answer .q {
+    font-size: 1.1rem;
+    margin: 6px 0 10px;
+  }
+  .answer-head .conf.high {
+    background: var(--pass-soft);
+    color: var(--pass);
+  }
+  .answer-head .conf.low {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
   .back {
     display: inline-flex;
     align-items: center;

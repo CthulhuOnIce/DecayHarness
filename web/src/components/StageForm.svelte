@@ -112,7 +112,6 @@
           <option value="researcher">Researcher (answers a question)</option>
           <option value="worker">Writer (writes the bundle)</option>
           <option value="reviewer">Reviewer (gives verdicts)</option>
-          <option value="orchestrator">Orchestrator (starts articles)</option>
         </select>
       </label>
     {:else if stage.type === "end"}
@@ -215,18 +214,6 @@
         </label>
       {/if}
     </div>
-    {#if stage.role === "orchestrator"}
-      <div class="grid2">
-        <label class="field">
-          Article pipeline <span class="hint">each article it starts runs this</span>
-          <input type="text" class="code" value={r.child_pipeline ?? ""} placeholder="article" onchange={(e) => onfield("child_pipeline", e.currentTarget.value.trim() || undefined)} />
-        </label>
-        <label class="field">
-          Max articles
-          <input type="number" min="1" max="200" value={r.max_children ?? ""} placeholder="20" onchange={(e) => onfield("max_children", num(e.currentTarget.value))} />
-        </label>
-      </div>
-    {/if}
     {#if stage.role === "planner"}
       {@const agents = graph.stages.filter((s) => s.type === "agent" && s.id !== stage.id)}
       <p class="hint planner-hint">

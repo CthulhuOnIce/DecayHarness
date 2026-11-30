@@ -7,6 +7,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "hono/bun";
 import { rmSync } from "node:fs";
 import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
+import { groupItems } from "../core/grouping";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle } from "../core/checks";
 import { CheckRulesSchema } from "../core/schema";
@@ -145,7 +146,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const id = c.req.param("id");
     const yaml = engine.pipelines.read(id);
     const { diagnostics } = loadPipeline(yaml);
-    return c.json({ id, yaml, diagnostics });
+    return c.json({ id, yaml, diagnostics, bundled: engine.pipelines.list().find((p) => p.id === id)?.bundled });
   });
 
   api.put("/pipelines/:id", async (c) => {
@@ -165,6 +166,13 @@ export function createApp(engine: Engine, opts: AppOptions) {
     return c.json({ diagnostics: loadPipeline(yaml ?? "").diagnostics });
   });
 
+  api.post("/pipelines/:id/reset", (c) => {
+    const id = c.req.param("id");
+    const yaml = engine.pipelines.reset(id);
+    engine.bus.emit({ type: "pipelines" });
+    return c.json({ id, yaml, diagnostics: loadPipeline(yaml).diagnostics });
+  });
+
   api.delete("/pipelines/:id", (c) => {
     engine.pipelines.remove(c.req.param("id"));
     engine.bus.emit({ type: "pipelines" });
@@ -180,14 +188,17 @@ export function createApp(engine: Engine, opts: AppOptions) {
 
   // Change a queued run before it starts: refresh or switch its pipeline, edit title, brief, model.
   api.patch("/runs/:id", async (c) => {
-    const b = await c.req.json<{ pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null }>();
-    return c.json(await engine.updateQueuedRun(c.req.param("id"), b));
+    const b = await c.req.json<{ pipelineId?: string; title?: string; brief?: string; issue?: string; model?: string | null; variant?: string | null }>();
+    const { brief, ...rest } = b;
+    return c.json(await engine.updateQueuedRun(c.req.param("id"), { ...rest, issue: brief ?? b.issue }));
   });
 
   api.post("/runs", async (c) => {
     const b = await c.req.json<{
       pipelineId: string;
       title: string;
+      /** What the article should cover (the old name, issue, still works). */
+      brief?: string;
       issue?: string;
       model?: string;
       variant?: string;
@@ -211,7 +222,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const run = await engine.createRun({
       pipelineId: b.pipelineId,
       title: b.title,
-      issue: b.issue ?? "",
+      issue: b.brief ?? b.issue ?? "",
       model: b.model || undefined,
       variant: b.variant || undefined,
       deferred: !!b.deferred,
@@ -250,7 +261,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const seedOnly = files.source === "none" && run.meta?.seed !== undefined;
     const bundle = seedOnly ? JSON.stringify(run.meta!.seed, null, 2) : files.bundle;
     const images = seedOnly ? (run.meta?.seedImages ?? "") : files.images;
-    const report = bundle ? await engine.checkRun(run, engine.rulesFor(engineRunPipeline(run)), { bundle, images }) : null;
+    // Showing an article never waits on the site: link lookups come from the cache (the rest are fetched in the background).
+    const report = bundle ? await engine.checkRun(run, engine.rulesFor(engineRunPipeline(run)), { bundle, images }, "cached") : null;
     return c.json({ ...files, bundle, images, source: seedOnly ? "seed" : files.source, report: report && { ...report, bundle: undefined } });
   });
 
@@ -386,15 +398,20 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const vocab = await engine.vocabulary();
     return subjectsFromText(b.subjects ?? "", vocab.kinds.map((k) => k.id));
   };
+  // What a batch would be: its articles, and (?groupSize=N, or "groupSize" in the body) how they'd be grouped.
   api.post("/batches/preview", async (c) => {
-    const items = await draftItems(await c.req.json());
-    return c.json(items.map((i) => ({ title: i.title, issue: i.issue, subject: i.subject, seeded: !!i.seed })));
+    const b = await c.req.json<{ subjects?: string; bundle?: unknown; instructions?: string; groupSize?: number }>();
+    const items = await draftItems(b);
+    const groups = b.groupSize ? groupItems(items, { maxSize: Number(b.groupSize) }) : undefined;
+    return c.json({ items: items.map((i) => ({ title: i.title, brief: i.issue, subject: i.subject, seeded: !!i.seed })), groups });
   });
   api.post("/batches", async (c) => {
     const b = await c.req.json<{
       name?: string;
       pipelineId: string;
-      style?: "parallel" | "together" | "orchestrated";
+      style?: "parallel" | "grouped" | "together";
+      groupSize?: number;
+      groups?: { name?: string; items: number[] }[];
       notes?: string;
       model?: string;
       variant?: string;
@@ -405,9 +422,9 @@ export function createApp(engine: Engine, opts: AppOptions) {
       sources?: string[];
     }>();
     if (!b.pipelineId) throw new Error("pipelineId is required");
-    if (b.style && !["parallel", "together", "orchestrated"].includes(b.style)) throw new Error("style is parallel, together or orchestrated");
+    if (b.style && !["parallel", "grouped", "together"].includes(b.style)) throw new Error("style is parallel, grouped or together");
     const items: BatchItem[] = (await draftItems(b)).map((i) => ({ title: i.title, issue: i.issue, seed: i.seed, subject: i.subject }));
-    const res = await engine.createBatch({ name: b.name ?? "", pipelineId: b.pipelineId, style: b.style, notes: b.notes, model: b.model || undefined, variant: b.variant || undefined, items, start: b.start !== false, sources: Array.isArray(b.sources) ? b.sources.map(String) : undefined });
+    const res = await engine.createBatch({ name: b.name ?? "", pipelineId: b.pipelineId, style: b.style, notes: b.notes, model: b.model || undefined, variant: b.variant || undefined, items, groupSize: b.groupSize, groups: b.groups, start: b.start !== false, sources: Array.isArray(b.sources) ? b.sources.map(String) : undefined });
     return c.json({ batch: res.batch, runs: res.runs.map(listItem).map(light), errors: res.errors }, 201);
   });
   api.get("/batches/:id", (c) => {

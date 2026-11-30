@@ -3,12 +3,23 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { join } from "node:path";
 import type { PipelineSummary } from "../core/types";
 import { hasErrors, loadPipeline } from "../core/yamlio";
+import { bundledText, pipelineHash, resetBundled } from "./bundled";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export class PipelineRepo {
-  constructor(readonly dir: string) {
+  /** `bundledDir`: DecayHarness's own pipelines/ folder, for Reset to bundled. */
+  constructor(
+    readonly dir: string,
+    readonly bundledDir: string | null = null,
+  ) {
     mkdirSync(dir, { recursive: true });
+  }
+
+  /** Put DecayHarness's own version of a pipeline back. */
+  reset(id: string): string {
+    if (!this.bundledDir) throw new Error("no bundled pipelines here");
+    return resetBundled(this.bundledDir, this.dir, id);
   }
 
   private path(id: string): string {
@@ -28,7 +39,9 @@ export class PipelineRepo {
         const text = readFileSync(join(this.dir, f), "utf8");
         const { pipeline, diagnostics, doc } = loadPipeline(text);
         const js = (doc.toJS() ?? {}) as { name?: string; description?: string; stages?: object };
+        const shipped = this.bundledDir ? bundledText(this.bundledDir, id) : null;
         return {
+          ...(shipped !== null ? { bundled: pipelineHash(shipped) === pipelineHash(text) ? ("same" as const) : ("changed" as const) } : {}),
           id,
           name: pipeline?.name ?? js.name ?? id,
           description: pipeline?.description ?? js.description,

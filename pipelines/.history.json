@@ -1,0 +1,39 @@
+{
+ "adversarial-feature.yaml": [
+  "f68cc2a715178f93694ad4b001d6e155"
+ ],
+ "article.yaml": [
+  "2b1c24da3d563236d6692614bc045518",
+  "c07e2ee3bcd79beb858a75e0b352b294",
+  "e6d0b5da34b3fb95d7bca17e37b528b3"
+ ],
+ "group.yaml": [
+  "4af13580acdaa38e54a3cde754cbad2f",
+  "cab8e6fe47db7d8333341395a0130c02"
+ ],
+ "merge.yaml": [
+  "2759e6a7ea9249dfa5f228f6bdb0c204"
+ ],
+ "nwi-rewrite.yaml": [
+  "3751c93691b0fb26b785e47b58af18a1",
+  "695e3aa3211bb614cf7dadbfa113eda0"
+ ],
+ "orchestrated.yaml": [
+  "bd853b767f1fe03ee8d84f7a6f7c743e"
+ ],
+ "phased-feature.yaml": [
+  "403f9152d694adf92d7029eb0d27ceb2"
+ ],
+ "quick-review.yaml": [
+  "326e130486952dfef925236173131efb"
+ ],
+ "quick-stub.yaml": [
+  "b8f6eee01c03a56c80451378dcdd3ac0",
+  "f316c7a8828b65ed55e312a9bef7821a"
+ ],
+ "research.yaml": [
+  "1c0a35040d64b55e684b93630ba3bc39",
+  "6c720e607593b0f7113fe96c9d560898",
+  "b767c359bc6565daa3c41d148d1fc869"
+ ]
+}

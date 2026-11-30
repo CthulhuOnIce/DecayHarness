@@ -49,7 +49,7 @@ export interface BackendHooks {
   permission(p: { runId: string; stage: string; sessionId: string; requestId: string; action: string; resources: string[] }): void;
   /** Which run/stage a known session (or sub-agent) belongs to. */
   owner?(sessionId: string): { runId: string; stage: string } | undefined;
-  /** Gauntlet tool call (used by backends that don't go through MCP, e.g. the mock). */
+  /** DecayHarness tool call (used by backends that don't go through MCP, e.g. the mock). */
   tool(runId: string, name: string, args: Record<string, unknown>): Promise<string>;
 }
 
@@ -61,7 +61,7 @@ export interface AgentBackend {
   /** Send `text` and resolve once the session is idle again. */
   turn(sessionId: string, text: string, signal: AbortSignal): Promise<TurnResult>;
   interrupt(sessionId: string): Promise<void>;
-  /** Make the Gauntlet MCP tools available to sessions in `directory`. */
+  /** Make the DecayHarness MCP tools available to sessions in `directory`. */
   attachTools(directory: string, mcpUrl: string): Promise<void>;
   detachTools(directory: string): Promise<void>;
   replyPermission(sessionId: string, requestId: string, reply: "allow" | "deny"): Promise<void>;

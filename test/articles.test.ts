@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MockBackend, type MockScript, defaultScript, writeMockArticle } from "../src/backends/mock";
 import type { SessionSpec } from "../src/backends/types";
+import { groupItems, streetOf } from "../src/core/grouping";
 import { parseBundleText } from "../src/core/bundle";
 import { createApp } from "../src/server/app";
 import { setup, until } from "./helpers";
@@ -17,7 +18,13 @@ describe("one article", () => {
     const done = await until(engine, run.id, "succeeded", "failed");
     expect(done.status).toBe("succeeded");
     const path = store.visits(run.id).map((v) => `${v.stage}:${v.outcome}`);
-    expect(path).toEqual(["plan:planned", "write:submitted", "check:fail", "write:submitted", "check:pass", "review:fail", "write:submitted", "check:pass", "review:pass"]);
+    expect(path).toEqual(["plan:planned", "research:answered", "write:submitted", "check:fail", "write:submitted", "check:pass", "review:fail", "write:submitted", "check:pass", "review:pass"]);
+    // The planner's open questions went to the researcher; its answer went to the writer and into the library.
+    expect(store.activity(run.id, { stage: "research" }).find((a) => a.kind === "prompt")!.body).toContain("Open questions: 1. When did it open?");
+    expect(store.activity(run.id, { stage: "write" }).find((a) => a.kind === "prompt")!.body).toContain("It opened in 1925.");
+    const kept = engine.library.search("opened 1925 demolished", { origin: "answer" });
+    expect(kept.map((h) => h.source.title)).toContain("Research: The building opened in 1925 and was demolished in 1990.");
+    expect(engine.library.search("Polk directory", {}).some((h) => h.source.url === "https://example.org/directory-1925")).toBe(true);
     // The first check failed on the source mix, and said so to the writer.
     const firstCheck = store.log(run.id).find((e) => e.kind === "check")!;
     expect(firstCheck.body).toContain("2 sources from 1 domains");
@@ -141,7 +148,7 @@ describe("one writer, several articles", () => {
     expect(res.runs).toHaveLength(1);
     const run = await until(engine, res.runs[0]!.id, "succeeded", "failed");
     expect(run.status).toBe("succeeded");
-    expect(run.issue).toContain("Write 3 Decaynet articles");
+    expect(run.issue).toContain("Write these 3 Decaynet articles");
     expect(run.meta!.loops!.pages!.items.map((i) => i.text)).toEqual([
       "Write the page for **Kresge Building** (building).",
       "Write the page for **Palace Theater** (building).",
@@ -159,31 +166,52 @@ describe("one writer, several articles", () => {
   });
 });
 
-describe("an orchestrator", () => {
-  test("starts articles from its suggestions, waits for them (freeing its slot), and finishes", async () => {
-    const { engine, store } = await setup({ orchestrated: pipeline("orchestrated"), article: pipeline("article") }, new MockBackend(), { guidesDir });
-    engine.updateSettings({ maxConcurrent: 1 }); // its own slot must not starve its articles
-    const res = await engine.createBatch({
-      name: "Broadway, 1920s",
-      pipelineId: "orchestrated",
-      style: "orchestrated",
-      notes: "Cover the theaters on Broadway.",
-      items: [{ title: "Palace Theater", issue: "Movie palace." }, { title: "Gary Theater", issue: "Older theater." }],
-      start: true,
+describe("grouped batches", () => {
+  test("a long list is grouped by what ties the articles together, and one writer takes each group", () => {
+    const items = [
+      { title: "Palace Theater", subject: { name: "Palace Theater", kind: "building", address: "791 Broadway" } },
+      { title: "Hotel Gary", subject: { name: "Hotel Gary", kind: "building", address: "4 W 6th Ave" } },
+      { title: "Kresge Building", subject: { name: "Kresge Building", kind: "building", address: "737 Broadway" } },
+      { title: "Gary Bethel AME Church", subject: { name: "Gary Bethel AME Church", kind: "building", address: "2300 W 15th Ave" } },
+      { title: "1925 Palace Theater fire", subject: { name: "1925 Palace Theater fire", kind: "event" }, seed: { pages: [{ name: "1925 Palace Theater fire", kind: "event", links: [{ predicate: "occurred_at", target: "Palace Theater" }] }] } },
+      { title: "Gary Hotel Company", subject: { name: "Gary Hotel Company", kind: "organization" }, seed: { pages: [{ name: "Gary Hotel Company", kind: "organization", links: [{ predicate: "operates", target: "Hotel Gary" }] }] } },
+    ];
+    expect(streetOf("791 Broadway, Gary")).toBe("broadway");
+    expect(streetOf("4 W. 6th Ave")).toBe("6th avenue");
+    const groups = groupItems(items, { maxSize: 3, packLoose: false });
+    const sets = groups.map((g) => g.items.map((i) => items[i]!.title).sort());
+    // The fire goes with its theater (a link) and the Kresge Building (same street); the company with its hotel.
+    expect(sets).toContainEqual(["1925 Palace Theater fire", "Kresge Building", "Palace Theater"]);
+    expect(sets).toContainEqual(["Gary Hotel Company", "Hotel Gary"]);
+    expect(sets).toContainEqual(["Gary Bethel AME Church"]);
+    expect(groups[0]!.name).toBe("Broadway: Palace Theater and 2 more");
+    expect(groups[0]!.reasons.join(" ")).toContain("link to each other");
+    // Never more than the size limit; everything in exactly one group.
+    for (const size of [1, 2, 4, 50]) {
+      const gs = groupItems(items, { maxSize: size });
+      expect(Math.max(...gs.map((g) => g.items.length))).toBeLessThanOrEqual(size);
+      expect(gs.flatMap((g) => g.items).sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    }
+  });
+
+  test("each group becomes one run with its articles as subjects; groups can be given by hand", async () => {
+    const { engine, store } = await setup({ group: pipeline("group") }, new MockBackend(), { guidesDir });
+    const items = ["Palace Theater | building | 791 Broadway", "Kresge Building | building | 737 Broadway", "Hotel Gary | building | 4 W 6th Ave"].map((l) => {
+      const [name, kind, address] = l.split(" | ");
+      return { title: name!, issue: "", subject: { name: name!, kind, address } };
     });
-    const boss = await until(engine, res.runs[0]!.id, "succeeded", "failed");
-    expect(boss.status).toBe("succeeded");
-    const kids = store.children(boss.id);
-    expect(kids.map((k) => [k.title, k.status, k.batchId])).toEqual([
-      ["Palace Theater", "succeeded", res.batch.id],
-      ["Gary Theater", "succeeded", res.batch.id],
-    ]);
-    const prompts = store.activity(boss.id).filter((a) => a.kind === "prompt");
-    expect(prompts[0]!.body).toContain("## Suggested subjects");
-    expect(prompts[1]!.title).toBe("Articles");
-    expect(prompts[1]!.body).toContain("## Your articles (2 of 2 finished)");
-    expect(store.log(boss.id).find((e) => e.kind === "submission")!.body).toContain("Started and followed the articles");
-    expect(await engine.handleTool(kids[0]!.id, "decay_spawn", { title: "x" })).toContain("No DecayHarness stage is waiting");
+    const res = await engine.createBatch({ name: "Downtown", pipelineId: "group", style: "grouped", items, groupSize: 2, start: true });
+    expect(res.batch.style).toBe("grouped");
+    expect(res.runs.map((r) => r.meta?.subjects?.map((s) => s.name))).toEqual([["Palace Theater", "Kresge Building"], ["Hotel Gary"]]);
+    expect(res.runs[0]!.title).toBe("Broadway: Palace Theater and 1 more");
+    for (const r of res.runs) expect((await until(engine, r.id, "succeeded", "failed")).status).toBe("succeeded");
+    const b = parseBundleText(readFileSync(join(res.runs[0]!.workspace, "bundle.json"), "utf8")).bundle!;
+    expect(b.pages.map((p) => p.name)).toEqual(["Palace Theater", "Kresge Building"]);
+
+    const byHand = await engine.createBatch({ name: "Mine", pipelineId: "group", style: "grouped", items, groups: [{ name: "Pair", items: [0, 2] }, { name: "", items: [1] }], start: false });
+    expect(byHand.runs.map((r) => [r.title, r.meta?.subjects?.length])).toEqual([["Pair", 2], ["Kresge Building", 1]]);
+    await expect(engine.createBatch({ name: "Bad", pipelineId: "group", style: "grouped", items, groups: [{ name: "x", items: [0, 0] }], start: false })).rejects.toThrow();
+    expect(store.listBatches().length).toBeGreaterThan(0);
   });
 });
 

@@ -48,8 +48,8 @@
   const failed = $derived(count("failed", "cancelled"));
   const words = $derived(runs.reduce((n, r) => n + (r.status === "succeeded" ? (r.meta?.lastCheck?.words ?? 0) : 0), 0));
   const cost = $derived(runs.reduce((n, r) => n + r.costUsd, 0));
-  const orchestrators = $derived(runs.filter((r) => !r.meta?.parentRunId && d?.batch.style === "orchestrated"));
-  const STYLE = { parallel: "A run per article", together: "One writer, every article", orchestrated: "An orchestrator decides" };
+  const STYLE: Record<string, string> = { parallel: "A run per article", grouped: "A writer per group", together: "One writer, every article" };
+  const articles = $derived(runs.reduce((n, r) => n + Math.max(1, r.meta?.subjects?.length ?? 1), 0));
 
   async function rename() {
     const name = prompt("Batch name", d?.batch.name);
@@ -74,7 +74,7 @@
       <button class="btn sm ghost danger" onclick={remove} title="Delete the batch (its runs stay)"><Icon name="trash" size={14} /></button>
     </div>
     <p class="small muted meta">
-      {STYLE[d.batch.style]} · {d.batch.pipelineId} · {runs.length} run{runs.length === 1 ? "" : "s"} · {count("succeeded")} done · {count("running")} running
+      {STYLE[d.batch.style] ?? d.batch.style} · {d.batch.pipelineId}{#if articles !== runs.length} · {articles} articles{/if} · {runs.length} {d.batch.style === "parallel" ? "run" : "writer"}{runs.length === 1 ? "" : "s"} · {count("succeeded")} done · {count("running")} running
       {#if count("waiting")}· {count("waiting")} waiting{/if}{#if failed} · {failed} failed{/if}{#if cost} · {usd(cost)}{/if} · {ago(d.batch.created)}
     </p>
     {#if d.batch.notes}<p class="notes card card-pad small">{d.batch.notes}</p>{/if}
@@ -113,21 +113,15 @@
       {#each exportInfo?.notes ?? [] as n (n)}<p class="small muted">{n}</p>{/each}
     </section>
 
-    {#each orchestrators as o (o.id)}
-      <a class="orch card card-pad" href="/runs/{o.id}">
-        <Icon name="plan" size={16} /> <b>Orchestrator</b> · <span class="badge {o.status}">{o.status}</span>
-        <span class="small muted">{o.status === "waiting" ? "waiting for its articles" : o.stage}</span>
-      </a>
-    {/each}
-
     <ul class="list card">
-      {#each runs.filter((r) => !orchestrators.includes(r)) as r (r.id)}
+      {#each runs as r (r.id)}
         {@const c = r.meta?.lastCheck}
         <li>
           <a href="/runs/{r.id}" class="item">
             <span class="dot {r.status === 'running' ? 'running' : r.status}" aria-hidden="true"></span>
             <div class="grow main">
               <div class="title ellipsis">{r.title}</div>
+              {#if (r.meta?.subjects?.length ?? 0) > 1}<div class="small muted ellipsis">{r.meta?.subjects?.map((s) => s.name).join(" · ")}</div>{/if}
               <div class="small muted">
                 {#if r.status === "running" || r.status === "waiting"}at <b>{r.stage}</b> · {/if}
                 {#if c}{c.words} words · {c.sources} sources · {c.images} image{c.images === 1 ? "" : "s"}{:else}no check yet{/if}
@@ -140,7 +134,7 @@
           </a>
         </li>
       {:else}
-        <li class="item muted">{d.batch.style === "orchestrated" ? "The orchestrator hasn't started any articles yet." : "No runs."}</li>
+        <li class="item muted">No runs.</li>
       {/each}
     </ul>
   </div>
@@ -187,13 +181,6 @@
   .disabled {
     pointer-events: none;
     opacity: 0.5;
-  }
-  .orch {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-    color: var(--text);
   }
   .list {
     list-style: none;

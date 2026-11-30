@@ -60,10 +60,17 @@ writes **wiki articles**: each run produces one Decaynet page bundle
   page that already covers the spot. Agents get this as `PLACE.md`, so a vague
   stub has something to work from; the article view draws it.
 - **Workflow styles.** A **batch** of runs in parallel (one writer per
-  article, up to *Runs at once*, the rest waiting for a slot); **one writer
-  for several articles** (one run, one bundle, the same session page after
-  page); or an **orchestrator** agent that decides which articles a topic
-  needs, starts them, waits, reads them and fills the gaps.
+  article, up to *Runs at once*, the rest waiting for a slot); **grouped**,
+  for long lists: paste a hundred subjects and they're grouped by what ties
+  them together (links between them, a shared street, standing next door, a
+  shared name), with one writer per group, groups in parallel; or **one
+  writer for several articles** (one run, one bundle, the same session page
+  after page).
+- **Questions.** Ask a question instead of writing an article (*New › Ask a
+  question*): a read-only researcher answers it with sources and a
+  confidence. The Article pipeline asks its own: the planner lists what the
+  evidence still has to settle, and the researcher answers before the writer
+  starts. Every answer, and the sources it names, goes into the library.
 - **Export for Decaynet.** Finished articles download as one bundle: pages
   together, the same source (by title) once, clashing keys told apart (the
   way Decaynet's import combines files), plus one images file.
@@ -104,7 +111,8 @@ it answers on localhost and Tailscale addresses only (`--host`, `--token`,
 
 ## A tour
 
-**An article.** The Article tab shows the bundle as a reader would see the
+**An article.** A finished article opens on its Article tab, with a
+*Download* button for its `bundle.json` (in the header too). The Article tab shows the bundle as a reader would see the
 page: lifespan in the kind's verbs (*Built 1925 · Demolished 1990*), the prose
 with numbered footnotes and a contents box, an infobox with the footprint
 among the site's pages, facts, the condition and name timelines and links,
@@ -134,10 +142,16 @@ and answers, approvals. Agents see the same entries.
 
 **Batches.** Subjects one a line (`Name | kind | address | notes`), or a
 Decaynet export (one rewrite per page, each seeded with its page and the
-sources it cites). Pick the style; the board shows every article's status and
-check, and exports the finished ones.
+sources it cites). Pick the style; for *Grouped*, the form shows the groups it will
+make (and why), and any article can be moved to another group or one of its
+own before you start. The board shows every article's status and check, and
+exports the finished ones.
 
-<img src="docs/screenshots/new-batch.png" alt="Starting a batch: three workflow styles">
+<img src="docs/screenshots/new-batch.png" alt="Starting a grouped batch: the groups it will make">
+
+**A question.** The answer, its sources and how sure the researcher is.
+
+<img src="docs/screenshots/question.png" alt="A research question's answer">
 
 <img src="docs/screenshots/batch.png" alt="A batch board with its export">
 
@@ -167,24 +181,37 @@ type and roles.
 | Style | What runs | Use it for |
 |---|---|---|
 | **A run per article** (`parallel`) | one run of the pipeline per subject; *Runs at once* of them work together, the rest wait for a slot | many independent pages: a work queue, an export to rewrite |
-| **One writer, every article** (`together`) | one run whose subjects are all the articles; with `group`, a loop writes them one at a time with the same writer session | pages that must agree and link: a block, a business and its building, an event and its people |
-| **An orchestrator decides** (`orchestrated`) | one orchestrator run that starts article runs itself (`decay_spawn`), waits (`decay_wait`), reads them (`decay_read`) and finishes (`decay_done`) | a topic, not a list: "the theaters on Broadway in the 1920s" |
+| **Grouped** (`grouped`) | the list is grouped (at most *Articles per writer* each, 6 by default) and each group is one run of `group`: one writer for the group, groups in parallel | long lists: a hundred subjects from a survey, a street, an export |
+| **One writer, every article** (`together`) | one run whose subjects are all the articles; with `group`, a loop writes them one at a time with the same writer session | a handful of pages that must agree and link: a block, a business and its building, an event and its people |
 
-While an orchestrator waits for its articles it holds no slot, so even with
-one run at once its articles still run.
+Grouping (`src/core/grouping.ts`) scores every pair: one links to the other
+(+4), they link to the same pages (+2 each), the same street (+2), within
+120/300/800 m of each other (+3/+2/+1, from their footprints), a shared
+distinctive word in the name (+2). The strongest ties are joined first, never
+past the size limit; what's left is packed by street and place. The preview
+(`POST /api/batches/preview` with `groupSize`) is exactly what's created, and
+`groups` on `POST /api/batches` (or the form) overrides it.
 
 ## Bundled pipelines
 
 | Pipeline | Stages |
 |---|---|
-| **Article** (`article`) | planner → writer → check → fact-checker → done |
+| **Article** (`article`) | planner (lists the open questions) → researcher (answers them) → writer → check → fact-checker → done |
 | **Quick stub** (`quick-stub`) | writer → lenient check → done |
 | **Group of articles** (`group`) | loop over the run's subjects (writer → page reviewer, one shared writer) → check → group reviewer |
-| **Orchestrated topic** (`orchestrated`) | orchestrator (starts Article runs) → done |
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
 
-Copies go to `<data>/pipelines` on first start; edit them in the UI or by hand.
+When the agents can't get an article past the check or the review within the
+stage's `max_visits`, it waits for a person (*Needs a person*: approve it, or
+send it back with what to do) instead of failing.
+
+Copies go to `<data>/pipelines`; edit them in the UI or by hand. A copy you
+never edited follows DecayHarness: it's updated when DecayHarness is, and
+removed when a pipeline is retired. A copy you edited is left alone, and
+*Reset to bundled* (in the editor) puts the shipped version back. A bundled
+pipeline you deleted stays deleted. (`pipelines/.history.json` records every
+released version, from `bun scripts/pipeline-history.ts`.)
 
 ## Pipelines
 
@@ -205,7 +232,7 @@ stages:
   write:
     type: agent
     role: worker              # the writer: edits bundle.json, finishes with decay_submit
-    include: [issue, plan, log, bundle]   # "bundle": the current bundle and images in each turn
+    include: [brief, plan, log, bundle]   # "bundle": the current bundle and images in each turn
     prompt: Research the subject and write its article.
     on: { submitted: check }
 
@@ -223,7 +250,7 @@ stages:
       images: required        # (optional) | off
       site: Decaynet NWI      # the bundle's `site`
     max_visits: 6
-    on: { pass: review, fail: write, exhausted: stuck }
+    on: { pass: review, fail: write, exhausted: help }
 
   pages:
     type: loop
@@ -231,12 +258,10 @@ stages:
     sessions: shared          # the same writer for every page
     on: { next: write, done: check }
 
-  orchestrate:
+  research:
     type: agent
-    role: orchestrator        # decay_spawn / decay_wait / decay_read / decay_done
-    child_pipeline: article
-    max_children: 12
-    on: { done: done }
+    role: researcher          # answers a question (its brief, from the planner) with decay_answer
+    on: { answered: write }
 ```
 
 Command stages get `${bundle}` and `${images}` (and `DECAY_BUNDLE`,
@@ -314,14 +339,13 @@ The exact wording is in `src/engine/prompts.ts`.
 | `decay_sources`, `decay_source`, `decay_fetch` | the source library and the cache |
 | `decay_vocabulary` | the site's ids, verbs, link-type kinds and fact units |
 | `decay_search`, `decay_page`, `decay_nearby` | the Decaynet site, read-only |
-| `decay_spawn`, `decay_runs`, `decay_read`, `decay_wait`, `decay_done` | orchestrators |
 
 ## CLI
 
 ```
 decayharness serve [--port 7319] [--articles DIR] [--backend opencode|mock] …
 decayharness check bundle.json [--images images.md] [--site URL] [--min-words N] [--seed seed.json]
-decayharness run article --title "Palace Theater" --issue @brief.md [--seed @page.json]
+decayharness run article --title "Palace Theater" --brief @brief.md [--seed @page.json]
 decayharness batch article --subjects @subjects.txt --name "Broadway"
 decayharness batch nwi-rewrite --bundle @export.json --name "Rewrite queue"
 decayharness bundle <run> -o palace-theater.json
@@ -338,8 +362,9 @@ and exits non-zero when it fails, so it fits a script or CI.
 The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `subject`), `GET /api/runs/:id/article?rev=N` (files and their check),
 `PUT /api/runs/:id/article` (an edit), `GET /api/runs/:id/bundle.json`,
-`/images.md`, `/place`, `POST /api/batches` (`style`, `subjects` or `bundle`),
-`POST /api/batches/:id/start|cancel|rerun`,
+`/images.md`, `/place`, `POST /api/batches` (`style`, `subjects` or `bundle`, `groupSize`, `groups`),
+`POST /api/batches/preview` (the articles, and with `groupSize` the groups),
+`POST /api/batches/:id/start|cancel|rerun`, `POST /api/pipelines/:id/reset`,
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
@@ -362,7 +387,7 @@ guides/       the bundle format card, the per-kind rules and the research guides
 ## Development
 
 ```sh
-bun test                       # engine, checks, bundles, batches, orchestrators, the fake site
+bun test                       # engine, checks, bundles, batches, grouping, questions, the fake site
 bun run typecheck              # tsc + svelte-check
 bun run dev                    # server with --watch
 bun run dev:web                # Vite on :5173, proxied to :7319

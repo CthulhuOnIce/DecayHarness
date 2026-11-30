@@ -179,53 +179,6 @@ export const TOOLS = [
     },
   },
   {
-    name: "spawn",
-    title: "Start an article",
-    description: `Orchestrators only: start a run that researches, writes and reviews one article on its own. (${TOOL_NAMES.spawn})`,
-    inputSchema: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "The article's subject, as a reader would name it" },
-        brief: { type: "string", description: "What it is, what you know, what to find out, which other articles it should link to" },
-        kind: { type: "string", description: "A page kind id (building, organization, person, event…)" },
-        address: { type: "string" },
-        slug: { type: "string", description: "An existing site page to rewrite (its bundle becomes the starting point)" },
-        suggestion: { type: "integer", description: "The number of a suggested subject from your brief" },
-        pipeline: { type: "string", description: "The pipeline it runs (default: your stage's child_pipeline)" },
-      },
-    },
-  },
-  {
-    name: "runs",
-    title: "Your articles",
-    description: `Orchestrators: the articles you started, with their status, revision and latest check. (${TOOL_NAMES.runs})`,
-    inputSchema: { type: "object", properties: {} },
-    annotations: { readOnlyHint: true },
-  },
-  {
-    name: "read",
-    title: "Read one of your articles",
-    description: `Orchestrators: one of your articles' bundle and images, as they are now. (${TOOL_NAMES.read})`,
-    inputSchema: { type: "object", properties: { run: { type: "string", description: "Its run id (or title)" } }, required: ["run"] },
-    annotations: { readOnlyHint: true },
-  },
-  {
-    name: "wait",
-    title: "Wait for your articles",
-    description: `Orchestrators: wait for the articles you started, then end your turn; you're woken with how they went. (${TOOL_NAMES.wait})`,
-    inputSchema: { type: "object", properties: { for: { type: "string", enum: ["all", "any"], description: "all (default): until every one has finished; any: until the next one does" } } },
-  },
-  {
-    name: "done",
-    title: "Finish orchestrating",
-    description: `Orchestrators: finish your stage with a summary of the articles you started and how they went. (${TOOL_NAMES.done})`,
-    inputSchema: {
-      type: "object",
-      properties: { summary: { type: "string" }, leave_running: { type: "boolean", description: "Finish even though some articles are still working" } },
-      required: ["summary"],
-    },
-  },
-  {
     name: "check",
     title: "Check the bundle",
     description: `Run the built-in checks on bundle.json and images.md as they are now: the site's vocabulary, citations, dates, the condition timeline, the source mix and the pipeline's own rules. Lists what to fix. Any agent, any time. (${TOOL_NAMES.check})`,

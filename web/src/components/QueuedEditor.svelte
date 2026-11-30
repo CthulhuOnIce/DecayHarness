@@ -7,7 +7,7 @@
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
 
-  /** A queued run hasn't done anything yet: its pipeline, title, issue and model can still change. */
+  /** A queued run hasn't done anything yet: its pipeline, title, brief and model can still change. */
   let { run, status, onsaved }: { run: Run; status?: PipelineStatus; onsaved: () => void } = $props();
 
   let pipelines = $state<PipelineSummary[]>([]);
@@ -52,7 +52,7 @@
         {#each pipelines as p}<option value={p.id} disabled={!p.valid}>{p.name}{p.valid ? "" : " (has errors)"}</option>{/each}
       </select>
     </label>
-    {#if !editing}<button class="btn sm ghost" onclick={openEdit}><Icon name="edit" size={14} /> Edit title, issue, model</button>{/if}
+    {#if !editing}<button class="btn sm ghost" onclick={openEdit}><Icon name="edit" size={14} /> Edit title, brief, model</button>{/if}
   </div>
 
   {#if status === "changed"}
@@ -69,7 +69,7 @@
   {#if editing}
     <div class="form">
       <label class="field">Title <input type="text" bind:value={title} maxlength="200" /></label>
-      <label class="field">Issue <textarea rows="6" bind:value={issue}></textarea></label>
+      <label class="field">Brief <textarea rows="6" bind:value={issue}></textarea></label>
       <ModelPicker
         label="Model for this run"
         value={model}
@@ -81,7 +81,7 @@
       <div class="row actions">
         <button class="btn ghost" onclick={() => (editing = false)}>Cancel</button>
         <div class="grow"></div>
-        <button class="btn primary" disabled={busy || !title.trim()} onclick={() => apply({ title, issue, model: model ?? null, variant: variant ?? null }, "Saved.")}>Save</button>
+        <button class="btn primary" disabled={busy || !title.trim()} onclick={() => apply({ title, brief: issue, model: model ?? null, variant: variant ?? null }, "Saved.")}>Save</button>
       </div>
     </div>
   {/if}

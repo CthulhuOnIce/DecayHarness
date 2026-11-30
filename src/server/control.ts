@@ -1,6 +1,6 @@
 /**
  * DecayHarness as an MCP server for other agents and apps (Claude Desktop,
- * Claude Code, another orchestrator): start and follow articles and batches,
+ * Claude Code, another agent): start and follow articles and batches,
  * answer what they ask, read and export their bundles, search and preload the
  * source library, manage the cache, and look things up on the Decaynet site.
  *
@@ -65,15 +65,16 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   {
     name: "start_batch",
     description:
-      "Start many articles: subjects one a line ('Name | kind | address | notes') or a Decaynet export (one rewrite per page). style: parallel (a run each, several at once), together (one writer, one bundle), orchestrated (an orchestrator decides; subjects are suggestions, notes the topic).",
+      "Start many articles: subjects one a line ('Name | kind | address | notes') or a Decaynet export (one rewrite per page). style: parallel (a run each, several at once), grouped (grouped by what ties them: links, streets, places, names; one writer per group, the groups at once), together (one writer for all).",
     inputSchema: obj(
       {
         name: S("The batch's name"),
-        pipeline: S("Pipeline id (default: article / group / orchestrated by style)"),
-        style: S("parallel | together | orchestrated", { enum: ["parallel", "together", "orchestrated"] }),
+        pipeline: S("Pipeline id (default: article for parallel, group otherwise)"),
+        style: S("parallel | grouped | together", { enum: ["parallel", "grouped", "together"] }),
+        group_size: N("grouped: the most articles one writer takes (default 6)"),
         subjects: S("One subject a line"),
         bundle: S("A Decaynet export (JSON text): one rewrite per page"),
-        notes: S("Added to every brief (orchestrated: the topic)"),
+        notes: S("Added to every brief"),
         sources: { type: "array", items: { type: "string" }, description: "Library source ids or URLs for every article" },
         queue: B("Create the runs but don't start them"),
         model: S("provider/model for its agents"),
@@ -193,7 +194,6 @@ const short = (r: Run) => ({
   check: r.meta?.lastCheck ? { ok: r.meta.lastCheck.ok, words: r.meta.lastCheck.words, sources: r.meta.lastCheck.sources, serious: r.meta.lastCheck.counts.blocker + r.meta.lastCheck.counts.major } : null,
   costUsd: Number(r.costUsd.toFixed(4)),
   error: r.error,
-  orchestrator: r.meta?.parentRunId ?? undefined,
 });
 
 export function controlCall(engine: Engine): (name: string, args: Record<string, unknown>) => Promise<string> {
@@ -236,7 +236,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         const r = run(a.run);
         const d = engine.detail(r.id)!;
         const files = r.workspace || a.revision !== undefined ? engine.articleFiles(r, a.revision !== undefined ? Number(a.revision) : undefined) : null;
-        const report = files?.bundle ? await engine.checkRun(r, engine.rulesFor(pipelineOf(r)), files) : null;
+        const report = files?.bundle ? await engine.checkRun(r, engine.rulesFor(pipelineOf(r)), files, "cached") : null;
         const tail = d.log
           .filter((e) => e.kind !== "transition")
           .slice(-10)
@@ -275,7 +275,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       }
       case "start_batch": {
         const style = (str(a.style) || "parallel") as BatchStyle;
-        if (!["parallel", "together", "orchestrated"].includes(style)) throw new Error("style is parallel, together or orchestrated");
+        if (!["parallel", "grouped", "together"].includes(style)) throw new Error("style is parallel, grouped or together");
         let drafts;
         if (str(a.bundle)) {
           const p = parseBundleText(str(a.bundle));
@@ -284,7 +284,8 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         } else drafts = subjectsFromText(str(a.subjects), (await engine.vocabulary()).kinds.map((k) => k.id));
         const res = await engine.createBatch({
           name: str(a.name),
-          pipelineId: str(a.pipeline) || { parallel: "article", together: "group", orchestrated: "orchestrated" }[style],
+          pipelineId: str(a.pipeline) || (style === "parallel" ? "article" : "group"),
+          groupSize: a.group_size !== undefined ? Number(a.group_size) : undefined,
           style,
           notes: str(a.notes),
           model: str(a.model) || undefined,

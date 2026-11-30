@@ -61,8 +61,8 @@
         </select>
       </label>
       <span class="grow"></span>
-      {#if files && files.source !== "none"}
-        <a class="btn sm" href="/api/runs/{run.id}/bundle.json{q}" download><Icon name="file" size={14} /> bundle.json</a>
+      {#if run.workspace || (files && files.source !== "none")}
+        <a class="btn sm primary" href="/api/runs/{run.id}/bundle.json{q}" download><Icon name="download" size={14} /> Download bundle.json</a>
         <a class="btn sm" href="/api/runs/{run.id}/images.md{q}" download><Icon name="file" size={14} /> images.md</a>
       {/if}
       {#if canEdit && !editing}<button class="btn sm" onclick={edit}><Icon name="edit" size={14} /> Edit</button>{/if}
@@ -99,6 +99,8 @@
         <pre class="code">{files.images}</pre>
       {/if}
     </div>
+  {:else if !files}
+    <div class="card card-pad loading row gap"><div class="spinner"></div><span class="muted">Loading the article…</span></div>
   {:else}
     <div class="card card-pad"><p class="muted">No article yet: the run hasn't started.</p></div>
   {/if}
