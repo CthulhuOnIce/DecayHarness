@@ -1,6 +1,8 @@
 <script lang="ts">
   import { priceLabel } from "$core/models";
-  import type { PipelineSummary, Sequence } from "$core/types";
+  import type { BatchSummary } from "../lib/api";
+  import type { PipelineSummary } from "$core/types";
+  import { DEFAULT_VOCABULARY, type Vocabulary } from "$core/vocabulary";
   import { loadPipeline } from "$core/yamlio";
   import { onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
@@ -12,44 +14,54 @@
   import { router } from "../lib/router.svelte";
   import { toasts } from "../lib/toast.svelte";
 
-  let { pipeline: initial, sequence: initialSeq, phase: initialPhase }: { pipeline?: string; sequence?: string; phase?: number } = $props();
+  let { pipeline: initial, batch: initialBatch }: { pipeline?: string; batch?: string } = $props();
 
   let pipelines = $state<PipelineSummary[]>([]);
   let pipelineId = $state("");
   let title = $state("");
+  let kind = $state("");
+  let address = $state("");
   let issue = $state("");
-  let repo = $state("");
+  let start = $state<"new" | "slug" | "bundle">("new");
+  let slug = $state("");
+  let seed = $state("");
   let preview = $state(false);
   let busy = $state(false);
   let deferred = $state(false);
-  let sequences = $state<Sequence[]>([]);
-  let seqId = $state("");
-  let phase = $state(0);
+  let batches = $state<BatchSummary[]>([]);
+  let batchId = $state("");
   let model = $state<string | undefined>(undefined);
   let variant = $state<string | undefined>(undefined);
   let pipelineJs = $state<Record<string, any>>({});
+  let vocab = $state<Vocabulary>(DEFAULT_VOCABULARY);
+  let site = $state("");
 
   onMount(async () => {
     models.ensure();
-    api.sequences().then((l) => {
-      sequences = l.filter((x) => x.status !== "done" && x.status !== "cancelled");
-      if (initialSeq && sequences.some((x) => x.id === initialSeq)) {
-        seqId = initialSeq;
-        phase = initialPhase ?? sequences.find((x) => x.id === initialSeq)!.current;
-      }
+    api.batches().then((l) => {
+      batches = l;
+      if (initialBatch && l.some((x) => x.id === initialBatch)) batchId = initialBatch;
     }, () => {});
+    api.vocabulary().then((v) => (vocab = v), () => {});
+    api.settings().then((s) => (site = s.decaynetUrl ?? ""), () => {});
     try {
       pipelines = await api.pipelines();
-      pipelineId = initial && pipelines.some((p) => p.id === initial) ? initial : (pipelines.find((p) => p.valid)?.id ?? "");
+      pipelineId = initial && pipelines.some((p) => p.id === initial) ? initial : (pipelines.find((p) => p.id === "article")?.id ?? pipelines.find((p) => p.valid)?.id ?? "");
     } catch (err) {
       toasts.error(err);
     }
-    try {
-      repo = localStorage.getItem("gauntlet.repo") ?? "";
-    } catch {}
   });
 
   const selected = $derived(pipelines.find((p) => p.id === pipelineId));
+  const seedError = $derived.by(() => {
+    if (start !== "bundle" || !seed.trim()) return null;
+    try {
+      JSON.parse(seed);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  });
 
   $effect(() => {
     const id = pipelineId;
@@ -73,7 +85,7 @@
       .map((s) => {
         const own = s.raw.model as string | undefined;
         const ref = own ?? model ?? pipelineModel ?? fb.ref;
-        const source = own ? "stage" : model ? "this run" : pipelineModel ? "pipeline" : fb.source === "gauntlet" ? "Gauntlet default" : "OpenCode default";
+        const source = own ? "stage" : model ? "this run" : pipelineModel ? "pipeline" : fb.source === "decayharness" ? "DecayHarness default" : "OpenCode default";
         return { id: s.id, title: s.title, ref, source, m: models.find(ref) };
       });
   });
@@ -81,24 +93,41 @@
     pipelineJs.limits?.max_cost_usd
       ? { usd: pipelineJs.limits.max_cost_usd, source: "pipeline limit" }
       : models.settings.maxCostUsd
-        ? { usd: models.settings.maxCostUsd, source: "Gauntlet default" }
+        ? { usd: models.settings.maxCostUsd, source: "DecayHarness default" }
         : { source: "none" },
   );
+
+  async function loadFile(e: Event) {
+    const f = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!f) return;
+    seed = await f.text();
+    if (!title.trim()) {
+      try {
+        const j = JSON.parse(seed);
+        const p = Array.isArray(j) ? j[0] : (j.pages?.[0] ?? j);
+        if (p?.name) title = p.name;
+        if (p?.kind) kind = p.kind;
+      } catch {}
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (!pipelineId || !title.trim()) return;
     busy = true;
     try {
-      if (seqId) {
-        const run = await api.addSequenceRun(seqId, { phase, pipelineId, title: title.trim(), issue, model, variant });
-        router.go(run.status === "queued" ? `/sequences/${seqId}` : `/runs/${run.id}`);
-        return;
-      }
-      const run = await api.createRun({ pipelineId, title: title.trim(), issue, repo: repo.trim() || undefined, model, variant, deferred });
-      try {
-        localStorage.setItem("gauntlet.repo", repo.trim());
-      } catch {}
+      const run = await api.createRun({
+        pipelineId,
+        title: title.trim(),
+        issue,
+        model,
+        variant,
+        deferred,
+        batchId: batchId || undefined,
+        subject: { name: title.trim(), ...(kind ? { kind } : {}), ...(address.trim() ? { address: address.trim() } : {}) },
+        ...(start === "slug" && slug.trim() ? { slug: slug.trim() } : {}),
+        ...(start === "bundle" && seed.trim() ? { seed } : {}),
+      } as Parameters<typeof api.createRun>[0]);
       router.go(`/runs/${run.id}`);
     } catch (err) {
       toasts.error(err);
@@ -109,9 +138,9 @@
 </script>
 
 <div class="page narrow">
-  <a class="back small" href="/"><Icon name="back" size={14} /> Runs</a>
-  <h1>New run</h1>
-  <p class="muted lead">Describe the work like an issue. It becomes the first entry on the run's pull request log.</p>
+  <a class="back small" href="/"><Icon name="back" size={14} /> Articles</a>
+  <h1>New article</h1>
+  <p class="muted lead">Name the subject and say what's known. The pipeline's agents research it and write a Decaynet page bundle; for many subjects at once, make a <a href="/batches/new">batch</a>.</p>
 
   <form class="card card-pad form" onsubmit={submit}>
     <label class="field">
@@ -125,13 +154,45 @@
     </label>
 
     <label class="field">
-      Title
-      <input type="text" bind:value={title} placeholder="Add rate limiting to the public API" required maxlength="200" />
+      Subject
+      <input type="text" bind:value={title} placeholder="Palace Theater" required maxlength="200" />
     </label>
+    <div class="two">
+      <label class="field">
+        Kind
+        <select bind:value={kind}>
+          <option value="">Let the agents decide</option>
+          {#each vocab.kinds as k (k.id)}<option value={k.id}>{k.label}</option>{/each}
+        </select>
+      </label>
+      <label class="field">
+        Address
+        <input type="text" bind:value={address} placeholder="791 Broadway, Gary" />
+      </label>
+    </div>
+
+    <div class="field">
+      Start from
+      <div class="seg" role="radiogroup">
+        <label><input type="radio" bind:group={start} value="new" /> Nothing (a new page)</label>
+        <label class:off={!site}><input type="radio" bind:group={start} value="slug" disabled={!site} /> A page on the site</label>
+        <label><input type="radio" bind:group={start} value="bundle" /> A bundle I paste</label>
+      </div>
+      {#if start === "slug"}
+        <input type="text" class="code" bind:value={slug} placeholder="palace-theater" />
+        <span class="hint">Its current content (read from {site}) becomes the starting bundle; the agents rewrite it and keep its id and slug.</span>
+      {:else if start === "bundle"}
+        <textarea class="code" rows="6" bind:value={seed} placeholder={'{ "pages": [ { "name": "Palace Theater", "kind": "building", "shapes": [...] } ] }'}></textarea>
+        <input type="file" accept=".json,application/json" onchange={loadFile} />
+        {#if seedError}<span class="hint err-text">Not valid JSON: {seedError}</span>{/if}
+      {:else if !site}
+        <span class="hint">Set a Decaynet site in <a href="/settings">Settings</a> to start from one of its pages, and to give agents the streets and pages around the subject.</span>
+      {/if}
+    </div>
 
     <div class="field">
       <div class="row">
-        <span class="grow">Issue</span>
+        <span class="grow">Brief</span>
         <button type="button" class="btn ghost sm" onclick={() => (preview = !preview)}>{preview ? "Write" : "Preview"}</button>
       </div>
       {#if preview}
@@ -139,8 +200,8 @@
       {:else}
         <textarea
           bind:value={issue}
-          rows="10"
-          placeholder={"What should be built or fixed? Acceptance criteria, constraints, links…\n\nMarkdown is supported."}
+          rows="7"
+          placeholder={"What's known so far, where to look, what's in doubt…\n\nMarkdown is supported."}
         ></textarea>
       {/if}
     </div>
@@ -173,41 +234,21 @@
 
     <div class="when">
       <label class="field">
-        Sequence
-        <select bind:value={seqId}>
-          <option value="">None: a standalone run</option>
-          {#each sequences as sq}<option value={sq.id}>{sq.name} → {sq.target}</option>{/each}
+        Batch
+        <select bind:value={batchId}>
+          <option value="">None</option>
+          {#each batches as b (b.id)}<option value={b.id}>{b.name}</option>{/each}
         </select>
       </label>
-      {#if seqId}
-        {@const sq = sequences.find((x) => x.id === seqId)}
-        <label class="field">
-          Phase
-          <select bind:value={phase}>
-            {#each sq?.phases ?? [] as ph, i}<option value={i} disabled={ph.status !== "pending" && ph.status !== "running"}>{i + 1}. {ph.name}{ph.status !== "pending" ? ` (${ph.status})` : ""}</option>{/each}
-          </select>
-          <span class="hint">It stays queued (no worktree) until its phase starts, then branches from <code>{sq?.target}</code> as it is then.</span>
-        </label>
-      {:else}
-        <label class="check"><input type="checkbox" bind:checked={deferred} /> Don't start yet: queue it, and create its worktree only when you start it</label>
-      {/if}
+      <label class="check"><input type="checkbox" bind:checked={deferred} /> Don't start yet: queue it, and create its folder only when you start it</label>
     </div>
-
-    <details>
-      <summary class="small muted">Repository</summary>
-      <label class="field" style="margin-top:8px">
-        Path on the server
-        <input type="text" class="code" bind:value={repo} placeholder="Default: the server's --repo or the pipeline's workspace.dir" />
-        <span class="hint">Each run gets its own git worktree and branch from this repository.</span>
-      </label>
-    </details>
 
     <div class="row actions">
       <a class="btn ghost" href="/">Cancel</a>
       <div class="grow"></div>
-      <button class="btn primary" type="submit" disabled={busy || !pipelineId || !title.trim()}>
-        {#if busy}<span class="spinner"></span>{:else}<Icon name={seqId || deferred ? "plus" : "play"} size={16} />{/if}
-        {seqId ? "Add to sequence" : deferred ? "Queue run" : "Start run"}
+      <button class="btn primary" type="submit" disabled={busy || !pipelineId || !title.trim() || !!seedError}>
+        {#if busy}<span class="spinner"></span>{:else}<Icon name={deferred ? "plus" : "play"} size={16} />{/if}
+        {deferred ? "Queue it" : "Start"}
       </button>
     </div>
   </form>
@@ -216,6 +257,29 @@
 <style>
   .narrow {
     max-width: 720px;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 560px) {
+    .two {
+      grid-template-columns: 1fr;
+    }
+  }
+  .seg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .seg .off {
+    opacity: 0.55;
+  }
+  .err-text {
+    color: var(--fail);
   }
   .back {
     display: inline-flex;
@@ -248,9 +312,6 @@
   }
   .actions {
     padding-top: 4px;
-  }
-  details summary {
-    cursor: pointer;
   }
   .when {
     display: grid;

@@ -4,12 +4,14 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import AgentsPanel from "../components/AgentsPanel.svelte";
   import AskCard from "../components/AskCard.svelte";
-  import DiffView from "../components/DiffView.svelte";
+  import ArticleView from "../components/ArticleView.svelte";
+  import BundleTab from "../components/BundleTab.svelte";
   import Icon from "../components/Icon.svelte";
   import QueuedEditor from "../components/QueuedEditor.svelte";
   import type { LiveInfo } from "../components/StageNode.svelte";
   import Timeline from "../components/Timeline.svelte";
-  import { type DiffSummary, api } from "../lib/api";
+  import { type ArticleFiles, api } from "../lib/api";
+  import type { Place } from "$core/place";
   import { ago, duration, outcomeClass, usd } from "../lib/format";
   import { stageOrder, toGraph } from "../lib/graph-model";
   import { live } from "../lib/live.svelte";
@@ -19,13 +21,20 @@
 
   let { id, initialTab }: { id: string; initialTab?: string } = $props();
 
-  type Tab = "conversation" | "agents" | "graph" | "files";
+  type Tab = "conversation" | "article" | "bundle" | "agents" | "graph";
+  const TABS: Tab[] = ["conversation", "article", "bundle", "agents", "graph"];
   let d = $state<RunDetail | null>(null);
   let notFound = $state(false);
   const startTab = untrack(() => initialTab);
-  let tab = $state<Tab>((["conversation", "agents", "graph", "files"].includes(startTab ?? "") ? startTab : "conversation") as Tab);
+  let tab = $state<Tab>((TABS.includes(startTab as Tab) ? startTab : "conversation") as Tab);
   let focus = $state<string | null>(null);
-  let diff = $state<DiffSummary | null>(null);
+  /** The article (folder now, or a revision) and where it is. */
+  let files = $state<ArticleFiles | null>(null);
+  let rev = $state<number | undefined>(undefined);
+  let place = $state<Place | null>(null);
+  let site = $state<string | null>(null);
+  let loadingArticle = false;
+  let articleStale = $state(true);
   let comment = $state("");
   let posting = $state(false);
   let menu = $state(false);
@@ -53,11 +62,11 @@
   const loops = $derived(Object.entries(run?.meta?.loops ?? {}).filter(([, l]) => l.items.length));
   let showItems = $state(true);
   const currentStage = $derived(run && active ? run.stage : null);
-  const mergeInfo = $derived(run?.meta?.merge);
+  const check = $derived(run?.meta?.lastCheck);
   let starting = $state(false);
   async function startNow() {
     starting = true;
-    await attempt(() => api.startRun(id), "Started.");
+    await attempt(() => api.startRun(id, !!run?.meta?.autoStart), "Started.");
     starting = false;
   }
 
@@ -95,8 +104,23 @@
       else toasts.error(err);
     }
   }
-  async function loadDiff() {
-    diff = await api.diff(id).catch(() => null);
+  async function loadArticle() {
+    if (loadingArticle) return;
+    loadingArticle = true;
+    articleStale = false;
+    try {
+      const [f, p, s] = await Promise.all([api.article(id, rev), place ? Promise.resolve(place) : api.place(id).catch(() => null), site === null ? api.settings() : null]);
+      files = f;
+      place = p;
+      if (s) site = s.decaynetUrl ?? "";
+    } catch (err) {
+      toasts.error(err);
+    } finally {
+      loadingArticle = false;
+    }
+  }
+  async function replace() {
+    place = await api.place(id, true).catch((err) => (toasts.error(err), place));
   }
 
   onMount(() => {
@@ -114,7 +138,10 @@
       case "log":
         if (e.entry.runId === id && !d.log.some((x) => x.id === e.entry.id)) {
           d.log.push(e.entry);
-          if (e.entry.kind === "commit" && tab === "files") void loadDiff();
+          if (e.entry.kind === "revision" || e.entry.kind === "check") {
+            articleStale = true;
+            if ((tab === "article" || tab === "bundle") && rev === undefined) void loadArticle();
+          }
         }
         break;
       case "visit":
@@ -146,8 +173,13 @@
     offRe();
   });
 
+  let lastRev: number | undefined = undefined;
   $effect(() => {
-    if (tab === "files" && !diff) void loadDiff();
+    if (rev !== lastRev) {
+      lastRev = rev;
+      articleStale = true;
+    }
+    if ((tab === "article" || tab === "bundle") && (articleStale || !files)) void loadArticle();
   });
 
   async function jumpToAsk() {
@@ -172,14 +204,16 @@
 
   async function force(outcome: string) {
     menu = false;
-    const why = prompt(`End "${currentStage}" with outcome "${outcome}". Comment for the PR log:`, "");
+    const why = prompt(`End "${currentStage}" with outcome "${outcome}". Comment for the conversation:`, "");
     if (why === null) return;
     await attempt(() => api.force(id, outcome, why), `Forced ${outcome}.`);
   }
 
   async function del() {
-    if (!run || !confirm("Delete this run and its worktree? The branch is kept.")) return;
-    if (await attempt(() => api.deleteRun(id), "Run deleted.")) router.go("/");
+    if (!run) return;
+    const files = run.workspace && confirm(`Delete this run.\n\nAlso delete its article folder?\n${run.workspace}\n\nOK deletes the folder too; Cancel keeps it.`);
+    if (!confirm("Delete the run's conversation and revisions?")) return;
+    if (await attempt(() => api.deleteRun(id, !!files), files ? "Run and folder deleted." : "Run deleted; the folder is kept.")) router.go(run.batchId ? `/batches/${run.batchId}` : "/");
   }
 
   async function copy(text: string) {
@@ -193,25 +227,29 @@
   <div class="page empty"><div class="spinner" style="margin:auto"></div></div>
 {:else}
   <div class="page">
-    {#if run.kind === "merge"}
-      <a class="back small" href="/merges"><Icon name="back" size={14} /> Merges</a>
-    {:else if run.sequenceId}
-      <a class="back small" href="/sequences/{run.sequenceId}"><Icon name="back" size={14} /> Sequence</a>
+    {#if run.meta?.parentRunId}
+      <a class="back small" href="/runs/{run.meta.parentRunId}"><Icon name="back" size={14} /> Orchestrator</a>
+    {:else if run.batchId}
+      <a class="back small" href="/batches/{run.batchId}"><Icon name="back" size={14} /> {d.batch?.name ?? "Batch"}</a>
     {:else}
-      <a class="back small" href="/"><Icon name="back" size={14} /> Runs</a>
+      <a class="back small" href="/"><Icon name="back" size={14} /> Articles</a>
     {/if}
     <header class="head">
       <div class="title-row">
         <h1 class="grow">{run.title}</h1>
         <div class="controls row">
           <div class="menu-wrap">
-            <button class="btn sm" onclick={() => (exportMenu = !exportMenu)} aria-expanded={exportMenu} title="Export the PR conversation as markdown">
+            <button class="btn sm" onclick={() => (exportMenu = !exportMenu)} aria-expanded={exportMenu} title="Download the article or the conversation">
               <Icon name="file" size={14} /><span class="hide-sm">Export</span>
             </button>
             {#if exportMenu}
               <div class="menu card">
-                <a href="/api/runs/{id}/export.md" download onclick={() => (exportMenu = false)}><Icon name="file" size={14} /> Download .md</a>
-                <a href="/api/runs/{id}/export.md?diff=1" download onclick={() => (exportMenu = false)}><Icon name="code" size={14} /> Download .md with diff</a>
+                {#if run.workspace}
+                  <a href="/api/runs/{id}/bundle.json" download onclick={() => (exportMenu = false)}><Icon name="file" size={14} /> The article (bundle.json)</a>
+                  <a href="/api/runs/{id}/images.md" download onclick={() => (exportMenu = false)}><Icon name="file" size={14} /> Its images (images.md)</a>
+                {/if}
+                <a href="/api/runs/{id}/export.md" download onclick={() => (exportMenu = false)}><Icon name="file" size={14} /> Conversation (.md)</a>
+                <a href="/api/runs/{id}/export.md?bundle=1" download onclick={() => (exportMenu = false)}><Icon name="code" size={14} /> Conversation with the bundle</a>
                 <button onclick={copyMarkdown}><Icon name="copy" size={14} /> Copy as markdown</button>
                 <a href="/api/runs/{id}/export.md?inline=1" target="_blank" rel="noopener" onclick={() => (exportMenu = false)}><Icon name="eye" size={14} /> Open as text</a>
               </div>
@@ -223,7 +261,7 @@
             <button class="btn sm primary" onclick={() => attempt(() => api.resume(id))}><Icon name="play" size={14} /> Resume</button>
           {/if}
           {#if run.status === "queued"}
-            <button class="btn sm primary" disabled={starting} onclick={startNow}><Icon name="play" size={14} /> Start</button>
+            <button class="btn sm primary" disabled={starting} onclick={startNow}><Icon name="play" size={14} /> {run.meta?.autoStart ? "Start now" : "Start"}</button>
             <button class="btn sm ghost danger" onclick={() => confirm("Cancel this run?") && attempt(() => api.cancel(id), "Cancelled.")} title="Cancel" aria-label="Cancel run"><Icon name="stop" size={14} /></button>
           {:else if active}
             <div class="menu-wrap">
@@ -242,7 +280,6 @@
               {/if}
             </div>
           {:else}
-            {#if run.branch && run.kind !== "merge"}<a class="btn sm" href="/merges/new?run={run.id}" title="Merge this run's branch (with others)"><Icon name="branch" size={14} /><span class="hide-sm">Merge</span></a>{/if}
             <button class="btn sm ghost danger" onclick={del} title="Delete run" aria-label="Delete run"><Icon name="trash" size={14} /></button>
           {/if}
         </div>
@@ -250,8 +287,14 @@
       <div class="meta row wrap small">
         <span class="badge {run.status}"><span class="dot {run.status === 'running' ? 'running' : run.status}"></span>{run.status}</span>
         <span class="muted">{run.pipelineName}</span>
-        {#if run.branch}
-          <button class="chip" onclick={() => copy(run.branch!)} title="Copy branch name"><Icon name="branch" size={13} /> <code>{run.branch}</code></button>
+        {#if run.workspace}
+          <button class="chip" onclick={() => copy(run.workspace)} title="Copy the article folder's path"><Icon name="file" size={13} /> <code>{run.workspace.split(/[\\/]/).pop()}</code></button>
+        {/if}
+        {#if check}
+          <button class="chip" onclick={() => setTab("bundle")} title="The latest check of the bundle">
+            <span class="badge {check.ok ? 'succeeded' : 'failed'}">{check.ok ? "check passes" : "check fails"}</span>
+            {check.words} words · {check.sources} sources{check.counts.blocker + check.counts.major ? ` · ${check.counts.blocker + check.counts.major} serious` : ""}
+          </button>
         {/if}
         <span class="muted">{run.steps} steps</span>
         {#if run.costUsd}<span class="muted">{usd(run.costUsd)}</span>{/if}
@@ -262,66 +305,22 @@
         <div class="queued-note small">
           <Icon name="pause" size={14} />
           <span class="grow">
-            {#if run.sequenceId}
-              Queued in a <a href="/sequences/{run.sequenceId}">sequence</a> (phase {(run.phase ?? 0) + 1}). It starts with its phase, branching from <code>{run.baseRef}</code> as it is then; start it now to branch from the current state.
+            {#if run.meta?.autoStart}
+              Waiting for a free slot (Settings › Runs at once). It starts on its own when one comes free; <b>Start now</b> starts it anyway.
             {:else}
-              Queued. Nothing has been created yet: the worktree and branch are made from <code>{run.baseRef ?? "the pipeline's base"}</code> when you start it.
+              Queued. Nothing has been created yet: the article folder is made when you start it{run.meta?.seed ? ", from the starting bundle" : ""}.
             {/if}
           </span>
         </div>
         <QueuedEditor {run} status={d.pipelineStatus} onsaved={load} />
-      {:else if run.sequenceId && run.kind !== "merge"}
-        <a class="seq-link small" href="/sequences/{run.sequenceId}"><Icon name="layout" size={14} /> Part of a sequence, phase {(run.phase ?? 0) + 1} →</a>
-      {/if}
-      {#if mergeInfo}
-        <div class="merge-info card small">
-          <div class="row wrap">
-            <Icon name="branch" size={14} />
-            <span>Merging into <code>{mergeInfo.target}</code> in <code>{run.repo}</code></span>
-            {#if run.sequenceId}<a href="/sequences/{run.sequenceId}">· sequence</a>{/if}
-          </div>
-          <ol class="branches">
-            {#each mergeInfo.branches as b}
-              <li>
-                {#if b.runId}<a href="/runs/{b.runId}">{b.title}</a>{:else}{b.title}{/if}
-                <code class="muted">{b.branch}</code>
-                {#if mergeInfo.merged?.includes(b.branch)}<span class="badge succeeded">merged</span>{:else if mergeInfo.missing?.includes(b.branch)}<span class="badge failed">missing</span>{/if}
-              </li>
-            {/each}
-          </ol>
-          {#if mergeInfo.rollback}
-            <div class="row wrap">
-              <span class="muted">To undo:</span>
-              <button class="chip" onclick={() => copy(`git -C ${run.repo} reset --hard ${mergeInfo.rollback}`)} title="Copy the command">
-                <Icon name="copy" size={12} /> <code>git reset --hard {mergeInfo.rollback.slice(0, 10)}</code>
-              </button>
-            </div>
-          {/if}
-          {#if mergeInfo.push === "upstream" && !mergeInfo.pushed}<div class="muted">Pushes <code>{mergeInfo.target}</code> upstream when it succeeds.</div>{/if}
-          {#if mergeInfo.pushed}
-            <div class:err-text={!mergeInfo.pushed.ok}>
-              {#if mergeInfo.pushed.ok}
-                Pushed <code>{mergeInfo.pushed.branch}</code> to {mergeInfo.pushed.remote}{mergeInfo.pushed.fallback ? ` (the remote rejected ${mergeInfo.target}, so it went to a new branch)` : ""}.
-              {:else}
-                Push failed: {mergeInfo.pushed.message}
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-      {#if d.merge}
-        <a class="merged-banner small" class:pending={!d.merge.applied} href={d.merge.via === "run" ? `/runs/${d.merge.mergeId}` : `/merges/${d.merge.mergeId}`}>
-          <Icon name="branch" size={14} />
-          {#if d.merge.applied}Merged into <code>{d.merge.target}</code> {ago(d.merge.when, now)}. Review the merge →{:else}Included in a merge into <code>{d.merge.target}</code> that hasn't been applied yet →{/if}
-        </a>
       {/if}
     </header>
 
     {#if openAsks.length}
       <button class="jump" onclick={jumpToAsk}>
-        <Icon name={openAsks[0].kind === "gate" ? "gate" : openAsks[0].kind === "question" ? "question" : openAsks[0].kind === "workspace" ? "branch" : "warn"} size={16} />
+        <Icon name={openAsks[0].kind === "gate" ? "gate" : openAsks[0].kind === "question" ? "question" : "warn"} size={16} />
         <span class="grow ellipsis">
-          {openAsks[0].kind === "gate" ? "Waiting for your approval" : openAsks[0].kind === "question" ? "An agent is asking you something" : openAsks[0].kind === "workspace" ? "The merge needs you before it can start" : "An agent needs permission"}{openAsks.length > 1 ? ` (+${openAsks.length - 1} more)` : ""}
+          {openAsks[0].kind === "gate" ? "Waiting for your approval" : openAsks[0].kind === "question" ? "An agent is asking you something" : "An agent needs permission"}{openAsks.length > 1 ? ` (+${openAsks.length - 1} more)` : ""}
         </span>
         <span class="go">Answer ↓</span>
       </button>
@@ -338,7 +337,7 @@
           class:idle={!li?.visits && !li?.current}
           onclick={() => {
             focus = sid;
-            setTab(s.type === "agent" || s.type === "command" ? "agents" : "graph");
+            setTab(s.type === "agent" || s.type === "command" || s.type === "check" ? "agents" : "graph");
           }}
           title="{s.title}: {li?.visits ?? 0} runs{li?.last ? `, last ${li.last}` : ''}"
         >
@@ -350,10 +349,11 @@
     </nav>
 
     <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "commit").length}</span></button>
+      <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision").length}</span></button>
+      <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Article</button>
+      <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle{#if d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}</button>
       <button role="tab" aria-selected={tab === "agents"} onclick={() => setTab("agents")}>Agents<span class="count">{d.sessions.length}</span></button>
       <button role="tab" aria-selected={tab === "graph"} onclick={() => setTab("graph")}>Graph</button>
-      <button role="tab" aria-selected={tab === "files"} onclick={() => setTab("files")}>Files{#if diff}<span class="count">{diff.files.length}</span>{/if}</button>
     </div>
 
     <div class="tab-body">
@@ -403,7 +403,7 @@
               </ol>
             </details>
           {/each}
-          <Timeline log={d.log} {graph} {now} openAsks={openAsks.map((a) => a.id)} />
+          <Timeline log={d.log} {graph} {now} openAsks={openAsks.map((a) => a.id)} onrevision={(n) => ((rev = n), setTab("article"))} />
           {#each openAsks as a (a.id)}
             <div class="ask-wrap" id="ask-{a.id}"><AskCard ask={a} paused={run.status === "paused"} stageTitle={graph.stages.find((s) => s.id === a.stage)?.title} /></div>
           {/each}
@@ -437,11 +437,30 @@
             </div>
           {/await}
         </div>
-      {:else}
-        <div class="row" style="justify-content:flex-end;margin-bottom:6px">
-          <button class="btn ghost sm" onclick={loadDiff}>Refresh</button>
-        </div>
-        <DiffView {diff} base={run.baseCommit} branch={run.branch} />
+      {:else if tab === "article"}
+        {#if !files}
+          <div class="empty"><div class="spinner" style="margin:auto"></div></div>
+        {:else if files.source === "none"}
+          <div class="card card-pad"><p class="muted">No article yet: the run hasn't started.</p></div>
+        {:else}
+          <div class="article-bar row wrap small">
+            <label>
+              Version
+              <select bind:value={rev}>
+                <option value={undefined}>{files.source === "seed" ? "Starting bundle" : "Now"}</option>
+                {#each [...d.revisions].reverse() as r (r.n)}<option value={r.n}>Revision {r.n} · {r.words} words</option>{/each}
+              </select>
+            </label>
+            {#if files.report}
+              <button class="chip" onclick={() => setTab("bundle")}><span class="badge {files.report.ok ? 'succeeded' : 'failed'}">{files.report.ok ? "passes" : "fails"}</span> {files.report.counts.blocker + files.report.counts.major} serious · {files.report.counts.minor} minor</button>
+            {/if}
+            <span class="grow"></span>
+            {#if run.workspace}<button class="btn ghost sm" onclick={replace} title="Place the subject again from the bundle as it is now">Refresh the map</button>{/if}
+          </div>
+          <ArticleView bundle={files.bundle} images={files.images} {place} site={site || null} />
+        {/if}
+      {:else if tab === "bundle"}
+        <BundleTab {run} {files} revisions={d.revisions} bind:rev onsaved={load} />
       {/if}
     </div>
   </div>
@@ -507,46 +526,22 @@
     background: var(--surface-2);
     border: 1px dashed var(--border-strong, var(--border));
   }
-  .seq-link {
-    display: inline-flex;
-    gap: 6px;
+  .article-bar {
+    gap: 10px;
+    margin-bottom: 10px;
     align-items: center;
-    margin-top: 8px;
   }
-  .merge-info {
-    margin-top: 10px;
-    padding: 10px 12px;
-    display: grid;
-    gap: 6px;
-  }
-  .merge-info .row {
-    gap: 6px;
-  }
-  .merge-info .branches {
-    margin: 0;
-    padding-left: 1.4em;
-    display: grid;
-    gap: 2px;
-  }
-  .merge-info code {
-    font-size: 0.8rem;
-    overflow-wrap: anywhere;
-  }
-  .err-text {
-    color: var(--fail);
-  }
-  .merged-banner {
+  .article-bar label {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
-  .merged-banner.pending {
-    background: var(--wait-soft);
-    color: var(--wait);
+  .article-bar select {
+    width: auto;
+    min-height: 32px;
+  }
+  .err-text {
+    color: var(--fail);
   }
   .menu-wrap {
     position: relative;

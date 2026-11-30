@@ -13,7 +13,7 @@
     onset: (path: string[], value: unknown) => void;
   } = $props();
 
-  const ws = $derived(js.workspace ?? {});
+  const art = $derived(js.article ?? {});
   const oc = $derived(js.opencode ?? {});
   const lim = $derived(js.limits ?? {});
   const vars = $derived<Record<string, string>>(js.vars ?? {});
@@ -48,16 +48,16 @@
   </section>
 
   <section>
-    <h3>Workspace</h3>
-    <label class="check"><input type="checkbox" checked={ws.worktree ?? true} onchange={(e) => onset(["workspace", "worktree"], e.currentTarget.checked ? undefined : false)} /> Give each run its own git worktree and branch</label>
-    <label class="check"><input type="checkbox" checked={ws.auto_commit ?? true} onchange={(e) => onset(["workspace", "auto_commit"], e.currentTarget.checked ? undefined : false)} /> Commit after each worker submission</label>
-    <div class="grid2">
-      <label class="field">Base ref<input type="text" class="code" value={ws.base ?? ""} placeholder="HEAD" onchange={(e) => onset(["workspace", "base"], e.currentTarget.value.trim() || undefined)} /></label>
-      <label class="field">Branch prefix<input type="text" class="code" value={ws.branch_prefix ?? ""} placeholder="gauntlet/" onchange={(e) => onset(["workspace", "branch_prefix"], e.currentTarget.value.trim() || undefined)} /></label>
-    </div>
+    <h3>Articles</h3>
+    <label class="check"><input type="checkbox" checked={art.revisions ?? true} onchange={(e) => onset(["article", "revisions"], e.currentTarget.checked ? undefined : false)} /> Keep a revision after each writer submission</label>
+    <label class="check"><input type="checkbox" checked={art.place ?? true} onchange={(e) => onset(["article", "place"], e.currentTarget.checked ? undefined : false)} /> Place the subject on the map and give agents its surroundings (PLACE.md)</label>
     <label class="field">
-      Repository <span class="hint">default for runs of this pipeline; relative to where the server runs</span>
-      <input type="text" class="code" value={ws.dir ?? ""} placeholder="server --repo" onchange={(e) => onset(["workspace", "dir"], e.currentTarget.value.trim() || undefined)} />
+      Folder <span class="hint">where this pipeline's article folders go; default: the server's --articles</span>
+      <input type="text" class="code" value={art.dir ?? ""} placeholder="<data>/articles" onchange={(e) => onset(["article", "dir"], e.currentTarget.value.trim() || undefined)} />
+    </label>
+    <label class="field">
+      Guides <span class="hint">house rules every agent reads first: one per line, a .md file (next to the pipelines, or bundled: research-rules.md, nwi-research.md) or text</span>
+      <textarea class="code" rows="3" value={(Array.isArray(js.guides) ? js.guides : []).join("\n")} onchange={(e) => { const g = e.currentTarget.value.split("\n").map((x) => x.trim()).filter(Boolean); onset(["guides"], g.length ? g : undefined); }}></textarea>
     </label>
   </section>
 

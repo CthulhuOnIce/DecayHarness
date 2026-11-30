@@ -1,16 +1,15 @@
-/** Tiny history-API router. Paths: /, /new, /runs/:id, /pipelines, /pipelines/:id */
+/** Tiny history-API router. Paths: /, /new, /runs/:id, /batches, /batches/:id, /viewer, /pipelines, /pipelines/:id */
 
 export type Route =
   | { name: "runs" }
-  | { name: "new"; pipeline?: string; sequence?: string; phase?: number }
-  | { name: "sequences" }
-  | { name: "sequence"; id: string }
+  | { name: "new"; pipeline?: string; batch?: string }
   | { name: "run"; id: string; tab?: string }
+  | { name: "batches" }
+  | { name: "new-batch"; pipeline?: string; style?: string }
+  | { name: "batch"; id: string }
+  | { name: "viewer" }
   | { name: "pipelines" }
   | { name: "settings" }
-  | { name: "merges" }
-  | { name: "new-merge"; runs: string[] }
-  | { name: "merge"; id: string }
   | { name: "editor"; id: string; isNew: boolean }
   | { name: "notfound" };
 
@@ -19,21 +18,14 @@ function parse(loc: Location): Route {
   const q = new URLSearchParams(loc.search);
   let m: RegExpExecArray | null;
   if (path === "/") return { name: "runs" };
-  if (path === "/new")
-    return {
-      name: "new",
-      pipeline: q.get("pipeline") ?? undefined,
-      sequence: q.get("sequence") ?? undefined,
-      phase: q.has("phase") ? Number(q.get("phase")) : undefined,
-    };
-  if (path === "/sequences") return { name: "sequences" };
-  if ((m = /^\/sequences\/([^/]+)$/.exec(path))) return { name: "sequence", id: decodeURIComponent(m[1]) };
+  if (path === "/new") return { name: "new", pipeline: q.get("pipeline") ?? undefined, batch: q.get("batch") ?? undefined };
   if ((m = /^\/runs\/([^/]+)$/.exec(path))) return { name: "run", id: decodeURIComponent(m[1]), tab: q.get("tab") ?? undefined };
+  if (path === "/batches") return { name: "batches" };
+  if (path === "/batches/new") return { name: "new-batch", pipeline: q.get("pipeline") ?? undefined, style: q.get("style") ?? undefined };
+  if ((m = /^\/batches\/([^/]+)$/.exec(path))) return { name: "batch", id: decodeURIComponent(m[1]) };
+  if (path === "/viewer") return { name: "viewer" };
   if (path === "/pipelines") return { name: "pipelines" };
   if (path === "/settings") return { name: "settings" };
-  if (path === "/merges") return { name: "merges" };
-  if (path === "/merges/new") return { name: "new-merge", runs: q.getAll("run") };
-  if ((m = /^\/merges\/([^/]+)$/.exec(path))) return { name: "merge", id: decodeURIComponent(m[1]) };
   if ((m = /^\/pipelines\/([^/]+)$/.exec(path))) return { name: "editor", id: decodeURIComponent(m[1]), isNew: q.has("new") };
   return { name: "notfound" };
 }

@@ -20,6 +20,37 @@
     capDraft = models.settings.maxCostUsd ?? null;
   });
 
+  let siteDraft = $state("");
+  let siteNameDraft = $state("");
+  let concDraft = $state<number | null>(3);
+  let vocabOrigin = $state("");
+  let testing = $state(false);
+  $effect(() => {
+    siteDraft = models.settings.decaynetUrl ?? "";
+    siteNameDraft = models.settings.siteName ?? "";
+    concDraft = models.settings.maxConcurrent ?? 3;
+  });
+  onMount(() => {
+    api.vocabulary().then((v) => (vocabOrigin = v.origin), () => {});
+  });
+  async function saveSite(e: SubmitEvent) {
+    e.preventDefault();
+    await save({ decaynetUrl: siteDraft.trim() || null, siteName: siteNameDraft.trim() || null });
+    await testSite();
+  }
+  async function testSite() {
+    testing = true;
+    try {
+      const v = await api.vocabulary(true);
+      vocabOrigin = v.origin;
+      if (siteDraft.trim() && !v.origin.startsWith("http")) toasts.show("Couldn't read the site's vocabulary; using the built-in one.");
+      else if (siteDraft.trim()) toasts.show(`Read the vocabulary of ${v.origin}: ${v.kinds.length} kinds, ${v.facts.length} facts, ${v.tags.length} tags.`);
+    } catch (err) {
+      toasts.error(err);
+    }
+    testing = false;
+  }
+
   const opencodeDefault = $derived(models.find(models.catalog?.opencodeDefault));
   const shown = $derived.by(() => {
     let list = searchModels(models.list, query).filter((m) => showDisabled || m.enabled);
@@ -39,6 +70,40 @@
   <h1>Settings</h1>
 
   <section class="card card-pad block">
+    <h2>Decaynet site</h2>
+    <p class="muted small">
+      A live Decaynet site, used <b>read-only</b>: its vocabulary replaces the built-in one, agents can search its pages, read them and see what its map shows
+      around a footprint (streets, neighbours, the district), link targets are checked against it, and runs can start from one of its pages. Nothing is ever written to it:
+      finished articles are exported as a bundle for its Import › Pages.
+    </p>
+    <form class="grid" onsubmit={saveSite}>
+      <label class="field">Address<input type="url" bind:value={siteDraft} placeholder="https://history.example.org" /></label>
+      <label class="field">Site name in exported bundles<input type="text" bind:value={siteNameDraft} placeholder="Decaynet NWI" /></label>
+      <div class="row">
+        <span class="muted small grow">Vocabulary now: {vocabOrigin || "…"}</span>
+        <button class="btn sm" type="button" disabled={testing} onclick={testSite}>Reload vocabulary</button>
+        <button class="btn primary sm" type="submit">Save</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card card-pad block">
+    <h2>Runs at once</h2>
+    <p class="muted small">How many articles may be working at the same time. More wait, queued, and start on their own as slots free up. A run waiting on you (a question, an approval) doesn't hold a slot.</p>
+    <form
+      class="row"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void save({ maxConcurrent: concDraft });
+      }}
+    >
+      <input type="number" min="1" max="50" step="1" bind:value={concDraft} style="max-width:100px" />
+      <span class="muted small grow">runs</span>
+      <button class="btn primary sm" type="submit">Save</button>
+    </form>
+  </section>
+
+  <section class="card card-pad block">
     <h2>Default model</h2>
     <p class="muted small">
       Used by every agent stage whose stage and pipeline don't name a model. Without one, OpenCode picks
@@ -48,7 +113,7 @@
       <div class="warnbox small"><Icon name="warn" size={14} /> OpenCode's default is a premium model. Pick a cheaper default unless you mean to use it for every agent.</div>
     {/if}
     <ModelPicker
-      label="Gauntlet default"
+      label="DecayHarness default"
       value={models.settings.defaultModel}
       variant={models.settings.defaultVariant}
       inheritLabel="None: use OpenCode's default"
@@ -192,5 +257,25 @@
       justify-items: start;
       text-align: left;
     }
+  }
+  .grid {
+    display: grid;
+    gap: 10px;
+  }
+  .field {
+    display: grid;
+    gap: 4px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .field input {
+    min-height: 40px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 16px;
   }
 </style>

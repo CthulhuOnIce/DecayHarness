@@ -5,10 +5,10 @@
  * /api/geocode). Written into the article folder as PLACE.md for agents (a
  * vague stub gets something to work from) and place.json for the map in the UI.
  */
-import { type Bundle, addressesOf, asBundle, pageName, shapesOf } from "../core/bundle";
-import { tryDate } from "../core/fuzzydate";
-import { type BBox, type Pos, areaOf, bboxOf, bearing, centerOf, distanceTo, padBBox } from "../core/geo";
-import type { Subject } from "../core/types";
+import { type Bundle, addressesOf, asBundle, pageName, shapesOf } from "./bundle";
+import { tryDate } from "./fuzzydate";
+import { type BBox, type Pos, areaOf, bboxOf, bearing, centerOf, distanceTo, padBBox } from "./geo";
+import type { Subject } from "./types";
 
 export interface PlaceFeature {
   name: string;

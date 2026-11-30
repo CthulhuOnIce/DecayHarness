@@ -35,7 +35,7 @@ import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } fr
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
 import { IMAGES_FILE, BUNDLE_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
-import { type Place, buildPlace, formatPlace } from "./place";
+import { type Place, buildPlace, formatPlace } from "../core/place";
 import { SettingsStore } from "./settings";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
@@ -1691,6 +1691,22 @@ export class Engine {
     return url ? url.replace(/\/+$/, "") : null;
   }
 
+  /** An existing page on the Decaynet site, as a bundle (to rewrite it). */
+  async siteBundle(slug: string): Promise<Bundle> {
+    const site = this.site();
+    if (!site) throw new Error("There's no Decaynet site configured (Settings), so an existing page can't be read.");
+    let res: Response;
+    try {
+      res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(20_000) });
+    } catch (err) {
+      throw new Error(`Couldn't read "${slug}" from ${site}: ${(err as Error).message}`);
+    }
+    if (!res.ok) throw new Error(`${site} answered ${res.status} for "${slug}".`);
+    const b = asBundle(await res.json());
+    if (!b.pages.length) throw new Error(`${site} has no page "${slug}".`);
+    return b;
+  }
+
   /** decay_search: pages on the Decaynet site by any name they've had. */
   private async siteSearch(query: string, kinds: unknown): Promise<string> {
     const site = this.site();
@@ -1922,16 +1938,10 @@ export class Engine {
     let seed: unknown = pick?.seed;
     const slug = String(args.slug ?? "").trim();
     if (slug) {
-      const site = this.site();
-      if (!site) return "There's no Decaynet site configured, so an existing page can't be read; leave out `slug`.";
       try {
-        const res = await this.http(`${site}/api/bundle?slugs=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(20_000) });
-        if (!res.ok) return `The site answered ${res.status} for "${slug}".`;
-        const b = asBundle(await res.json());
-        if (!b.pages.length) return `The site has no page "${slug}".`;
-        seed = b;
+        seed = await this.siteBundle(slug);
       } catch (err) {
-        return `Couldn't read "${slug}" from the site: ${(err as Error).message}`;
+        return (err as Error).message;
       }
     }
     let batchId = run.batchId;

@@ -3,18 +3,18 @@
  * the graph still renders while the file has schema errors.
  */
 
-export type StageType = "agent" | "command" | "gate" | "loop" | "end";
+export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "end";
 
 export interface GStage {
   id: string;
   type: StageType | string;
   title: string;
-  role?: "worker" | "reviewer" | "planner" | "researcher";
+  role?: "worker" | "reviewer" | "planner" | "researcher" | "orchestrator";
   permissions?: string;
   maxVisits?: number;
   resetOnExhausted?: boolean;
   /** Loop stages: where the items come from ("plan") or how many fixed items. */
-  loopItems?: "plan" | number;
+  loopItems?: "plan" | "subjects" | number;
   /** The loop whose body this stage is in. */
   inLoop?: string;
   context?: string;
@@ -41,6 +41,7 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
     case "agent": {
       if (raw.role === "planner") return ["planned", ...UNIVERSAL];
       if (raw.role === "researcher") return ["answered", ...UNIVERSAL];
+      if (raw.role === "orchestrator") return ["done", ...UNIVERSAL];
       if (raw.role === "reviewer") {
         const v = Array.isArray(raw.verdicts) && raw.verdicts.length ? raw.verdicts.map(String) : ["pass", "fail"];
         return [...v, ...UNIVERSAL];
@@ -48,6 +49,7 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
       return ["submitted", ...UNIVERSAL];
     }
     case "command":
+    case "check":
       return ["pass", "fail", ...UNIVERSAL];
     case "gate":
       return ["pass", "fail", "exhausted"];
@@ -77,21 +79,21 @@ export function toGraph(js: unknown): GPipeline {
       id,
       type,
       title: typeof raw.title === "string" && raw.title ? raw.title : id,
-      role: type === "agent" ? (["reviewer", "planner", "researcher"].includes(raw.role) ? raw.role : "worker") : undefined,
+      role: type === "agent" ? (["reviewer", "planner", "researcher", "orchestrator"].includes(raw.role) ? raw.role : "worker") : undefined,
       permissions:
         typeof raw.permissions === "string"
           ? raw.permissions
           : Array.isArray(raw.permissions)
             ? "custom"
-            : type === "agent" && ["reviewer", "planner", "researcher"].includes(raw.role)
+            : type === "agent" && ["reviewer", "planner", "researcher", "orchestrator"].includes(raw.role)
               ? "read_only"
               : undefined,
       maxVisits: typeof raw.max_visits === "number" ? raw.max_visits : undefined,
       resetOnExhausted: raw.reset_on_exhausted === true,
-      loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : "plan") : undefined,
+      loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : raw.items === "subjects" ? "subjects" : "plan") : undefined,
       context: typeof raw.context === "string" ? raw.context : undefined,
       model: typeof raw.model === "string" ? raw.model : undefined,
-      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : undefined,
+      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : undefined,
       status: typeof raw.status === "string" ? raw.status : undefined,
       on,
       outcomes: outs,
@@ -197,7 +199,7 @@ export function isBack(order: string[], from: string, to: string): boolean {
 }
 
 export function outcomeColor(o: string): string {
-  if (o === "pass" || o === "submitted" || o === "planned" || o === "answered") return "var(--pass)";
+  if (o === "pass" || o === "submitted" || o === "planned" || o === "answered" || o === "done") return "var(--pass)";
   if (o === "fail") return "var(--fail)";
   if (o === "error" || o === "exhausted") return "var(--warn)";
   return "var(--wait)";
@@ -211,7 +213,7 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
       type: "agent",
       title: "Planner",
       role: "planner",
-      prompt: "Investigate the codebase and plan the change for the stages that follow. Brief each agent on what it should do or check.\n",
+      prompt: "Find out what the subject really is and where the evidence is, then plan the article. Brief each agent on what it should do or check.\n",
     },
   },
   researcher: {
@@ -221,13 +223,24 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
       type: "agent",
       title: "Researcher",
       role: "researcher",
-      prompt: "Answer this question before the work starts: <question>. Cite where the answer comes from.\n",
+      prompt: "Answer this question before writing starts: <question>. Cite where the answer comes from.\n",
     },
   },
   worker: {
-    label: "Worker agent",
-    base: "worker",
-    stage: { type: "agent", title: "Worker", role: "worker", prompt: "Describe the work. Call the gauntlet `submit` tool when done.\n" },
+    label: "Writer agent",
+    base: "write",
+    stage: { type: "agent", title: "Writer", role: "worker", prompt: "Research the subject and write its article in bundle.json, citing every claim.\n" },
+  },
+  orchestrator: {
+    label: "Orchestrator agent",
+    base: "orchestrate",
+    stage: {
+      type: "agent",
+      title: "Orchestrator",
+      role: "orchestrator",
+      child_pipeline: "article",
+      prompt: "Work out which articles the topic needs, start a run for each, wait for them, and fill the gaps.\n",
+    },
   },
   reviewer: {
     label: "Reviewer agent",
@@ -236,7 +249,7 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
       type: "agent",
       title: "Reviewer",
       role: "reviewer",
-      prompt: "Adversarially review the change against <criteria>. Fail with concrete findings.\n",
+      prompt: "Fact-check the article against its sources. Fail with concrete findings.\n",
       max_visits: 5,
     },
   },
@@ -245,7 +258,8 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     base: "steps",
     stage: { type: "loop", title: "Step by step", items: "plan", sessions: "per_item" },
   },
-  command: { label: "Command", base: "check", stage: { type: "command", title: "Check", run: "bun test", timeout: 15 } },
+  check: { label: "Bundle check", base: "check", stage: { type: "check", title: "Bundle check", rules: { min_words: 300 }, max_visits: 6 } },
+  command: { label: "Command", base: "validate", stage: { type: "command", title: "Validator", run: "python validate.py ${bundle}", timeout: 15 } },
   gate: { label: "Human gate", base: "approve", stage: { type: "gate", title: "Human approval", prompt: "Approve to continue." } },
   end: { label: "End", base: "done", stage: { type: "end", title: "Done", status: "success" } },
 };

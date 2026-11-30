@@ -42,7 +42,7 @@ Usage:
   decayharness runs                   List runs on a running server
   decayharness bundle <run> [-o file.json]
                                       Write a run's article (its bundle)
-  decayharness export <run> [--bundle] [-o file.md]
+  decayharness export <run> [--with-bundle] [-o file.md]
                                       Write a run's conversation as markdown
   decayharness models [search words]  List OpenCode models with prices
 
@@ -254,6 +254,7 @@ async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "ba
       name: { type: "string" },
       notes: { type: "string" },
       queue: { type: "boolean", default: false },
+      "with-bundle": { type: "boolean", default: false },
       token: { type: "string", default: process.env.DECAYHARNESS_TOKEN },
       out: { type: "string", short: "o" },
     },
@@ -278,8 +279,8 @@ async function client(cmd: "run" | "runs" | "models" | "export" | "bundle" | "ba
   };
   if (cmd === "export") {
     const id = positionals[0];
-    if (!id) throw new Error("usage: decayharness export <run id> [--bundle] [-o file.md]");
-    return save(`/api/runs/${encodeURIComponent(id)}/export.md${v.bundle !== undefined ? "?bundle=1" : ""}`, "stdout");
+    if (!id) throw new Error("usage: decayharness export <run id> [--with-bundle] [-o file.md]");
+    return save(`/api/runs/${encodeURIComponent(id)}/export.md${v["with-bundle"] ? "?bundle=1" : ""}`, "stdout");
   }
   if (cmd === "bundle") {
     const id = positionals[0];

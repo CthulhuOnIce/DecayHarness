@@ -5,14 +5,21 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { log, graph, now, openAsks = [] }: { log: LogEntry[]; graph: GPipeline; now: number; openAsks?: string[] } = $props();
+  let {
+    log,
+    graph,
+    now,
+    openAsks = [],
+    onrevision,
+  }: { log: LogEntry[]; graph: GPipeline; now: number; openAsks?: string[]; onrevision?: (n: number) => void } = $props();
 
   const stageOf = (id: string | null) => (id ? graph.stages.find((s) => s.id === id) : undefined);
   const kindOf = (e: LogEntry) => {
     if (e.author === "human") return "human";
-    if (e.author === "gauntlet") return "gauntlet";
+    if (e.author === "decayharness") return "decayharness";
     const s = stageOf(e.stage);
-    if (s?.type === "command") return "command";
+    if (s?.type === "command" || s?.type === "check") return "command";
+    if (s?.role === "orchestrator") return "planner";
     if (s?.role === "reviewer") return "reviewer";
     if (s?.role === "planner") return "planner";
     if (s?.role === "researcher") return "researcher";
@@ -21,7 +28,8 @@
   const verb = (e: LogEntry) =>
     ({
       issue: "opened this run",
-      submission: "submitted work",
+      submission: stageOf(e.stage)?.role === "orchestrator" ? "finished orchestrating" : "submitted the article",
+      check: "checked the bundle",
       verdict: "reviewed",
       command: "ran a command",
       gate: e.outcome === "pass" ? "approved" : "requested changes",
@@ -49,11 +57,15 @@
         <span class="small"><b>{stageOf(e.stage)?.title ?? e.author}</b> paused to ask you a question · <a href="#ask-{e.data?.askId}">answer below ↓</a></span>
         <span class="small muted when">{ago(e.ts, now)}</span>
       </li>
-    {:else if e.kind === "commit"}
-      <li class="mini">
+    {:else if e.kind === "revision"}
+      {@const nl = e.body.indexOf("\n")}
+      <li class="mini rev">
         <span class="node-ico"><Icon name="commit" size={13} /></span>
-        <span class="small grow ellipsis"><code>{String(e.data?.sha ?? "").slice(0, 7)}</code> {e.body}</span>
-        <span class="small diffstat"><span class="add">+{e.data?.additions}</span> <span class="del">−{e.data?.deletions}</span></span>
+        <div class="small grow">
+          <a href="?tab=article" onclick={(ev) => (ev.preventDefault(), onrevision?.(Number(e.data?.n)))}><b>{nl > 0 ? e.body.slice(0, nl) : e.body}</b></a>
+          {#if nl > 0}<details><summary class="muted">{e.data?.words} words · {e.data?.sources} sources · {e.data?.images} images</summary><div class="md">{@html md(e.body.slice(nl + 1))}</div></details>{/if}
+        </div>
+        <span class="small muted when">{ago(e.ts, now)}</span>
       </li>
     {:else if e.kind === "system"}
       <li class="mini sys" class:bad={e.outcome === "failure" || e.outcome === "error"} class:good={e.outcome === "success"}>
@@ -64,7 +76,7 @@
     {:else}
       <li class="entry">
         <Avatar name={e.author} kind={kindOf(e)} />
-        <article id="log-{e.id}" class="card bubble {e.kind}" class:pass={outcomeClass(e.outcome) === "pass" && e.kind === "verdict"} class:fail={outcomeClass(e.outcome) === "fail" && (e.kind === "verdict" || e.kind === "command")}>
+        <article id="log-{e.id}" class="card bubble {e.kind}" class:pass={outcomeClass(e.outcome) === "pass" && e.kind === "verdict"} class:fail={outcomeClass(e.outcome) === "fail" && (e.kind === "verdict" || e.kind === "command" || e.kind === "check")}>
           <header>
             <b>{stageOf(e.stage)?.title ?? e.author}</b>
             <span class="muted">{verb(e)}</span>
@@ -124,7 +136,7 @@
                 <li>
                   <span class="badge {sevClass(f.severity)}">{f.severity}</span>
                   <div class="grow">
-                    {#if f.file}<code class="loc">{f.file}{f.line ? `:${f.line}` : ""}</code>{/if}
+                    {#if f.path}<code class="loc">{f.path}</code>{:else if f.file}<code class="loc">{f.file}{f.line ? `:${f.line}` : ""}</code>{/if}
                     <span class="md inline">{@html md(f.issue)}</span>
                     {#if f.suggestion}<div class="sugg small"><b>Suggestion:</b> {f.suggestion}</div>{/if}
                   </div>

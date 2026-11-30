@@ -11,6 +11,6 @@ export default defineConfig({
   build: { outDir: here("./dist"), emptyOutDir: true, chunkSizeWarningLimit: 1500 },
   server: {
     port: 5173,
-    proxy: { "/api": { target: "http://127.0.0.1:7317", changeOrigin: false } },
+    proxy: { "/api": { target: "http://127.0.0.1:7319", changeOrigin: false } },
   },
 });

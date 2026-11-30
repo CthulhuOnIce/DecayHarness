@@ -8,13 +8,12 @@
   import { toasts } from "../lib/toast.svelte";
 
   let runs = $state<RunListItem[] | null>(null);
-  let filter = $state<"all" | "active" | "queued" | "done" | "merged">("all");
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let filter = $state<"all" | "active" | "queued" | "done" | "failed">("all");
   let now = $state(Date.now());
 
   async function load() {
     try {
-      runs = (await api.runs()).filter((r) => r.kind !== "merge");
+      runs = await api.runs();
     } catch (err) {
       toasts.error(err);
       runs = [];
@@ -24,16 +23,11 @@
   onMount(() => {
     void load();
     const offLive = live.subscribe((e) => {
-      // A merge being applied moves runs into the Merged section.
-      if (e.type === "merge") {
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(load, 300);
-        return;
-      }
-      if (e.type !== "run" || !runs || e.run.kind === "merge") return;
+      if (e.type !== "run" || !runs) return;
       const i = runs.findIndex((r) => r.id === e.run.id);
-      if (i >= 0) runs[i] = { ...e.run, merge: runs[i]!.merge };
-      else runs = [e.run, ...runs];
+      const light = e.run.meta?.seed ? { ...e.run, meta: { ...e.run.meta, seed: undefined } } : e.run;
+      if (i >= 0) runs[i] = light;
+      else runs = [light, ...runs];
     });
     const offRe = live.onReconnect(load);
     const t = setInterval(() => (now = Date.now()), 30_000);
@@ -45,7 +39,7 @@
   });
 
   const active = (r: RunListItem) => r.status === "running" || r.status === "waiting" || r.status === "paused";
-  const merged = (r: RunListItem) => !!r.merge?.applied;
+  const bad = (r: RunListItem) => r.status === "failed" || r.status === "cancelled";
   const shown = $derived(
     (runs ?? []).filter((r) =>
       filter === "all"
@@ -54,34 +48,34 @@
           ? active(r)
           : filter === "queued"
             ? r.status === "queued"
-            : filter === "merged"
-              ? merged(r)
-              : !active(r) && !merged(r) && r.status !== "queued",
+            : filter === "failed"
+              ? bad(r)
+              : r.status === "succeeded",
     ),
   );
   const counts = $derived({
     active: (runs ?? []).filter(active).length,
-    waiting: (runs ?? []).filter((r) => r.status === "waiting").length,
-    merged: (runs ?? []).filter(merged).length,
+    waiting: (runs ?? []).filter((r) => r.status === "waiting" && !r.meta?.suggestions && !(runs ?? []).some((k) => k.meta?.parentRunId === r.id && !["succeeded", "failed", "cancelled"].includes(k.status))).length,
+    failed: (runs ?? []).filter(bad).length,
     queued: (runs ?? []).filter((r) => r.status === "queued").length,
   });
 </script>
 
 <div class="page">
   <div class="head row wrap">
-    <h1 class="grow">Runs</h1>
-    <div class="seg" role="tablist" aria-label="Filter runs">
-      {#each ["all", "active", "queued", "done", "merged"] as f}
+    <h1 class="grow">Articles</h1>
+    <div class="seg" role="tablist" aria-label="Filter articles">
+      {#each ["all", "active", "queued", "done", "failed"] as f}
         <button role="tab" aria-selected={filter === f} onclick={() => (filter = f as typeof filter)}>
           {f === "all"
             ? "All"
             : f === "active"
               ? `Active${counts.active ? ` · ${counts.active}` : ""}`
-              : f === "merged"
-                ? `Merged${counts.merged ? ` · ${counts.merged}` : ""}`
+              : f === "failed"
+                ? `Failed${counts.failed ? ` · ${counts.failed}` : ""}`
                 : f === "queued"
                   ? `Queued${counts.queued ? ` · ${counts.queued}` : ""}`
-                  : "Finished"}
+                  : "Done"}
         </button>
       {/each}
     </div>
@@ -98,8 +92,11 @@
     <div class="empty"><div class="spinner" style="margin:auto"></div></div>
   {:else if !shown.length}
     <div class="card empty">
-      <p>{filter === "merged" ? "No merged runs yet. Runs show up here once a merge that includes them is applied." : filter === "all" ? "No runs yet." : "No runs here."}</p>
-      <a class="btn primary" href="/new"><Icon name="plus" size={16} /> Start a run</a>
+      <p>{filter === "all" ? "No articles yet." : "No articles here."}</p>
+      <div class="row" style="justify-content:center;gap:8px">
+        <a class="btn primary" href="/new"><Icon name="plus" size={16} /> New article</a>
+        <a class="btn" href="/batches/new"><Icon name="layout" size={16} /> New batch</a>
+      </div>
     </div>
   {:else}
     <ul class="list card">
@@ -111,6 +108,7 @@
               <div class="title ellipsis">{r.title}</div>
               <div class="meta small muted">
                 <span>{r.pipelineName}</span>
+                {#if r.meta?.lastCheck}<span>· {r.meta.lastCheck.words} words, {r.meta.lastCheck.sources} sources</span>{/if}
                 {#if r.stage && active(r)}<span>· at <b>{r.stage}</b></span>{/if}
                 <span>· {r.steps} steps</span>
                 {#if r.costUsd}<span>· {usd(r.costUsd)}</span>{/if}
@@ -120,13 +118,10 @@
             {#if r.status === "queued" && r.pipelineStatus === "changed"}
               <span class="badge pending-merge" title="The pipeline changed since this run was queued; open it to update">pipeline changed</span>
             {/if}
-            {#if r.merge}
-              <span class="badge {r.merge.applied ? 'merged' : 'pending-merge'}" title={r.merge.applied ? `Merged into ${r.merge.target}` : `In a merge into ${r.merge.target} that isn't applied yet`}>
-                <Icon name="branch" size={12} />{r.merge.applied ? `merged → ${r.merge.target}` : `in merge → ${r.merge.target}`}
-              </span>
-            {:else}
-              <span class="badge {r.status}">{r.status}</span>
+            {#if r.meta?.lastCheck}
+              <span class="badge {r.meta.lastCheck.ok ? 'succeeded' : 'failed'}" title="The latest check of its bundle">{r.meta.lastCheck.ok ? "check ✓" : "check ✗"}</span>
             {/if}
+            <span class="badge {r.status}">{r.status === "queued" && r.meta?.autoStart ? "waiting for a slot" : r.status}</span>
             <Icon name="chevron" size={16} />
           </a>
         </li>

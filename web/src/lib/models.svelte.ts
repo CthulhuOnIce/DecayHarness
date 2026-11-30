@@ -48,8 +48,8 @@ class Models {
   }
 
   /** What a pipeline-level "default" resolves to, and where it comes from. */
-  fallback(): { ref: string | null; source: "gauntlet" | "opencode" } {
-    if (this.settings.defaultModel) return { ref: this.settings.defaultModel, source: "gauntlet" };
+  fallback(): { ref: string | null; source: "decayharness" | "opencode" } {
+    if (this.settings.defaultModel) return { ref: this.settings.defaultModel, source: "decayharness" };
     return { ref: this.catalog?.opencodeDefault ?? null, source: "opencode" };
   }
 }

@@ -15,7 +15,7 @@ import { loadPipeline } from "../core/yamlio";
 import type { BatchItem, Engine } from "../engine/engine";
 import { slugify } from "../engine/article";
 import { exportFilename, exportMarkdown } from "../engine/export";
-import { buildPlace } from "../engine/place";
+import { buildPlace } from "../core/place";
 import { isAllowedAddress } from "./access";
 import { handleMcp } from "./mcp";
 
@@ -193,8 +193,11 @@ export function createApp(engine: Engine, opts: AppOptions) {
       seed?: unknown;
       seedImages?: string;
       subject?: { name: string; kind?: string; address?: string; notes?: string };
+      /** Start from this existing page on the Decaynet site. */
+      slug?: string;
     }>();
     if (!b.pipelineId || !b.title?.trim()) throw new Error("pipelineId and title are required");
+    if (b.slug?.trim() && !b.seed) b.seed = await engine.siteBundle(b.slug.trim());
     if (typeof b.seed === "string") {
       const parsed = parseBundleText(b.seed);
       if (!parsed.bundle) throw new Error(`the starting bundle is ${parsed.error}`);
@@ -252,6 +255,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
     if (!run.workspace) return c.json(await buildPlace({ site: engine.settings.get().decaynetUrl ?? null, bundle: run.meta?.seed ?? { pages: [] }, subject: run.meta?.subjects?.[0] }));
     return c.json(await engine.placeFor(run, c.req.query("refresh") === "1"));
   });
+  // A page of the Decaynet site, as a bundle (read-only, for the viewer).
+  api.get("/site/bundle", async (c) => c.json(await engine.siteBundle(String(c.req.query("slug") ?? "").trim())));
   // The same for any bundle (the viewer).
   api.post("/place", async (c) => {
     const b = await c.req.json<{ bundle: unknown; at?: string[] }>();

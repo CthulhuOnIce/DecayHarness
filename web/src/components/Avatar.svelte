@@ -3,13 +3,13 @@
   import Icon from "./Icon.svelte";
 
   let { name, kind = "agent", size = 32 }: { name: string; kind?: string; size?: number } = $props();
-  const icon = $derived(kind === "human" ? null : kind === "gauntlet" ? "runs" : kind === "command" ? "terminal" : kind === "reviewer" ? "eye" : kind === "planner" ? "plan" : kind === "researcher" ? "search" : kind === "gate" ? "gate" : null);
+  const icon = $derived(kind === "human" ? null : kind === "decayharness" ? "runs" : kind === "command" ? "terminal" : kind === "reviewer" ? "eye" : kind === "planner" ? "plan" : kind === "researcher" ? "search" : kind === "gate" ? "gate" : null);
 </script>
 
 <span
   class="av"
   class:human={kind === "human"}
-  class:sys={kind === "gauntlet"}
+  class:sys={kind === "decayharness"}
   style="width:{size}px;height:{size}px;--h:{hue(name)}"
   aria-hidden="true"
 >

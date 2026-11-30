@@ -89,7 +89,7 @@ stages:
     const pm = js.opencode?.model as string | undefined;
     if (pm) return { label: "Pipeline default", ref: pm };
     const fb = models.fallback();
-    return { label: fb.source === "gauntlet" ? "Gauntlet default" : "OpenCode's default", ref: fb.ref };
+    return { label: fb.source === "decayharness" ? "DecayHarness default" : "OpenCode's default", ref: fb.ref };
   });
 
   onMount(() => {

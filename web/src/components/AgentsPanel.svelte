@@ -221,7 +221,7 @@
         {#each view as a (a.id)}
           {#if a.kind === "prompt"}
             <details class="act prompt">
-              <summary><Icon name="send" size={13} /> Gauntlet → agent · {a.title}</summary>
+              <summary><Icon name="send" size={13} /> DecayHarness → agent · {a.title}</summary>
               <div class="md small">{@html md(a.body)}</div>
             </details>
           {:else if a.kind === "text"}
@@ -234,7 +234,7 @@
           {:else if a.kind === "tool"}
             <details class="act tool" class:failed={a.data?.failed}>
               <summary>
-                <Icon name={a.title?.startsWith("gauntlet_") ? "flag" : "code"} size={13} />
+                <Icon name={a.title?.startsWith("decay_") ? "flag" : "code"} size={13} />
                 <b class="mono">{a.title}</b>
                 <span class="muted mono ellipsis arg">{summarize(a.data?.input)}</span>
               </summary>

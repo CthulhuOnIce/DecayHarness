@@ -58,7 +58,8 @@
     }
     if (t !== "loop") for (const f of ["items", "sessions", "max_items", "item_briefs"]) if (f in r) onfield(f, undefined);
     if (t !== "loop" && t !== "agent") for (const f of ["briefs_for", "model", "variant"]) if (f in r) onfield(f, undefined);
-    if (t === "command" && !r.run) onfield("run", "bun test");
+    if (t === "command" && !r.run) onfield("run", "python validate.py ${bundle}");
+    if (t !== "check") for (const f of ["rules", "fail_on"]) if (f in r) onfield(f, undefined);
     if (t === "agent" && !r.prompt) onfield("prompt", "Describe what this agent should do.\n");
     if (t === "end") onfield("on", undefined);
   }
@@ -96,6 +97,7 @@
       Type
       <select value={stage.type} onchange={(e) => setType(e.currentTarget.value)}>
         <option value="agent">Agent</option>
+        <option value="check">Bundle check</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
         <option value="loop">Loop (one item at a time)</option>
@@ -108,8 +110,9 @@
         <select value={stage.role} onchange={(e) => onfield("role", e.currentTarget.value)}>
           <option value="planner">Planner (plans and briefs the others)</option>
           <option value="researcher">Researcher (answers a question)</option>
-          <option value="worker">Worker (submits work)</option>
+          <option value="worker">Writer (writes the bundle)</option>
           <option value="reviewer">Reviewer (gives verdicts)</option>
+          <option value="orchestrator">Orchestrator (starts articles)</option>
         </select>
       </label>
     {:else if stage.type === "end"}
@@ -127,7 +130,7 @@
     <label class="field">
       Prompt
       <textarea class="code" rows={compact ? 6 : 9} value={r.prompt ?? ""} onchange={(e) => onfield("prompt", e.currentTarget.value)}></textarea>
-      <span class="hint">Use ${"{var}"} for pipeline vars. The issue, PR log and diff are added automatically.</span>
+      <span class="hint">Use ${"{var}"} for pipeline vars. The subject's brief, the conversation, the bundle, the format card, the guides and PLACE.md are added automatically.</span>
     </label>
 
     {#if stage.role === "reviewer"}
@@ -212,6 +215,18 @@
         </label>
       {/if}
     </div>
+    {#if stage.role === "orchestrator"}
+      <div class="grid2">
+        <label class="field">
+          Article pipeline <span class="hint">each article it starts runs this</span>
+          <input type="text" class="code" value={r.child_pipeline ?? ""} placeholder="article" onchange={(e) => onfield("child_pipeline", e.currentTarget.value.trim() || undefined)} />
+        </label>
+        <label class="field">
+          Max articles
+          <input type="number" min="1" max="200" value={r.max_children ?? ""} placeholder="20" onchange={(e) => onfield("max_children", num(e.currentTarget.value))} />
+        </label>
+      </div>
+    {/if}
     {#if stage.role === "planner"}
       {@const agents = graph.stages.filter((s) => s.type === "agent" && s.id !== stage.id)}
       <p class="hint planner-hint">
@@ -254,9 +269,57 @@
         <span class="hint">One argument per line, no shell.</span>
       {:else}
         <input type="text" class="code" value={r.run ?? ""} onchange={(e) => onfield("run", e.currentTarget.value)} />
-        <span class="hint">Runs through the shell in the run's worktree. Exit 0 = pass.</span>
+        <span class="hint">Runs through the shell in the article folder. Exit 0 = pass. ${"{bundle}"} and ${"{images}"} are the files' paths.</span>
       {/if}
     </label>
+  {:else if stage.type === "check"}
+    {@const rules = (r.rules ?? {}) as Record<string, any>}
+    {@const setRule = (k: string, v: unknown) => onfield("rules", Object.fromEntries(Object.entries({ ...rules, [k]: v }).filter(([, x]) => x !== undefined && x !== "")))}
+    <p class="small muted loop-help">Checks bundle.json and images.md against the site's vocabulary, citations, dates and condition timelines, plus the rules below. Fails send the findings back like a reviewer's.</p>
+    <div class="grid2">
+      <label class="field">Fails on
+        <select value={r.fail_on ?? "major"} onchange={(e) => onfield("fail_on", e.currentTarget.value === "major" ? undefined : e.currentTarget.value)}>
+          <option value="blocker">Blockers only</option>
+          <option value="major">Major and worse</option>
+          <option value="minor">Minor and worse</option>
+          <option value="nit">Anything</option>
+        </select>
+      </label>
+      <label class="field">Words per article
+        <input type="number" min="0" step="50" value={rules.min_words ?? ""} placeholder="250" onchange={(e) => setRule("min_words", num(e.currentTarget.value))} />
+      </label>
+      <label class="field">Sources
+        <input type="number" min="0" value={rules.min_sources ?? ""} placeholder="2" onchange={(e) => setRule("min_sources", num(e.currentTarget.value))} />
+      </label>
+      <label class="field">Independent web domains
+        <input type="number" min="0" value={rules.min_domains ?? ""} placeholder="2" onchange={(e) => setRule("min_domains", num(e.currentTarget.value))} />
+      </label>
+      <label class="field">Images
+        <select value={rules.images ?? "optional"} onchange={(e) => setRule("images", e.currentTarget.value === "optional" ? undefined : e.currentTarget.value)}>
+          <option value="optional">Checked if present</option>
+          <option value="required">At least one</option>
+          <option value="off">Not checked</option>
+        </select>
+      </label>
+      <label class="field">Required source kinds <span class="hint">comma-separated</span>
+        <input type="text" class="code" value={(rules.require_source_kinds ?? []).join(", ")} placeholder="map, directory, public_record" onchange={(e) => setRule("require_source_kinds", e.currentTarget.value.split(",").map((x) => x.trim()).filter(Boolean).length ? e.currentTarget.value.split(",").map((x) => x.trim()).filter(Boolean) : undefined)} />
+      </label>
+    </div>
+    <fieldset class="field inc">
+      <legend>Keep from the starting bundle</legend>
+      <div class="row wrap">
+        {#each ["id", "slug", "name", "kind", "shapes", "links", "addresses"] as f (f)}
+          <label class="check">
+            <input type="checkbox" checked={(rules.preserve ?? []).includes(f)} onchange={(e) => { const cur: string[] = rules.preserve ?? []; const next = e.currentTarget.checked ? [...cur, f] : cur.filter((x) => x !== f); setRule("preserve", next.length ? next : undefined); }} />
+            {f}
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+    <div class="row wrap">
+      <label class="check"><input type="checkbox" checked={rules.require_names === true} onchange={(e) => setRule("require_names", e.currentTarget.checked || undefined)} /> Needs a name timeline</label>
+      <label class="check"><input type="checkbox" checked={rules.ids_only === true} onchange={(e) => setRule("ids_only", e.currentTarget.checked || undefined)} /> Vocabulary ids only (labels are findings)</label>
+    </div>
   {:else if stage.type === "loop"}
     {@const body = loopBodyOf(graph, stage.id)}
     <p class="small muted loop-help">
@@ -267,8 +330,9 @@
     <div class="grid2">
       <label class="field">
         Items
-        <select value={Array.isArray(r.items) ? "list" : "plan"} onchange={(e) => onfield("items", e.currentTarget.value === "list" ? ["First item", "Second item"] : undefined)}>
+        <select value={Array.isArray(r.items) ? "list" : r.items === "subjects" ? "subjects" : "plan"} onchange={(e) => onfield("items", e.currentTarget.value === "list" ? ["First item", "Second item"] : e.currentTarget.value === "subjects" ? "subjects" : undefined)}>
           <option value="plan">The plan's steps</option>
+          <option value="subjects">The run's subjects (one page each)</option>
           <option value="list">A fixed list</option>
         </select>
       </label>
@@ -292,6 +356,8 @@
           }}
         ></textarea>
       </label>
+    {:else if r.items === "subjects"}
+      <span class="hint small">One item per subject of the run: with "Kept across items", one writer writes every page and remembers what it found.</span>
     {:else}
       <span class="hint small">Taken from the latest plan. A new plan (a re-plan) replaces the items not done yet.</span>
     {/if}

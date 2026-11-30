@@ -10,11 +10,9 @@
   import RunPage from "./routes/Run.svelte";
   import Runs from "./routes/Runs.svelte";
   import SettingsPage from "./routes/SettingsPage.svelte";
-  import MergePage from "./routes/MergePage.svelte";
-  import Merges from "./routes/Merges.svelte";
-  import NewMerge from "./routes/NewMerge.svelte";
-  import SequencePage from "./routes/SequencePage.svelte";
-  import Sequences from "./routes/Sequences.svelte";
+  import BatchPage from "./routes/BatchPage.svelte";
+  import Batches from "./routes/Batches.svelte";
+  import NewBatch from "./routes/NewBatch.svelte";
 
   onMount(() => live.start());
   let token = $state("");
@@ -25,7 +23,7 @@
     if (theme === "auto") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
     try {
-      localStorage.setItem("gauntlet.theme", theme);
+      localStorage.setItem("decayharness.theme", theme);
     } catch {}
   }
 
@@ -34,24 +32,24 @@
       ? "pipelines"
       : router.route.name === "settings"
         ? "settings"
-        : router.route.name.includes("merge")
-          ? "merges"
-          : router.route.name.startsWith("sequence")
-            ? "sequences"
+        : router.route.name.includes("batch")
+          ? "batches"
+          : router.route.name === "viewer"
+            ? "viewer"
             : "runs",
   );
 </script>
 
 <header class="top">
-  <a class="brand" href="/" aria-label="Gauntlet home">
-    <span class="logo" aria-hidden="true"><Icon name="runs" size={16} stroke={2.6} /></span>
-    <span>Gauntlet</span>
+  <a class="brand" href="/" aria-label="DecayHarness home">
+    <span class="logo" aria-hidden="true"><Icon name="file" size={16} stroke={2.6} /></span>
+    <span>DecayHarness</span>
   </a>
   <nav>
-    <a href="/" class:active={section === "runs"}><Icon name="runs" /><span>Runs</span></a>
+    <a href="/" class:active={section === "runs"}><Icon name="runs" /><span>Articles</span></a>
+    <a href="/batches" class:active={section === "batches"}><Icon name="layout" /><span>Batches</span></a>
+    <a href="/viewer" class:active={section === "viewer"}><Icon name="eye" /><span>Viewer</span></a>
     <a href="/pipelines" class:active={section === "pipelines"}><Icon name="graph" /><span>Pipelines</span></a>
-    <a href="/sequences" class:active={section === "sequences"}><Icon name="layout" /><span>Sequences</span></a>
-    <a href="/merges" class:active={section === "merges"}><Icon name="branch" /><span>Merges</span></a>
     <a href="/settings" class:active={section === "settings"}><Icon name="settings" /><span>Settings</span></a>
   </nav>
   <div class="grow"></div>
@@ -61,7 +59,7 @@
   <button class="btn ghost icon" onclick={cycleTheme} aria-label="Theme: {theme}" title="Theme: {theme}">
     <Icon name={theme === "dark" ? "moon" : theme === "light" ? "sun" : "eye"} />
   </button>
-  <a class="btn primary sm new" href="/new"><Icon name="plus" size={16} /><span>New run</span></a>
+  <a class="btn primary sm new" href="/new"><Icon name="plus" size={16} /><span>New article</span></a>
 </header>
 
 <main>
@@ -69,34 +67,36 @@
     <div class="page signin">
       <form class="card card-pad" onsubmit={(e) => (e.preventDefault(), token.trim() && signIn(token))}>
         <h1>Access token</h1>
-        <p class="muted small">This Gauntlet server needs its token. You only enter it once per browser (or home-screen app).</p>
+        <p class="muted small">This DecayHarness server needs its token. You only enter it once per browser (or home-screen app).</p>
         <!-- svelte-ignore a11y_autofocus -->
         <input type="password" autocomplete="current-password" bind:value={token} placeholder="Token" autofocus />
         <button class="btn primary" type="submit" disabled={!token.trim()}>Continue</button>
       </form>
     </div>
   {:else}
-  {#key ["run", "editor", "merge", "sequence", "new"].includes(router.route.name) ? JSON.stringify(router.route) : router.route.name}
+  {#key ["run", "editor", "batch", "new", "new-batch"].includes(router.route.name) ? JSON.stringify(router.route) : router.route.name}
   <!-- Inside the key, so going to another page clears a crash. -->
   <svelte:boundary onerror={(e) => console.error(e)}>
     {#if router.route.name === "runs"}
       <Runs />
     {:else if router.route.name === "new"}
-      <NewRun pipeline={router.route.pipeline} sequence={router.route.sequence} phase={router.route.phase} />
+      <NewRun pipeline={router.route.pipeline} batch={router.route.batch} />
     {:else if router.route.name === "run"}
       <RunPage id={router.route.id} initialTab={router.route.tab} />
     {:else if router.route.name === "pipelines"}
       <Pipelines />
-    {:else if router.route.name === "sequences"}
-      <Sequences />
-    {:else if router.route.name === "sequence"}
-      <SequencePage id={router.route.id} />
-    {:else if router.route.name === "merges"}
-      <Merges />
-    {:else if router.route.name === "new-merge"}
-      <NewMerge preselect={router.route.runs} />
-    {:else if router.route.name === "merge"}
-      <MergePage id={router.route.id} />
+    {:else if router.route.name === "batches"}
+      <Batches />
+    {:else if router.route.name === "new-batch"}
+      <NewBatch pipeline={router.route.pipeline} style={router.route.style} />
+    {:else if router.route.name === "batch"}
+      <BatchPage id={router.route.id} />
+    {:else if router.route.name === "viewer"}
+      {#await import("./routes/Viewer.svelte")}
+        <div class="page empty"><div class="spinner" style="margin:auto"></div></div>
+      {:then { default: Viewer }}
+        <Viewer />
+      {/await}
     {:else if router.route.name === "settings"}
       <SettingsPage />
     {:else if router.route.name === "editor"}
@@ -114,13 +114,13 @@
     {:else}
       <div class="page empty">
         <h1>Not found</h1>
-        <p><a href="/">Back to runs</a></p>
+        <p><a href="/">Back to articles</a></p>
       </div>
     {/if}
     {#snippet failed(error, reset)}
       <div class="page crash">
         <h1>This page hit an error</h1>
-        <p class="muted">The rest of Gauntlet still works: go back, or try again. If it keeps happening, the message below says what broke.</p>
+        <p class="muted">The rest of DecayHarness still works: go back, or try again. If it keeps happening, the message below says what broke.</p>
         <pre>{error instanceof Error ? `${error.message}\n\n${error.stack ?? ""}` : String(error)}</pre>
         <div class="row">
           <button class="btn primary" onclick={reset}>Try again</button>
