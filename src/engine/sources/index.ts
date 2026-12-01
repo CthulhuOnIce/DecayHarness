@@ -4,6 +4,7 @@ import { indianaAerials, naip } from "./aerials";
 import { commons, flickr, streetview } from "./photos";
 import { geocode, garyHeritage, lakeCountyParcels, shaard } from "./records";
 import { internetArchive, locNewspapers, wikidata, wikipedia } from "./texts";
+import { loc, sanborn } from "./loc";
 import type { LookupItem, SourceImpl } from "./types";
 import { clip } from "./util";
 
@@ -15,6 +16,8 @@ export const SOURCE_IMPLS: Record<string, SourceImpl> = {
   streetview,
   commons,
   flickr,
+  sanborn,
+  loc,
   loc_newspapers: locNewspapers,
   internet_archive: internetArchive,
   wikipedia,

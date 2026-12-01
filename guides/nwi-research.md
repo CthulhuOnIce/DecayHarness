@@ -18,7 +18,11 @@ Gary has several volumes and editions; the sheet number changes between them.
 Read the footprint, label, height, material, use, adjoining uses and later
 pasted slips. Record the volume year, sheet number and repository URL
 (Library of Congress, Indiana State Library, a university map collection).
-Sanborn sheets are evidence, never page images.
+Sanborn sheets are evidence, never page images. `decay_lookup` with source
+`sanborn` lists the Library of Congress's atlases of the town (Gary: 1907 to
+1951) with links to each street index; with `sheet` it links that sheet in
+every edition. Editions marked "not scanned" exist only as catalogue records
+there: try the Indiana State Library.
 
 ## City directories
 

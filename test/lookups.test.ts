@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MockBackend } from "../src/backends/mock";
 import { loadPipeline } from "../src/core/yamlio";
 import { inRange } from "../src/engine/sources/records";
+import { resolveSource } from "../src/core/lookups";
 import { createApp } from "../src/server/app";
 import { setup, until } from "./helpers";
 
@@ -81,6 +82,33 @@ function fakeWeb() {
       });
     }
     if (h === "api.flickr.com") return json({ stat: "fail", code: 100, message: "Invalid API Key (Key has invalid format)" });
+    if (h === "www.loc.gov" && p.startsWith("/collections/sanborn-maps"))
+      return json({
+        results: [
+          { date: "1946", title: "Sanborn Fire Insurance Map from Gary, Lake County, Indiana.", url: "https://www.loc.gov/item/sanborn02345_006/", location_city: ["gary"] },
+          { date: "1915", title: "Sanborn Fire Insurance Map from Gary, Lake County, Indiana.", url: "https://www.loc.gov/item/sanborn02345_004/", location_city: ["gary"] },
+          { date: "1923-07", title: "Sanborn Fire Insurance Map from Gary, Lake County, Indiana.", url: "https://www.loc.gov/item/sanborn02345_013/", location_city: ["gary"] },
+          { date: "1920", title: "Sanborn Fire Insurance Map from Hammond, Lake County, Indiana.", url: "https://www.loc.gov/item/sanborn02349_001/", location_city: ["hammond"] },
+        ],
+      });
+    if (h === "www.loc.gov" && p.startsWith("/item/sanborn")) {
+      const id = p.split("/")[2]!;
+      const f = (name: string) => [
+        { mimetype: "image/jpeg", url: `https://tile.loc.gov/iiif/${id}:${name}/full/pct:25/0/default.jpg` },
+        { mimetype: "image/jp2", url: `https://tile.loc.gov/storage/${id}/${name}.jp2` },
+      ];
+      if (id.endsWith("_013")) return json({ item: { notes: ["Jul 1923.", "4 sheet(s).", "New, additional sheets."] }, resources: [] });
+      const names = id.endsWith("_006") ? ["02345_02_1946-titl", "02345_02_1946-ind1", "02345_02_1946-ind2", "02345_02_1946-0201", "02345_02_1946-0207"] : ["02345_1915-titl", "02345_1915-ind1", "02345_1915-0001"];
+      return json({ item: { notes: id.endsWith("_006") ? ["1946  Vol. 2.", "92 sheet(s)."] : ["1915.", "85 sheet(s)."] }, resources: [{ url: `https://www.loc.gov/resource/${id}/`, files: names.map(f) }] });
+    }
+    if (h === "www.loc.gov" && (p.startsWith("/search") || p.startsWith("/collections/historic-american")))
+      return json({
+        results: [
+          { title: "Former Palace Theater, Broadway at 8th Ave., Gary, IN", date: "2023-10-09", url: "https://www.loc.gov/item/2024696182/", original_format: ["photo, print, drawing"], contributor: ["vergara, camilo j."], image_url: ["https://tile.loc.gov/vrg/20371_150px.jpg#h=150"] },
+          { title: "Gary daily tribune, 1925", date: "1925", url: "https://www.loc.gov/item/x/", original_format: ["newspaper"] },
+        ],
+        pagination: { of: 2 },
+      });
     if (h === "www.loc.gov")
       return json({
         results: [
@@ -229,6 +257,69 @@ describe("the sources", () => {
   });
 });
 
+describe("Sanborn maps and the Library of Congress", () => {
+  test("atlases of the subject's town, sheet links, and the catalogue (newspapers left to their own source)", async () => {
+    const web = fakeWeb();
+    const { engine } = await setup(NOOP, new MockBackend(), { fetch: web.fetchFn });
+    engine.updateSettings({ region: "Gary, Indiana" });
+    const atlases = await engine.lookups.run("sanborn", {}, null);
+    expect(atlases.query).toBe("Sanborn atlases of Gary, Indiana");
+    expect(atlases.items.map((i) => i.title)).toEqual([
+      "Sanborn map of Gary, Indiana, 1915 (85 sheets)",
+      "Sanborn map of Gary, Indiana, 1923-07 (4 sheets)",
+      "Sanborn map of Gary, Indiana, 1946, vol. 2 (92 sheets)",
+    ]); // not Hammond's
+    expect(atlases.items[2]!.text).toContain("Street index (address → sheet): https://www.loc.gov/resource/sanborn02345_006/?sp=2 ; https://www.loc.gov/resource/sanborn02345_006/?sp=3");
+    expect(atlases.items[1]!.text).toContain("Not scanned");
+    expect(atlases.items[0]!.kind).toBe("map");
+    expect(web.calls.find((c) => c.url.includes("sanborn-maps"))!.url).toContain("fa=location_state%3Aindiana");
+    const sheet = await engine.lookups.run("Sanborn maps", { sheet: 207, address: "791 Broadway, Gary, IN 46402" }, null);
+    expect(sheet.items.find((i) => i.date === "1946")).toMatchObject({ title: "Sanborn map of Gary, Indiana, 1946, vol. 2 (92 sheets): sheet 207", url: "https://www.loc.gov/resource/sanborn02345_006/?sp=5" });
+    expect(sheet.items.find((i) => i.date === "1915")!.text).toContain("Sheet 207 isn't in this volume.");
+    expect((await engine.lookups.run("sanborn", { state: "Indiana" }, null)).error).toBeUndefined(); // the region gives the town
+
+    const found = await engine.lookups.run("loc", { q: "Palace Theater Gary", format: "photo", state: "IN" }, null);
+    expect(found.items).toEqual([expect.objectContaining({ title: "Former Palace Theater, Broadway at 8th Ave., Gary, IN", kind: "photograph", author: "vergara, camilo j.", image: "https://tile.loc.gov/vrg/20371_150px.jpg" })]);
+    expect(decodeURIComponent(web.calls.at(-1)!.url.replace(/\+/g, " "))).toContain("fa=original-format:photo, print, drawing|location_state:indiana");
+    await engine.lookups.run("loc", { q: "Gary", format: "habs" }, null);
+    expect(web.calls.at(-1)!.url).toContain("/collections/historic-american-buildings-landscapes-and-engineering-records/");
+  });
+
+  test("decay_lookup: names as people say them, several at once, and the list when it's unclear", async () => {
+    const web = fakeWeb();
+    const { engine } = await setup(NOOP, new MockBackend(), { fetch: web.fetchFn });
+    expect(["aerial", "Aerial photos", "street view", "newspapers", "Library of Congress", "Sanborn", "fire insurance maps", "photos", "parcels", "aerial photos please", "lake", "decay_shaard"].map(resolveSource)).toEqual([
+      "indiana_aerials",
+      "indiana_aerials",
+      "streetview",
+      "loc_newspapers",
+      "loc",
+      "sanborn",
+      "sanborn",
+      "commons",
+      "lake_county_parcels",
+      "indiana_aerials",
+      "lake_county_parcels",
+      "shaard",
+    ]);
+    expect(resolveSource("loc_")).toBe("loc");
+    expect(resolveSource("banana")).toBeUndefined();
+    const list = await engine.lookupTool(null, {});
+    expect(list).toContain("- `indiana_aerials`: Indiana aerial photos (IndianaMap). Needs a place; Indiana.");
+    expect(list).toContain("- `sanborn`: Sanborn fire insurance maps (Library of Congress). Needs a town");
+    expect(await engine.lookupTool(null, { source: "list" })).toBe(list);
+    const unknown = await engine.lookupTool(null, { source: "aerial imagery of the moon" });
+    expect(unknown).toContain("**Indiana aerial photos (IndianaMap)**"); // resolved: "aerial" (and it needs a place)
+    const nope = await engine.lookupTool(null, { source: "banana" });
+    expect(nope).toContain('There\'s no source called "banana"');
+    expect(nope).toContain("- `naip`");
+    const both = await engine.lookupTool(null, { source: "aerial, shaard", ...PALACE });
+    expect(both).toContain("Aerial photograph, 2005");
+    expect(both).toContain("Palace Theatre (SHAARD 089-232-08078)");
+    expect(await engine.lookupTool(null, { sources: ["wikidata", "internet_archive"], q: "Palace Theater Gary" })).toContain("polksgarycitydir1925");
+  });
+});
+
 describe("lookups in a run", () => {
   test("a lookup stage per subject: the conversation, the dossier, the library, and the writer sees it; decay_lookup too", async () => {
     const web = fakeWeb();
@@ -289,7 +380,7 @@ stages:
     expect(out).toContain("official closure: 1972");
     expect(out).toContain("Also added to DOSSIER.md");
     expect(readFileSync(join(done.workspace, "DOSSIER.md"), "utf8")).toContain('## Wikidata: items matching "Palace Theater"');
-    expect(await engine.handleTool(run.id, "decay_lookup", {})).toContain("Give `source`");
+    expect(await engine.handleTool(run.id, "decay_lookup", {})).toContain("The sources `decay_lookup` can query");
 
     // The same over MCP and HTTP.
     const app = createApp(engine, { version: "t", trustAll: true });

@@ -169,13 +169,12 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
       "Look something up in one of DecayHarness's sources (list_sources). For a run, leave out q/lat/lon to use its subject's name and place; the results are also added to its DOSSIER.md. Citable results are saved to the library.",
     inputSchema: obj(
       {
-        source: S("Source id", { enum: SOURCE_CATALOG.map((s) => s.id) }),
+        source: S(`Which source: ${SOURCE_CATALOG.map((s) => s.id).join(", ")}. Several: separate with commas. "list" describes them.`),
         run: S("Optional: a run id, for its subject and place"),
         ...Object.fromEntries(Object.entries(COMMON_PARAMS).map(([k, d]) => [k, ["lat", "lon", "radius", "from", "to", "limit"].includes(k) ? N(d) : S(d)])),
         address: S("Optional: an address to place the lookup at (geocoded)"),
         params: { type: "object", description: "The source's own options" },
       },
-      ["source"],
     ),
     annotations: RO,
   },
@@ -419,12 +418,10 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       case "list_sources":
         return j(engine.lookups.catalog().map(({ id, title, needs, key, keySet, enabled, coverage, license }) => ({ id, title, needs, key, keySet, enabled, coverage, license })));
       case "lookup": {
-        const { source, run: runId, ...rest } = a;
+        const { run: runId, ...rest } = a;
         const r = runId ? engine.store.getRun(str(runId)) : null;
         if (runId && !r) throw new Error(`no run ${str(runId)}`);
-        const res = await engine.lookups.run(str(source), rest, r ?? null);
-        if (r && res.items.length) engine.lookups.dossier(r, `${res.title}: ${res.query}`, res.markdown);
-        return res.markdown;
+        return engine.lookupTool(r ?? null, rest);
       }
       case "cache_stats":
         return j(engine.cache.stats());

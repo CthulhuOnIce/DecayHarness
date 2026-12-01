@@ -1,6 +1,7 @@
 # Procedural research, AI writing: DecayHarness looks the subject up in its
-# own sources (aerial photos by year, the historic surveys, the parcel,
-# Wikidata, newspapers, photographs, Street View) with no agent, puts what it
+# own sources (aerial photos by year, the historic surveys, the parcel, the
+# Sanborn atlases, Wikidata, newspapers, Library of Congress and Commons
+# photographs, Street View) with no agent, puts what it
 # finds in DOSSIER.md and the conversation, and one writer turns that into a
 # cited stub. Much cheaper than open-ended research; the writer only searches
 # further for what the dossier leaves open. Lookups that find nothing (or
@@ -41,6 +42,13 @@ stages:
     type: lookup
     title: Parcel
     source: lake_county_parcels
+    on: { found: sanborn, empty: sanborn, error: sanborn }
+
+  sanborn:
+    type: lookup
+    title: Sanborn atlases
+    source: sanborn
+    each: run
     on: { found: wikidata, empty: wikidata, error: wikidata }
 
   wikidata:
@@ -55,6 +63,13 @@ stages:
     title: Newspapers
     source: loc_newspapers
     args: { q: '"${subject.name}" ${region.city}', state: "${region.state}", limit: 6 }
+    on: { found: loc_photos, empty: loc_photos, error: loc_photos }
+
+  loc_photos:
+    type: lookup
+    title: Library of Congress photographs
+    source: loc
+    args: { q: "${subject.name} ${region.city}", format: photo, limit: 10 }
     on: { found: photos, empty: photos, error: photos }
 
   photos:
@@ -80,7 +95,11 @@ stages:
       condition timeline, and cited prose. Use only dossier entries that are
       really about this subject. The aerial photos by year bracket when a
       building stood: cite the last year it appears and the first year it's
-      gone. Put usable photographs (free licences) in images.md. Search
+      gone. Dated photographs (the Library of Congress's, Commons') do the
+      same at street level. The Sanborn atlases are listed with their street
+      indexes: cite an edition only for what its sheet shows (decay_lookup
+      with source sanborn and a sheet number links that sheet). Put usable
+      photographs (free licences) in images.md. Search
       further only for what the dossier leaves open, and use decay_lookup
       before the open web.
     on: { submitted: check }

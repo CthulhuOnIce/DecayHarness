@@ -4,7 +4,7 @@ import type { AgentStage, LoopStage, Pipeline, Stage } from "../core/schema";
 import { expandVars, stageOutcomes, stagePermissions } from "../core/schema";
 import type { Finding, LogEntry, LoopItem, Run, Visit } from "../core/types";
 import { BUNDLE_FILE, DOSSIER_FILE, FORMAT_FILE, IMAGES_FILE, VOCAB_FILE, truncateMiddle } from "./article";
-import { sourceInfo } from "../core/lookups";
+import { SOURCE_CATALOG, sourceInfo } from "../core/lookups";
 
 export const TOOL_NAMES = {
   submit: "decay_submit",
@@ -368,7 +368,8 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
       `with their saved text: what's there doesn't need finding again. \`${TOOL_NAMES.source}\` reads one. \`${TOOL_NAMES.fetch}\` reads a web page through the shared cache ` +
       "and keeps it in the library for the next article, so prefer it for pages you'll cite. " +
       `\`${TOOL_NAMES.lookup}\` queries DecayHarness's own sources directly (dated aerial photos of the footprint, Street View dates, photographs, newspapers, Wikipedia, Wikidata, historic surveys, parcel records): ` +
-      "use it before searching the web for any of these, and don't fight a website for something a lookup gives you.",
+      "use it before searching the web for any of these, and don't fight a website for something a lookup gives you. " +
+      `Its \`source\` is one of: ${SOURCE_CATALOG.map((s) => s.id).join(", ")} (several at once: a list; "list" describes them).`,
   );
   if (site)
     parts.push(

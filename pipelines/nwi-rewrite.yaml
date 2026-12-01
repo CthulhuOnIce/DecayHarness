@@ -16,10 +16,10 @@ stages:
     type: loop
     title: Research passes
     items:
-      - "Sanborn pass: find the volume and sheet covering the address for the years that matter, read the footprint, label, height, material and use, and record it as a map source (or cite the index that proves the gap)."
-      - "Internet pass: search the exact name and every address variant; newspapers, nominations, assessor, current imagery, archives. At least two independent domains."
+      - "Sanborn pass: decay_lookup with source sanborn lists the town's atlases and their street indexes; find the address in an index, then look up again with that `sheet` to get it in every edition. Read the footprint, label, height, material and use, and record each edition as a map source (or cite the index that proves the gap)."
+      - "Internet pass: search the exact name and every address variant; newspapers, nominations, assessor, current imagery, archives. decay_lookup first: loc (photographs, HABS), loc_newspapers, shaard, gary_heritage_survey, wikidata, indiana_aerials and naip (dated aerials of the footprint). At least two independent domains."
       - "City-directory pass: read annual and reverse directories for the address and the name in consecutive years; record each year's entry as a directory source."
-      - "Parcel pass: find the county parcel record (parcel number, owner of record, acreage, class), or record the search and the nearest parcel."
+      - "Parcel pass: find the county parcel record (parcel number, owner of record, acreage, class), or record the search and the nearest parcel. In Lake County, decay_lookup with source lake_county_parcels (owners: true) gives it."
     sessions: shared
     item_briefs: none
     prompt: Record what each pass finds in bundle.json (sources, and the facts and conditions they support) before moving on.

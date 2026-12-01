@@ -19,6 +19,8 @@ export interface SourceInfo {
   license: string;
   /** Arguments it understands, beyond the common ones (q, lat, lon, radius, from, to, limit). */
   params?: Record<string, string>;
+  /** What it needs, when `needs` doesn't say it well ("a town"). */
+  needsLabel?: string;
   /** Where it has anything: "Indiana", "Lake County, Indiana", or the whole world when absent. */
   coverage?: string;
   /** Whether what it finds can be cited as a source (a geocoder's matches can't). */
@@ -85,6 +87,26 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     needs: ["place", "text"],
     key: "flickr",
     license: "Creative Commons or public domain, each stated. Usable in images.md with attribution.",
+  },
+  {
+    id: "sanborn",
+    title: "Sanborn fire insurance maps (Library of Congress)",
+    description:
+      "The Sanborn atlases of the subject's town in the Library of Congress (Gary: 13 editions, 1907–1951), each with its volume, sheet count and links to its street index (which gives the sheet for an address). Give `sheet` (from the index) to get that sheet in every edition.",
+    needs: ["text"],
+    needsLabel: "a town: `city` (and `state`), an address with its town, or Settings' region",
+    license: "Public domain (Library of Congress, Geography and Map Division). Cite the edition, volume and sheet: sheets are evidence, not page images.",
+    coverage: "United States towns the Library of Congress holds",
+    params: { city: "Town (default: from the address, or Settings › Sources › where the subjects are)", state: "State (e.g. Indiana)", sheet: "A sheet number from the index, to link that sheet in every edition" },
+  },
+  {
+    id: "loc",
+    title: "Library of Congress (photos, maps, HABS drawings, manuscripts)",
+    description:
+      "The Library of Congress catalogue beyond newspapers: photographs and prints, maps, the Historic American Buildings Survey (measured drawings, photos and histories of buildings), manuscripts and books, with dates and images.",
+    needs: ["text"],
+    license: "Each item states its rights; much is public domain.",
+    params: { format: "photo, map, habs, manuscript, book or film (default: any)", state: "Only items about this state" },
   },
   {
     id: "loc_newspapers",
@@ -155,6 +177,89 @@ export const SOURCE_CATALOG: SourceInfo[] = [
 ];
 
 export const sourceInfo = (id: string): SourceInfo | undefined => SOURCE_CATALOG.find((s) => s.id === id);
+
+/** What agents and people call the sources, to their ids. */
+const ALIASES: Record<string, string> = {
+  aerial: "indiana_aerials",
+  aerials: "indiana_aerials",
+  aerial_photos: "indiana_aerials",
+  aerial_photo: "indiana_aerials",
+  orthophoto: "indiana_aerials",
+  orthophotos: "indiana_aerials",
+  indianamap: "indiana_aerials",
+  satellite: "naip",
+  usda: "naip",
+  street_view: "streetview",
+  google: "streetview",
+  google_street_view: "streetview",
+  photo: "commons",
+  photos: "commons",
+  photographs: "commons",
+  images: "commons",
+  wikimedia: "commons",
+  wikimedia_commons: "commons",
+  newspaper: "loc_newspapers",
+  newspapers: "loc_newspapers",
+  chronicling_america: "loc_newspapers",
+  chroniclingamerica: "loc_newspapers",
+  library_of_congress: "loc",
+  habs: "loc",
+  sanborn_maps: "sanborn",
+  sanborns: "sanborn",
+  fire_insurance_maps: "sanborn",
+  insurance_maps: "sanborn",
+  archive: "internet_archive",
+  archive_org: "internet_archive",
+  ia: "internet_archive",
+  wiki: "wikipedia",
+  survey: "shaard",
+  historic_survey: "shaard",
+  historic_structures: "shaard",
+  ihsss: "shaard",
+  heritage: "gary_heritage_survey",
+  black_heritage: "gary_heritage_survey",
+  indiana_landmarks: "gary_heritage_survey",
+  parcel: "lake_county_parcels",
+  parcels: "lake_county_parcels",
+  assessor: "lake_county_parcels",
+  property: "lake_county_parcels",
+  address: "geocode",
+  geocoder: "geocode",
+  coordinates: "geocode",
+};
+
+/** A source id from what someone called it ("Aerial photos", "street view", "Sanborn"), or undefined. */
+export function resolveSource(name: string): string | undefined {
+  const n = String(name ?? "")
+    .toLowerCase()
+    .replace(/^decay_/, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
+  if (!n) return undefined;
+  if (sourceInfo(n)) return n;
+  if (ALIASES[n]) return ALIASES[n];
+  const singular = n.replace(/s$/, "");
+  if (ALIASES[singular]) return ALIASES[singular];
+  // A unique id that starts with it or contains it ("lake" → lake_county_parcels).
+  const hits = SOURCE_CATALOG.filter((s) => s.id.startsWith(n) || s.id.includes(n));
+  if (hits.length === 1) return hits[0]!.id;
+  // A phrase: the first word pair or word that names a source ("aerial photos please", "the sanborn maps").
+  const words = n.split("_");
+  for (let i = 0; i < words.length; i++) {
+    for (const w of [`${words[i]}_${words[i + 1] ?? ""}`, words[i]!]) {
+      const id = sourceInfo(w)?.id ?? ALIASES[w] ?? ALIASES[w.replace(/s$/, "")];
+      if (id) return id;
+    }
+  }
+  return undefined;
+}
+
+/** The sources as a short list, for agents that need to know what to ask for. */
+export function describeSources(list: SourceInfo[] = SOURCE_CATALOG): string {
+  return list
+    .map((s) => `- \`${s.id}\`: ${s.title}. Needs ${s.needsLabel ?? s.needs.map((x) => (x === "place" ? "a place" : "words (q)")).join(" or ")}${s.coverage ? `; ${s.coverage}` : ""}${s.key ? `; a ${s.key} key` : ""}.${s.params ? ` Options: ${Object.keys(s.params).join(", ")}.` : ""}`)
+    .join("\n");
+}
 
 /** A lookup stage's outcomes. */
 export const LOOKUP_OUTCOMES = ["found", "empty", "error"] as const;

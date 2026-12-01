@@ -190,11 +190,14 @@ export const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        source: { type: "string", enum: SOURCE_CATALOG.map((s) => s.id) },
+        source: {
+          type: "string",
+          description: `Which source: ${SOURCE_CATALOG.map((s) => s.id).join(", ")}. Several at once: separate them with commas. "list" describes them all.`,
+        },
+        sources: { type: "array", items: { type: "string" }, description: "Several sources at once (instead of source)" },
         ...Object.fromEntries(Object.entries(COMMON_PARAMS).map(([k, d]) => [k, { type: ["lat", "lon", "radius", "from", "to", "limit"].includes(k) ? "number" : "string", description: d }])),
         params: { type: "object", description: "The source's own options (state, mediatype, owners, pad…)" },
       },
-      required: ["source"],
     },
     annotations: { readOnlyHint: true },
   },

@@ -8,7 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { asBundle, pageName, shapesOf } from "../core/bundle";
 import { type BBox, type Pos, bboxOf, centerOf } from "../core/geo";
-import { SOURCE_CATALOG, type SourceInfo, sourceInfo } from "../core/lookups";
+import { SOURCE_CATALOG, type SourceInfo, describeSources, resolveSource, sourceInfo } from "../core/lookups";
 import type { Place } from "../core/place";
 import type { Run, Subject } from "../core/types";
 import { DOSSIER_FILE } from "./article";
@@ -70,10 +70,16 @@ export class Lookups {
    */
   async run(sourceId: string, args: Record<string, unknown>, run: Run | null, opts: { subject?: Subject; subjectIndex?: number } = {}): Promise<LookupOutcome> {
     const started = Date.now();
+    sourceId = resolveSource(sourceId) ?? sourceId;
     const info = sourceInfo(sourceId);
     const done = (o: Omit<LookupOutcome, "markdown" | "ms" | "source" | "title">): LookupOutcome => {
       const out = { ...o, source: sourceId, title: info?.title ?? sourceId, ms: Date.now() - started };
-      return { ...out, markdown: info ? formatLookup(info, o.query, o.items, { notes: o.notes, error: o.error }) : `Unknown source "${sourceId}".` };
+      return {
+        ...out,
+        markdown: info
+          ? formatLookup(info, o.query, o.items, { notes: o.notes, error: o.error })
+          : `There's no source called "${sourceId}". The sources (call with \`source\` set to an id; several at once with a list):\n\n${describeSources()}\n\nExample: { "source": "indiana_aerials" } looks up the subject's place; { "source": ["shaard", "wikidata"], "q": "Palace Theater" } searches by name.`,
+      };
     };
     if (!info) return done({ query: "", items: [], notes: [], error: `unknown source "${sourceId}"; the sources are ${SOURCE_CATALOG.map((s) => s.id).join(", ")}`, refused: true });
     if (this.deps.settings.get().disabledSources?.includes(sourceId)) return done({ query: "", items: [], notes: [], error: "this source is turned off (Settings › Sources)", refused: true });
@@ -129,6 +135,7 @@ export class Lookups {
             msg = String(j?.error?.message ?? j?.error_message ?? j?.message ?? msg);
           } catch {}
           if (r.status === 429) throw new Error(`${host} is rate-limiting requests from this network (HTTP 429); try again later`);
+          if (r.status >= 500) throw new Error(`${host} is having trouble (HTTP ${r.status}); try again later`);
           throw new Error(`${host} answered HTTP ${r.status}${msg ? `: ${msg}` : ""}`);
         }
         try {
@@ -149,6 +156,9 @@ export class Lookups {
     const num = (k: string) => (args[k] !== undefined && Number.isFinite(Number(args[k])) ? Number(args[k]) : undefined);
     const subject = opts.subject ?? (run ? (run.meta?.subjects?.[opts.subjectIndex ?? 0] ?? { name: run.title }) : undefined);
     if (subject?.address && !args.address && run) args.address = subject.address;
+    const region = this.deps.settings.get().region;
+    if (region) args._region = region;
+    if (args.address) args.address = this.withRegion(args.address);
     const q: LookupQuery = {
       q: args.q ?? subject?.name,
       radius: num("radius"),

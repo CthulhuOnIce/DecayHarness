@@ -43,6 +43,7 @@ import { SettingsStore } from "./settings";
 import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
+import { describeSources } from "../core/lookups";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
@@ -1668,12 +1669,25 @@ export class Engine {
   }
 
   /** decay_lookup: an agent looks something up; the results also go into the dossier. */
-  private async lookupTool(run: Run, args: Record<string, unknown>): Promise<string> {
-    const { source, ...rest } = args;
-    if (!source) return `Give \`source\`: one of ${this.lookups.catalog().filter((x) => x.enabled).map((x) => x.id).join(", ")}.`;
-    const res = await this.lookups.run(String(source), rest, run);
-    if (res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
-    return res.markdown + (res.items.length && run.workspace ? `\n\n(Also added to ${DOSSIER_FILE}.)` : "");
+  /** decay_lookup (and the MCP server's lookup): one source, several, or the list of them. */
+  async lookupTool(run: Run | null, args: Record<string, unknown>): Promise<string> {
+    const { source, sources, ...rest } = args;
+    // One source, several (a list or "a, b"), or none / "list": the list of sources.
+    const names = [source, sources]
+      .flatMap((x) => (Array.isArray(x) ? x : typeof x === "string" ? x.split(/[,;]/) : []))
+      .map((x) => String(x).trim())
+      .filter(Boolean);
+    const enabled = this.lookups.catalog().filter((x) => x.enabled);
+    if (!names.length || names.some((n) => /^(list|help|sources|\?)$/i.test(n)))
+      return `The sources \`${TOOL_NAMES.lookup}\` can query (set \`source\` to an id, or to a list of ids to run several at once; leave out q/lat/lon to use the subject's name and place):\n\n${describeSources(enabled)}`;
+    const results = await Promise.all(names.slice(0, 8).map((n) => this.lookups.run(n, rest, run)));
+    const out: string[] = [];
+    for (const res of results) {
+      if (run && res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
+      out.push(res.markdown);
+    }
+    const saved = run?.workspace && results.some((r) => r.items.length);
+    return out.join("\n\n---\n\n") + (saved ? `\n\n(Also added to ${DOSSIER_FILE}.)` : "");
   }
 
   /**

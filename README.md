@@ -47,7 +47,8 @@ writes **wiki articles**: each run produces one Decaynet page bundle
 - **Sources DecayHarness queries itself.** Dated aerial photos of the
   footprint (IndianaMap and NAIP, every year flown), Street View dates,
   photographs (Wikimedia Commons, Flickr), Library of Congress newspapers,
-  the Internet Archive, Wikipedia, Wikidata, Indiana's historic structures
+  Sanborn atlases and the wider Library of Congress catalogue (photographs,
+  HABS), the Internet Archive, Wikipedia, Wikidata, Indiana's historic structures
   survey, Indiana Landmarks' Gary Black Heritage survey and Lake County's
   assessor parcels, each through its own API. A **lookup stage** runs one
   with no agent, so research can range from fully agentic to fully
@@ -211,7 +212,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **Group of articles** (`group`) | loop over the run's subjects (writer → page reviewer, one shared writer) → check → group reviewer |
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
-| **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Wikidata, newspapers, Commons, Street View) → one writer → check → done |
+| **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
 stage's `max_visits`, it waits for a person (*Needs a person*: approve it, or
@@ -321,6 +322,8 @@ each):
 | Google Street View (`streetview`) | the nearest capture's date and a link facing the subject (cite and link only) | a place; a Google key |
 | Wikimedia Commons (`commons`) | photos near the place or matching words, with date, author, licence | a place or words |
 | Flickr (`flickr`) | Creative Commons and public-domain photos near the place or matching words | a Flickr key |
+| Sanborn maps (`sanborn`) | the Library of Congress's Sanborn atlases of the town (Gary: 13 editions, 1907–1951) with volume, sheet count and street-index links; with `sheet`, that sheet in every edition | a town (from the address or *Where the subjects are*) |
+| Library of Congress (`loc`) | the catalogue beyond newspapers: photographs (`format: photo`; Camilo Vergara's dated Gary photos), maps, HABS drawings and histories (`format: habs`), manuscripts, books | words |
 | Newspapers (`loc_newspapers`) | Chronicling America pages matching words, with the OCR around the match (`state` narrows it) | words; slow |
 | Internet Archive (`internet_archive`) | catalogue records matching words (books, directories, films) | words |
 | Wikipedia (`wikipedia`) | articles matching words or near the place, with their lead | a place or words |
@@ -353,6 +356,12 @@ shown to the browser only as *set*, never sent to agents, and stripped from
 cached URLs. Some services rate-limit busy networks (Wikimedia answers
 HTTP 429); the lookup says so and the pipeline moves on. A Gary demolition
 list was looked for and isn't published anywhere queryable.
+
+`decay_lookup` takes a source's id or what people call it ("aerial",
+"street view", "newspapers", "Sanborn", "Library of Congress"), several at
+once (`"source": "aerial, shaard"` or `"sources": [...]`), and with no source
+(or `"list"`) answers with every source and what it needs. Agents are given
+the ids in their instructions too.
 
 The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
 MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
