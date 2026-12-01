@@ -10,7 +10,7 @@
 
   let sources = $state<SourceStatus[]>([]);
   let region = $state("");
-  let keyDraft = $state<Record<SourceKey, string>>({ google: "", flickr: "", google_search: "", google_cx: "" });
+  let keyDraft = $state<Record<SourceKey, string>>({ google: "", flickr: "" });
   let testAt = $state("791 Broadway");
   let testWords = $state("Palace Theater");
   let results = $state<Record<string, LookupResult | "running">>({});

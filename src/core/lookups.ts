@@ -29,17 +29,12 @@ export interface SourceInfo {
   citable?: boolean;
 }
 
-export const SOURCE_KEY_NAMES = ["google", "flickr", "google_search", "google_cx"] as const;
+export const SOURCE_KEY_NAMES = ["google", "flickr"] as const;
 export type SourceKey = (typeof SOURCE_KEY_NAMES)[number];
 
 export const SOURCE_KEYS: Record<SourceKey, { title: string; help: string }> = {
   google: { title: "Google Maps Platform API key", help: "With the Street View Static API enabled. Only the free metadata lookup is used." },
   flickr: { title: "Flickr API key", help: "A free non-commercial key from flickr.com/services/apps/create." },
-  google_search: {
-    title: "Google Custom Search JSON API key",
-    help: "A Google Cloud API key with the Custom Search API enabled (can be the same key as Street View's if both APIs are enabled). Google closed this API to new customers and ends it on 1 January 2027.",
-  },
-  google_cx: { title: "Google Programmable Search Engine ID (cx)", help: "From programmablesearchengine.google.com: an engine set to search the entire web (or only the sites you choose)." },
 };
 
 /** The arguments every source understands. */
@@ -115,17 +110,6 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     needs: ["text"],
     license: "Each item states its rights; much is public domain.",
     params: { format: "photo, map, habs, manuscript, book or film (default: any)", state: "Only items about this state" },
-  },
-  {
-    id: "google_search",
-    title: "Google web search (Custom Search JSON API)",
-    description:
-      "Google's web results for the words, with each page's snippet: for what the other sources don't hold (business listings, obituaries, local history sites, nominations, news). `site` limits it to one site. Read a result with decay_fetch. Up to 10 results a page (`page` for more); Google allows 100 free queries a day.",
-    needs: ["text"],
-    key: "google_search",
-    alsoNeeds: ["google_cx"],
-    license: "Each page's own; cite the page, not Google. Google's API ends on 1 January 2027.",
-    params: { site: "Only this site (e.g. in.gov)", exact: "A phrase every result must contain", page: "Results page (1, 2, 3…)" },
   },
   {
     id: "loc_newspapers",
@@ -209,11 +193,7 @@ const ALIASES: Record<string, string> = {
   satellite: "naip",
   usda: "naip",
   street_view: "streetview",
-  google: "google_search",
-  google_search: "google_search",
-  web: "google_search",
-  web_search: "google_search",
-  search: "google_search",
+  google: "streetview",
   google_street_view: "streetview",
   photo: "commons",
   photos: "commons",

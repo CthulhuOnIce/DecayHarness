@@ -5,7 +5,6 @@ import { commons, flickr, streetview } from "./photos";
 import { geocode, garyHeritage, lakeCountyParcels, shaard } from "./records";
 import { internetArchive, locNewspapers, wikidata, wikipedia } from "./texts";
 import { loc, sanborn } from "./loc";
-import { googleSearch } from "./web";
 import type { LookupItem, SourceImpl } from "./types";
 import { clip } from "./util";
 
@@ -19,7 +18,6 @@ export const SOURCE_IMPLS: Record<string, SourceImpl> = {
   flickr,
   sanborn,
   loc,
-  google_search: googleSearch,
   loc_newspapers: locNewspapers,
   internet_archive: internetArchive,
   wikipedia,
