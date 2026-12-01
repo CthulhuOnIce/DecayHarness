@@ -4,6 +4,7 @@
  * the run's directory, so a tool call always knows which run it belongs to.
  * Only one stage of a run is active at a time, which identifies the caller.
  */
+import { COMMON_PARAMS, SOURCE_CATALOG } from "../core/lookups";
 import { TOOL_NAMES } from "../engine/prompts";
 
 export const SUPPORTED_PROTOCOLS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -177,6 +178,25 @@ export const TOOLS = [
       properties: { url: { type: "string" }, offset: { type: "integer", description: "Where to start in the text" }, refresh: { type: "boolean", description: "Fetch again even if it's cached" } },
       required: ["url"],
     },
+  },
+  {
+    name: "lookup",
+    title: "Look it up in a source",
+    description:
+      `Look the subject up in one of DecayHarness's sources: dated aerial photos of the footprint, Street View dates, photographs, newspapers, Wikipedia and Wikidata, historic surveys and parcel records. ` +
+      `Faster and more reliable than searching the web for these: each source is queried through its own API and cached, results come back with dates, links and licences, and citable ones are saved to the library. ` +
+      `Leave out q/lat/lon to use the subject's name and place. Results also go into DOSSIER.md. Any agent, any time. (${TOOL_NAMES.lookup})\n\nSources:\n` +
+      SOURCE_CATALOG.map((s) => `- ${s.id}: ${s.title}${s.coverage ? ` (${s.coverage})` : ""}${s.key ? ` (needs a ${s.key} key)` : ""}`).join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", enum: SOURCE_CATALOG.map((s) => s.id) },
+        ...Object.fromEntries(Object.entries(COMMON_PARAMS).map(([k, d]) => [k, { type: ["lat", "lon", "radius", "from", "to", "limit"].includes(k) ? "number" : "string", description: d }])),
+        params: { type: "object", description: "The source's own options (state, mediatype, owners, pad…)" },
+      },
+      required: ["source"],
+    },
+    annotations: { readOnlyHint: true },
   },
   {
     name: "check",

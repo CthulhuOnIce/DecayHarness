@@ -223,7 +223,7 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     expect(init.result.capabilities.tools).toBeDefined();
     expect((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
     const list = (await (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
-    expect(list.result.tools.map((t: any) => t.name)).toEqual(["submit", "verdict", "plan", "answer", "brief", "ask", "log", "nearby", "sources", "source", "fetch", "check", "vocabulary", "search", "page"]);
+    expect(list.result.tools.map((t: any) => t.name)).toEqual(["submit", "verdict", "plan", "answer", "brief", "ask", "log", "nearby", "sources", "source", "fetch", "lookup", "check", "vocabulary", "search", "page"]);
     const log = (await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "log", arguments: {} } })).json()) as any;
     expect(log.result.content[0].text).toContain("# t");
     const bad = (await (await rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "rm", arguments: {} } })).json()) as any;

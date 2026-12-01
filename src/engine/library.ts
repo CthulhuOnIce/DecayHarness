@@ -10,7 +10,7 @@
 import type { Database } from "bun:sqlite";
 import { type Bundle, type BundleSource, asBundle, articleOf, citesIn, pageName, sourceResolver } from "../core/bundle";
 
-export type SourceOrigin = "article" | "preload" | "fetch" | "site" | "answer";
+export type SourceOrigin = "article" | "preload" | "fetch" | "site" | "answer" | "lookup";
 
 export interface LibrarySource {
   id: string;

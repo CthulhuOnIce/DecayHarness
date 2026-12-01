@@ -15,6 +15,7 @@ import { type BatchStyle, type Run, TERMINAL } from "../core/types";
 import { describeVocabulary } from "../core/vocabulary";
 import type { Engine } from "../engine/engine";
 import { CACHE_KINDS, type CacheKind } from "../engine/cache";
+import { COMMON_PARAMS, SOURCE_CATALOG } from "../core/lookups";
 import type { SourceOrigin } from "../engine/library";
 import type { McpServerDef } from "./mcp";
 
@@ -156,6 +157,28 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   { name: "remove_source", description: "Remove a source from the library (articles that cited it keep their own copies).", inputSchema: obj({ id: S("Source id") }, ["id"]) },
   { name: "library_stats", description: "How big the library is, by origin and kind.", inputSchema: obj({}), annotations: RO },
   { name: "fetch_page", description: "Read a web page through the cache (and keep it in the library).", inputSchema: obj({ url: S("http(s) URL"), offset: N("Where to start in the text"), refresh: B("Fetch again even if cached") }, ["url"]) },
+  {
+    name: "list_sources",
+    description: "The sources lookups can use (aerial photos, Street View, photographs, newspapers, Wikipedia, Wikidata, historic surveys, parcels): what each needs, whether it's turned on, and whether its key is set.",
+    inputSchema: obj({}),
+    annotations: RO,
+  },
+  {
+    name: "lookup",
+    description:
+      "Look something up in one of DecayHarness's sources (list_sources). For a run, leave out q/lat/lon to use its subject's name and place; the results are also added to its DOSSIER.md. Citable results are saved to the library.",
+    inputSchema: obj(
+      {
+        source: S("Source id", { enum: SOURCE_CATALOG.map((s) => s.id) }),
+        run: S("Optional: a run id, for its subject and place"),
+        ...Object.fromEntries(Object.entries(COMMON_PARAMS).map(([k, d]) => [k, ["lat", "lon", "radius", "from", "to", "limit"].includes(k) ? N(d) : S(d)])),
+        address: S("Optional: an address to place the lookup at (geocoded)"),
+        params: { type: "object", description: "The source's own options" },
+      },
+      ["source"],
+    ),
+    annotations: RO,
+  },
   { name: "cache_stats", description: "The cache by kind (site: the Decaynet API; web: pages and preloads): entries, size, hits, freshness.", inputSchema: obj({}), annotations: RO },
   {
     name: "clear_cache",
@@ -393,6 +416,16 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         return j(engine.library.stats());
       case "fetch_page":
         return engine.fetchTool(null, str(a.url), Number(a.offset) || 0, a.refresh === true);
+      case "list_sources":
+        return j(engine.lookups.catalog().map(({ id, title, needs, key, keySet, enabled, coverage, license }) => ({ id, title, needs, key, keySet, enabled, coverage, license })));
+      case "lookup": {
+        const { source, run: runId, ...rest } = a;
+        const r = runId ? engine.store.getRun(str(runId)) : null;
+        if (runId && !r) throw new Error(`no run ${str(runId)}`);
+        const res = await engine.lookups.run(str(source), rest, r ?? null);
+        if (r && res.items.length) engine.lookups.dossier(r, `${res.title}: ${res.query}`, res.markdown);
+        return res.markdown;
+      }
       case "cache_stats":
         return j(engine.cache.stats());
       case "clear_cache": {
@@ -418,7 +451,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       case "settings": {
         const keys = ["maxConcurrent", "decaynetUrl", "siteName", "defaultModel", "maxCostUsd"] as const;
         const patch = Object.fromEntries(keys.filter((k) => a[k] !== undefined).map((k) => [k, a[k] === "" ? null : a[k]]));
-        return j(Object.keys(patch).length ? engine.updateSettings({ ...engine.settings.get(), ...patch }) : engine.settings.get());
+        return j(Object.keys(patch).length ? engine.updateSettings({ ...engine.settings.get(), ...patch }) : engine.settings.public());
       }
       default:
         throw new Error(`unknown tool ${raw}`);

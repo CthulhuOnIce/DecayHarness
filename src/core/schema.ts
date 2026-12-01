@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import { PRESERVABLE, SEVERITIES } from "./checks";
+import { SOURCE_CATALOG } from "./lookups";
 
 export const STAGE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 export const OUTCOME_ID = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -185,6 +186,21 @@ export const LoopStage = z.object({
   variant: z.string().optional(),
 });
 
+/**
+ * Looks something up in one of DecayHarness's sources, with no agent: what it
+ * finds goes into DOSSIER.md, the conversation and the source library, for
+ * the agents after it. Outcomes: found, empty, error.
+ */
+export const LookupStage = z.object({
+  type: z.literal("lookup"),
+  ...StageBase,
+  source: z.enum(SOURCE_CATALOG.map((s) => s.id) as [string, ...string[]]),
+  /** q, lat, lon, radius, from, to, limit and the source's own; ${subject.name}, ${subject.address}, ${subject.kind}, ${run.title}, ${region}, ${region.city}, ${region.state} and pipeline vars are filled in. */
+  args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
+  /** subject: once per subject of the run (several for a group); run: once. */
+  each: z.enum(["subject", "run"]).default("subject"),
+});
+
 export const EndStage = z.object({
   type: z.literal("end"),
   title: z.string().optional(),
@@ -192,13 +208,14 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
 export type CheckStage = z.infer<typeof CheckStage>;
 export type GateStage = z.infer<typeof GateStage>;
 export type LoopStage = z.infer<typeof LoopStage>;
+export type LookupStage = z.infer<typeof LookupStage>;
 export type EndStage = z.infer<typeof EndStage>;
 export type StageType = Stage["type"];
 
@@ -279,6 +296,8 @@ export function stageOutcomes(stage: Stage): string[] {
       return ["pass", "fail", "exhausted"];
     case "loop":
       return ["next", "done", ...UNIVERSAL_OUTCOMES];
+    case "lookup":
+      return ["found", "empty", ...UNIVERSAL_OUTCOMES];
     case "end":
       return [];
   }

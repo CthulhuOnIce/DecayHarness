@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
+  import SourcesSettings from "../components/SourcesSettings.svelte";
   import { api } from "../lib/api";
   import { models } from "../lib/models.svelte";
   import { copyText } from "../lib/clipboard";
@@ -86,6 +87,8 @@
       </div>
     </form>
   </section>
+
+  <SourcesSettings settings={models.settings} onsave={(patch) => save(patch)} />
 
   <section class="card card-pad block">
     <h2>Runs at once</h2>

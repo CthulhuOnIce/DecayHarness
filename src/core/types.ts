@@ -135,6 +135,8 @@ export type LogKind =
   | "question"
   /** The human's answer to a question. */
   | "answer"
+  /** What a lookup stage found (aerial photos, newspapers, records…), also in DOSSIER.md. */
+  | "lookup"
   | "system";
 
 export interface Finding {
@@ -337,6 +339,15 @@ export interface Settings {
   siteName?: string;
   /** Hours cached responses stay fresh, by kind: site (the Decaynet API) and web (decay_fetch, preloads). 0: don't cache. */
   cacheTtlHours?: { site?: number; web?: number };
+  /**
+   * Keys for sources that need one (Settings › Sources). Kept on the server:
+   * the API and the browser only ever see `true` for a key that is set.
+   */
+  sourceKeys?: { google?: string | true; flickr?: string | true };
+  /** Sources turned off: lookups and decay_lookup refuse them. */
+  disabledSources?: string[];
+  /** Where the subjects are, e.g. "Gary, Indiana": added to addresses that don't say, and offered to lookups as ${region}. */
+  region?: string;
 }
 
 /** Server -> browser live events (SSE). */

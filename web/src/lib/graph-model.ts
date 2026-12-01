@@ -3,7 +3,7 @@
  * the graph still renders while the file has schema errors.
  */
 
-export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "end";
+export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "lookup" | "end";
 
 export interface GStage {
   id: string;
@@ -54,6 +54,8 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
       return ["pass", "fail", "exhausted"];
     case "loop":
       return ["next", "done", ...UNIVERSAL];
+    case "lookup":
+      return ["found", "empty", ...UNIVERSAL];
     default:
       return [];
   }
@@ -92,7 +94,7 @@ export function toGraph(js: unknown): GPipeline {
       loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : raw.items === "subjects" ? "subjects" : "plan") : undefined,
       context: typeof raw.context === "string" ? raw.context : undefined,
       model: typeof raw.model === "string" ? raw.model : undefined,
-      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : undefined,
+      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? String(raw.source ?? "") : undefined,
       status: typeof raw.status === "string" ? raw.status : undefined,
       on,
       outcomes: outs,
@@ -252,6 +254,11 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     label: "Loop (one item at a time)",
     base: "steps",
     stage: { type: "loop", title: "Step by step", items: "plan", sessions: "per_item" },
+  },
+  lookup: {
+    label: "Lookup (no agent)",
+    base: "lookup",
+    stage: { type: "lookup", title: "Aerial photos", source: "indiana_aerials", args: {}, on: {} },
   },
   check: { label: "Bundle check", base: "check", stage: { type: "check", title: "Bundle check", rules: { min_words: 300 }, max_visits: 6 } },
   command: { label: "Command", base: "validate", stage: { type: "command", title: "Validator", run: "python validate.py ${bundle}", timeout: 15 } },

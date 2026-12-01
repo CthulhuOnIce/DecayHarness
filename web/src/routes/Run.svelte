@@ -373,7 +373,7 @@
           class:idle={!li?.visits && !li?.current}
           onclick={() => {
             focus = sid;
-            setTab(s.type === "agent" || s.type === "command" || s.type === "check" ? "agents" : "graph");
+            setTab(s.type === "agent" || s.type === "command" || s.type === "check" || s.type === "lookup" ? "agents" : "graph");
           }}
           title="{s.title}: {li?.visits ?? 0} runs{li?.last ? `, last ${li.last}` : ''}"
         >

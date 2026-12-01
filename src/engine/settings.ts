@@ -20,7 +20,30 @@ export class SettingsStore {
     return { ...this.value };
   }
 
+  /** Settings for the browser and the API: keys show as set (true), never their value. */
+  public(): Settings {
+    const v = this.get();
+    if (v.sourceKeys) v.sourceKeys = Object.fromEntries(Object.entries(v.sourceKeys).map(([k, x]) => [k, !!x])) as Settings["sourceKeys"];
+    return v;
+  }
+
+  /** A source key's value. */
+  key(name: "google" | "flickr"): string | undefined {
+    const v = this.value.sourceKeys?.[name];
+    return typeof v === "string" ? v : undefined;
+  }
+
   update(patch: Partial<Record<keyof Settings, unknown>>): Settings {
+    // Keys: a string sets one, "" or null removes it, true (what the browser was shown) keeps it.
+    if (patch.sourceKeys && typeof patch.sourceKeys === "object") {
+      const next: Record<string, unknown> = { ...this.value.sourceKeys };
+      for (const [k, v] of Object.entries(patch.sourceKeys as Record<string, unknown>)) {
+        if (v === true) continue;
+        if (typeof v === "string" && v.trim()) next[k] = v.trim();
+        else delete next[k];
+      }
+      patch = { ...patch, sourceKeys: next };
+    } else if (!("sourceKeys" in patch)) patch = { ...patch, sourceKeys: this.value.sourceKeys };
     this.value = clean({ ...this.value, ...patch });
     if (this.path) {
       const tmp = `${this.path}.tmp-${process.pid}`;
@@ -61,6 +84,22 @@ function clean(raw: Record<string, unknown>): Settings {
     }
     if (Object.keys(t).length) out.cacheTtlHours = t;
   }
+  if (raw.sourceKeys && typeof raw.sourceKeys === "object") {
+    const k: { google?: string; flickr?: string } = {};
+    for (const name of ["google", "flickr"] as const) {
+      const v = str((raw.sourceKeys as Record<string, unknown>)[name]);
+      if (v) {
+        if (/\s/.test(v) || v.length > 200) throw new Error(`the ${name} key doesn't look like a key`);
+        k[name] = v;
+      }
+    }
+    if (Object.keys(k).length) out.sourceKeys = k;
+  }
+  if (Array.isArray(raw.disabledSources)) {
+    const d = [...new Set(raw.disabledSources.map(String).filter((x) => /^[a-z0-9_]+$/.test(x)))];
+    if (d.length) out.disabledSources = d;
+  }
+  out.region = str(raw.region);
   for (const k of Object.keys(out) as (keyof Settings)[]) if (out[k] === undefined) delete out[k];
   return out;
 }

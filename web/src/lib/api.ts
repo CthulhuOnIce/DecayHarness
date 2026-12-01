@@ -1,3 +1,4 @@
+import type { SourceInfo } from "$core/lookups";
 import type { CheckReport } from "$core/checks";
 import type { Diagnostic } from "$core/graph";
 import type {
@@ -81,6 +82,23 @@ export interface BatchDraft {
   brief: string;
   subject?: Subject;
   seeded: boolean;
+}
+
+export interface SourceStatus extends SourceInfo {
+  enabled: boolean;
+  keySet?: boolean;
+}
+
+export interface LookupResult {
+  source: string;
+  title: string;
+  query: string;
+  items: { title: string; date?: string; url?: string; image?: string; license?: string; author?: string; text?: string; distance?: number; libraryId?: string }[];
+  notes: string[];
+  error?: string;
+  refused?: boolean;
+  markdown: string;
+  ms: number;
 }
 
 export interface BatchGroup {
@@ -170,6 +188,8 @@ export const api = {
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
   models: (refresh = false) => call<ModelCatalog>(`/models${refresh ? "?refresh=1" : ""}`),
+  sources: () => call<SourceStatus[]>("/sources"),
+  lookup: (b: { source: string; runId?: string; save?: boolean } & Record<string, unknown>) => call<LookupResult>("/lookup", { method: "POST", json: b }),
   settings: () => call<Settings>("/settings"),
   updateSettings: (s: Record<string, unknown>) => call<Settings>("/settings", { method: "PUT", json: s }),
   deleteRun: (id: string, files = false) => call<{ ok: boolean; folderKept: string | null }>(`/runs/${id}${files ? "?files=1" : ""}`, { method: "DELETE" }),

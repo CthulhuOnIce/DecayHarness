@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Diagnostic } from "$core/graph";
   import { INCLUDE, STAGE_ID } from "$core/schema";
+  import { COMMON_PARAMS, SOURCE_CATALOG, sourceInfo } from "$core/lookups";
   import { type GPipeline, type GStage, loopBodyOf, outcomeColor, primary } from "../lib/graph-model";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
@@ -60,6 +61,8 @@
     if (t !== "loop" && t !== "agent") for (const f of ["briefs_for", "model", "variant"]) if (f in r) onfield(f, undefined);
     if (t === "command" && !r.run) onfield("run", "python validate.py ${bundle}");
     if (t !== "check") for (const f of ["rules", "fail_on"]) if (f in r) onfield(f, undefined);
+    if (t !== "lookup") for (const f of ["source", "args", "each"]) if (f in r) onfield(f, undefined);
+    if (t === "lookup" && !r.source) onfield("source", "indiana_aerials");
     if (t === "agent" && !r.prompt) onfield("prompt", "Describe what this agent should do.\n");
     if (t === "end") onfield("on", undefined);
   }
@@ -98,6 +101,7 @@
       <select value={stage.type} onchange={(e) => setType(e.currentTarget.value)}>
         <option value="agent">Agent</option>
         <option value="check">Bundle check</option>
+        <option value="lookup">Lookup (no agent)</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
         <option value="loop">Loop (one item at a time)</option>
@@ -258,6 +262,50 @@
         <input type="text" class="code" value={r.run ?? ""} onchange={(e) => onfield("run", e.currentTarget.value)} />
         <span class="hint">Runs through the shell in the article folder. Exit 0 = pass. ${"{bundle}"} and ${"{images}"} are the files' paths.</span>
       {/if}
+    </label>
+  {:else if stage.type === "lookup"}
+    {@const info = sourceInfo(String(r.source ?? ""))}
+    {@const args = (r.args ?? {}) as Record<string, unknown>}
+    <p class="small muted loop-help">Looks something up with no agent. What it finds goes into DOSSIER.md, the conversation and the source library, for the agents after it. Routes: <b>found</b>, <b>empty</b>, <b>error</b>.</p>
+    <div class="grid2">
+      <label class="field">Source
+        <select value={r.source ?? ""} onchange={(e) => onfield("source", e.currentTarget.value)}>
+          {#each SOURCE_CATALOG as s (s.id)}<option value={s.id}>{s.title}</option>{/each}
+        </select>
+      </label>
+      <label class="field">For
+        <select value={r.each ?? "subject"} onchange={(e) => onfield("each", e.currentTarget.value === "subject" ? undefined : e.currentTarget.value)}>
+          <option value="subject">Each subject of the run</option>
+          <option value="run">The run, once</option>
+        </select>
+      </label>
+    </div>
+    {#if info}
+      <p class="small muted">
+        {info.description}
+        Needs {info.needs.map((n) => (n === "place" ? "a place" : "words")).join(" or ")}{info.coverage ? `; covers ${info.coverage}` : ""}.{#if info.key} Needs a {info.key} key (Settings › Sources).{/if}
+      </p>
+    {/if}
+    <label class="field">
+      Arguments <span class="hint">one per line, name = value; left out, the subject's name and place are used</span>
+      <textarea
+        class="code"
+        rows="4"
+        value={Object.entries(args).map(([k, v]) => `${k} = ${v}`).join("\n")}
+        placeholder={"from = 1950\nradius = 100\nq = \"${subject.name}\" ${region}"}
+        onchange={(e) => {
+          const next: Record<string, string | number | boolean> = {};
+          for (const line of e.currentTarget.value.split("\n")) {
+            const m = /^\s*([A-Za-z_][\w]*)\s*[=:]\s*(.*?)\s*$/.exec(line);
+            if (!m || m[2] === "") continue;
+            next[m[1]!] = /^-?\d+(\.\d+)?$/.test(m[2]!) ? Number(m[2]) : m[2] === "true" ? true : m[2] === "false" ? false : m[2]!;
+          }
+          onfield("args", Object.keys(next).length ? next : undefined);
+        }}
+      ></textarea>
+      <span class="hint">
+        {Object.keys({ ...COMMON_PARAMS, ...(info?.params ?? {}) }).join(", ")}. Variables: ${"{subject.name}"}, ${"{subject.address}"}, ${"{subject.kind}"}, ${"{run.title}"}, ${"{region}"}, ${"{region.city}"}, ${"{region.state}"} (Settings › Sources).
+      </span>
     </label>
   {:else if stage.type === "check"}
     {@const rules = (r.rules ?? {}) as Record<string, any>}

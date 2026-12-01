@@ -21,6 +21,7 @@ import {
   type CommandStage,
   type GateStage,
   type LoopStage,
+  type LookupStage,
   type Pipeline,
   expandVars,
   permissionRules,
@@ -36,11 +37,12 @@ import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } fr
 import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
-import { IMAGES_FILE, BUNDLE_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
+import { IMAGES_FILE, BUNDLE_FILE, DOSSIER_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
 import { type Place, buildPlace, formatPlace } from "../core/place";
 import { SettingsStore } from "./settings";
 import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
+import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
@@ -209,6 +211,8 @@ export class Engine {
   readonly cache: HttpCache;
   /** Every source any article cited, preloaded or fetched, searchable. */
   readonly library: Library;
+  /** The sources DecayHarness looks things up in (aerial photos, records, newspapers…). */
+  readonly lookups: Lookups;
   private siteFetch: typeof fetch;
 
   constructor(private opts: EngineOptions) {
@@ -220,6 +224,13 @@ export class Engine {
     this.cache = new HttpCache(this.store.db, () => this.http, () => this.settings.get().cacheTtlHours ?? {});
     this.library = new Library(this.store.db);
     this.siteFetch = this.cache.fetcher("site");
+    this.lookups = new Lookups({
+      cache: this.cache,
+      library: this.library,
+      settings: this.settings,
+      placeOf: (run) => this.placeFor(run),
+      bundleOf: (run) => (run.workspace ? this.articleFiles(run).bundle : JSON.stringify(run.meta?.seed ?? {})),
+    });
   }
 
   async start(): Promise<void> {
@@ -639,6 +650,7 @@ export class Engine {
     if (name === "sources") return this.searchSourcesTool(String(args.query ?? args.q ?? ""), args.kind ? String(args.kind) : undefined);
     if (name === "source") return this.readSourceTool(String(args.id ?? ""), Number(args.offset ?? 0));
     if (name === "fetch") return this.fetchTool(run, String(args.url ?? ""), Number(args.offset ?? 0), args.refresh === true);
+    if (name === "lookup") return this.lookupTool(run, args);
 
     const l = this.live.get(runId);
     if (!l?.activeStage) return "No DecayHarness stage is waiting on this tool right now.";
@@ -929,6 +941,8 @@ export class Engine {
           return await this.runGate(run, stageId, stage, visit, l);
         case "loop":
           return await this.runLoop(run, p, stageId, stage, l);
+        case "lookup":
+          return await this.runLookupStage(run, p, stageId, stage, visit, l);
         default:
           throw new Error(`cannot execute ${stage.type} stage`);
       }
@@ -1653,6 +1667,64 @@ export class Engine {
     }
   }
 
+  /** decay_lookup: an agent looks something up; the results also go into the dossier. */
+  private async lookupTool(run: Run, args: Record<string, unknown>): Promise<string> {
+    const { source, ...rest } = args;
+    if (!source) return `Give \`source\`: one of ${this.lookups.catalog().filter((x) => x.enabled).map((x) => x.id).join(", ")}.`;
+    const res = await this.lookups.run(String(source), rest, run);
+    if (res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
+    return res.markdown + (res.items.length && run.workspace ? `\n\n(Also added to ${DOSSIER_FILE}.)` : "");
+  }
+
+  /**
+   * A lookup stage: the source, for each subject (or once), with no agent.
+   * found: something came back; empty: nothing did; error: every lookup failed.
+   */
+  private async runLookupStage(run: Run, p: Pipeline, stageId: string, stage: LookupStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const region = this.settings.get().region;
+    const results: LookupOutcome[] = [];
+    for (let i = 0; i < subjects.length; i++) {
+      const subject = subjects[i];
+      const vars: Record<string, string | undefined> = {
+        ...p.vars,
+        "run.title": run.title,
+        region,
+        // "Gary, Indiana" → Gary, Indiana.
+        "region.city": region?.split(",")[0]?.trim(),
+        "region.state": region?.split(",")[1]?.trim(),
+        "subject.name": subject?.name ?? run.title,
+        "subject.kind": subject?.kind,
+        "subject.address": subject?.address,
+        "subject.notes": subject?.notes,
+      };
+      const args = expandArgs(stage.args, vars);
+      this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}${subjects.length > 1 ? ` · ${subject?.name}` : ""}`, `Looking up ${JSON.stringify(args)} in ${stage.source}`);
+      const res = await this.lookups.run(stage.source, args, run, { subject, subjectIndex: i });
+      results.push(res);
+      this.emitActivity(run.id, stageId, null, "output", null, `${res.markdown}\n\n(${(res.ms / 1000).toFixed(1)} s)`);
+      if (res.items.length) this.lookups.dossier(run, `${title}${subjects.length > 1 && subject ? ` · ${subject.name}` : ""}`, res.markdown);
+    }
+    const found = results.reduce((n, r) => n + r.items.length, 0);
+    const failed = results.filter((r) => r.error);
+    const outcome = found ? "found" : failed.length === results.length ? "error" : "empty";
+    const body = results
+      .map((r, i) => (subjects.length > 1 ? `### ${subjects[i]?.name}\n\n` : "") + r.markdown)
+      .join("\n\n---\n\n");
+    this.log(run.id, {
+      kind: "lookup",
+      stage: stageId,
+      visit: visit.n,
+      author: title,
+      outcome,
+      body: truncateMiddle(body, 24_000) + (found ? `\n\n(In ${DOSSIER_FILE}, with everything else looked up for this article.)` : ""),
+      data: { source: stage.source, found, failed: failed.length, ms: results.reduce((n, r) => n + r.ms, 0) },
+    });
+    return outcome;
+  }
+
   private async runCheckStage(run: Run, p: Pipeline, stageId: string, stage: CheckStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}`, `Checking ${BUNDLE_FILE} and ${IMAGES_FILE}`);
@@ -2258,7 +2330,8 @@ export class Engine {
 
   updateSettings(patch: Partial<Record<keyof Settings, unknown>>): Settings {
     const before = this.settings.get();
-    const settings = this.settings.update(patch);
+    this.settings.update(patch);
+    const settings = this.settings.public();
     this.bus.emit({ type: "settings", settings });
     if (settings.decaynetUrl !== before.decaynetUrl) this.vocab = null;
     if ((settings.maxConcurrent ?? DEFAULT_CONCURRENCY) > (before.maxConcurrent ?? DEFAULT_CONCURRENCY)) void this.pump();

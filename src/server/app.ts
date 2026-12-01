@@ -125,7 +125,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
 
   // models, settings, vocabulary ------------------------------------------
   api.get("/models", async (c) => c.json(await engine.models(c.req.query("refresh") === "1")));
-  api.get("/settings", (c) => c.json(engine.settings.get()));
+  api.get("/settings", (c) => c.json(engine.settings.public()));
   api.put("/settings", async (c) => c.json(engine.updateSettings(await c.req.json())));
   api.get("/vocabulary", async (c) => c.json(await engine.vocabulary(c.req.query("refresh") === "1")));
 
@@ -137,6 +137,18 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const rules = { ...CheckRulesSchema.parse(rest), ...(fail_on ? { fail_on: fail_on as Severity } : {}) };
     const report = checkBundle({ bundle: b.bundle, images: b.images ?? "", seed: b.seed, vocabulary: await engine.vocabulary(), rules });
     return c.json({ ...report, bundle: undefined });
+  });
+
+  // sources (lookups) ---------------------------------------------------
+  api.get("/sources", (c) => c.json(engine.lookups.catalog()));
+  /** Run a lookup: for a run (its subject and place), or on its own (q, lat/lon or address). `save` adds it to the run's dossier. */
+  api.post("/lookup", async (c) => {
+    const { source, runId, save, ...args } = await c.req.json<Record<string, unknown>>();
+    const run = runId ? engine.store.getRun(String(runId)) : null;
+    if (runId && !run) return c.json({ error: "run not found" }, 404);
+    const res = await engine.lookups.run(String(source ?? ""), args, run ?? null);
+    if (run && save && res.items.length) engine.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
+    return c.json(res);
   });
 
   // pipelines -----------------------------------------------------------

@@ -84,6 +84,8 @@ function withSubjects(b: ReturnType<typeof asBundle>, subjects: Subject[]) {
 
 export const PLACE_FILE = "PLACE.md";
 export const PLACE_JSON = "place.json";
+/** What lookups found for the article (lookup stages and decay_lookup). */
+export const DOSSIER_FILE = "DOSSIER.md";
 
 /** The reference files agents read (refreshed on every start, so a new vocabulary reaches them). */
 export function writeArticleDocs(dir: string, format: string, vocabulary: string) {

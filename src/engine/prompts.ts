@@ -3,7 +3,8 @@ import { loopBody, loopBriefStages, orderedStages } from "../core/graph";
 import type { AgentStage, LoopStage, Pipeline, Stage } from "../core/schema";
 import { expandVars, stageOutcomes, stagePermissions } from "../core/schema";
 import type { Finding, LogEntry, LoopItem, Run, Visit } from "../core/types";
-import { BUNDLE_FILE, FORMAT_FILE, IMAGES_FILE, VOCAB_FILE, truncateMiddle } from "./article";
+import { BUNDLE_FILE, DOSSIER_FILE, FORMAT_FILE, IMAGES_FILE, VOCAB_FILE, truncateMiddle } from "./article";
+import { sourceInfo } from "../core/lookups";
 
 export const TOOL_NAMES = {
   submit: "decay_submit",
@@ -21,6 +22,7 @@ export const TOOL_NAMES = {
   sources: "decay_sources",
   source: "decay_source",
   fetch: "decay_fetch",
+  lookup: "decay_lookup",
 } as const;
 
 /** The tool that ends a stage for this role. */
@@ -153,6 +155,7 @@ export function composePrompt(i: PromptInput): string {
         `- \`${BUNDLE_FILE}\`: the article, as a Decaynet page bundle (JSON). This is the deliverable: Decaynet imports it as it is.`,
         `- \`${IMAGES_FILE}\`: the article's images, as remote URLs with source, date and description.`,
         `- \`${FORMAT_FILE}\`: how a bundle is written. \`${VOCAB_FILE}\`: the site's ids for kinds, conditions, link types and facts.`,
+        `- \`${DOSSIER_FILE}\` (when there is one): what lookups found for this article: aerial photos by year, records, newspapers, photographs. Candidates, to check and cite.`,
         "There is no code here and nothing to build: the work is research and writing.",
       ].join("\n"),
       `## Your instructions\n\n${expandVars(i.stage.prompt, vars).trim()}`,
@@ -226,6 +229,7 @@ function roleLabel(s: Stage): string {
   }
   if (s.type === "loop") return `loop over ${s.items === "plan" ? "the plan's steps" : `${s.items.length} fixed items`}, one at a time`;
   if (s.type === "check") return "built-in bundle check (vocabulary, citations, dates, research rules)";
+  if (s.type === "lookup") return `lookup in ${sourceInfo(s.source)?.title ?? s.source} (no agent): its results go into ${DOSSIER_FILE} and the conversation`;
   return s.type === "gate" ? "human approval gate" : s.type === "command" ? "command" : `end: run ${s.status === "success" ? "succeeds" : "fails"}`;
 }
 
@@ -362,7 +366,9 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
   parts.push(
     `**Search the library before the web.** \`${TOOL_NAMES.sources}\` searches every source earlier articles used, and every source preloaded for this work, ` +
       `with their saved text: what's there doesn't need finding again. \`${TOOL_NAMES.source}\` reads one. \`${TOOL_NAMES.fetch}\` reads a web page through the shared cache ` +
-      "and keeps it in the library for the next article, so prefer it for pages you'll cite.",
+      "and keeps it in the library for the next article, so prefer it for pages you'll cite. " +
+      `\`${TOOL_NAMES.lookup}\` queries DecayHarness's own sources directly (dated aerial photos of the footprint, Street View dates, photographs, newspapers, Wikipedia, Wikidata, historic surveys, parcel records): ` +
+      "use it before searching the web for any of these, and don't fight a website for something a lookup gives you.",
   );
   if (site)
     parts.push(

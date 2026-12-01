@@ -18,7 +18,7 @@
     if (e.author === "human") return "human";
     if (e.author === "decayharness") return "decayharness";
     const s = stageOf(e.stage);
-    if (s?.type === "command" || s?.type === "check") return "command";
+    if (s?.type === "command" || s?.type === "check" || s?.type === "lookup") return "command";
     if (s?.role === "reviewer") return "reviewer";
     if (s?.role === "planner") return "planner";
     if (s?.role === "researcher") return "researcher";
@@ -35,6 +35,7 @@
       comment: e.data?.forced ? "forced an outcome" : "commented",
       plan: e.visit && e.visit > 1 ? "revised the plan" : "proposed a plan",
       research: "answered the question",
+      lookup: e.outcome === "found" ? "looked it up" : e.outcome === "empty" ? "looked it up, and found nothing" : "couldn't look it up",
       question: "paused to ask you",
       answer: "answered",
     })[e.kind as string] ?? e.kind;

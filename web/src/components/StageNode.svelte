@@ -26,7 +26,7 @@
   let { data, selected }: { data: StageNodeData; selected?: boolean; [key: string]: unknown } = $props();
   const s = $derived(data.stage);
   const icon = $derived(
-    s.type === "command" ? "terminal" : s.type === "gate" ? "gate" : s.type === "loop" ? "repeat" : s.type === "end" ? "flag" : s.role === "reviewer" ? "eye" : s.role === "planner" ? "plan" : s.role === "researcher" ? "search" : "bot",
+    s.type === "command" ? "terminal" : s.type === "lookup" ? "search" : s.type === "gate" ? "gate" : s.type === "loop" ? "repeat" : s.type === "end" ? "flag" : s.role === "reviewer" ? "eye" : s.role === "planner" ? "plan" : s.role === "researcher" ? "search" : "bot",
   );
   const kind = $derived(s.type === "agent" ? (s.role ?? "worker") : s.type);
   const HEADER = 62;
@@ -67,6 +67,7 @@
     {#if s.context === "fresh"}<span class="tag">fresh</span>{/if}
     {#if s.model}<span class="tag model" title={s.model}>{s.model.split("/").pop()}</span>{/if}
     {#if s.type === "end"}<span class="tag {s.status === 'failure' ? 'bad' : 'good'}">{s.status ?? "success"}</span>{/if}
+    {#if s.type === "lookup" && s.run}<span class="tag" title="The source it looks things up in">{s.run}</span>{/if}
     {#if s.type === "loop"}<span class="tag loopy">{s.loopItems === "plan" ? "plan steps" : `${s.loopItems} items`}</span>{/if}
     {#if s.type === "loop" && s.raw.item_briefs === "agent"}<span class="tag loopy" title="A briefing agent writes each item's instructions">briefing agent</span>{/if}
     {#if s.inLoop}<span class="tag loopy" title="Runs once per item of {s.inLoop}">↻ {s.inLoop}</span>{/if}
@@ -143,6 +144,10 @@
   .planner .ico {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  .lookup .ico {
+    background: color-mix(in srgb, var(--info) 18%, transparent);
+    color: var(--info);
   }
   .command .ico {
     background: var(--bg-sunk);

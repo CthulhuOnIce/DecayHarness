@@ -44,6 +44,16 @@ writes **wiki articles**: each run produces one Decaynet page bundle
   searchable (full text). Agents search it before the web (`decay_sources`),
   so nothing is researched twice; preload URLs, transcriptions or an export's
   sources, and hand a source pack to an article or a whole batch.
+- **Sources DecayHarness queries itself.** Dated aerial photos of the
+  footprint (IndianaMap and NAIP, every year flown), Street View dates,
+  photographs (Wikimedia Commons, Flickr), Library of Congress newspapers,
+  the Internet Archive, Wikipedia, Wikidata, Indiana's historic structures
+  survey, Indiana Landmarks' Gary Black Heritage survey and Lake County's
+  assessor parcels, each through its own API. A **lookup stage** runs one
+  with no agent, so research can range from fully agentic to fully
+  procedural with the AI only writing; agents use the same sources with
+  `decay_lookup` instead of fighting websites. Results go into the
+  article's `DOSSIER.md`, the conversation and the library.
 - **A shared cache.** Every request to the Decaynet site and every page read
   with `decay_fetch` is kept on disk and shared by all runs, with freshness
   per kind, stats, and clearing (all, a kind, expired, older than, by URL).
@@ -201,6 +211,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **Group of articles** (`group`) | loop over the run's subjects (writer → page reviewer, one shared writer) → check → group reviewer |
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
+| **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Wikidata, newspapers, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
 stage's `max_visits`, it waits for a person (*Needs a person*: approve it, or
@@ -297,6 +308,55 @@ or everything; set how long each kind stays fresh (0 turns it off). The same
 controls are in the API (`GET /api/cache`, `POST /api/cache/clear`) and the
 MCP server.
 
+## Sources and lookups
+
+DecayHarness queries these itself, through each service's API and the shared
+cache (Settings › Sources lists them, with a switch and a **Test** button
+each):
+
+| Source (`id`) | Gives | Needs |
+|---|---|---|
+| Indiana aerial photos (`indiana_aerials`) | every year of IndianaMap orthophotography over the place (statewide 2005, 2013, 2018, 2023…; Lake Michigan rim 2016–2019), cropped to the footprint | a place, in Indiana |
+| NAIP aerial photos (`naip`) | USDA NAIP over the place, one per flight (2012–2025 in Gary), cropped | a place |
+| Google Street View (`streetview`) | the nearest capture's date and a link facing the subject (cite and link only) | a place; a Google key |
+| Wikimedia Commons (`commons`) | photos near the place or matching words, with date, author, licence | a place or words |
+| Flickr (`flickr`) | Creative Commons and public-domain photos near the place or matching words | a Flickr key |
+| Newspapers (`loc_newspapers`) | Chronicling America pages matching words, with the OCR around the match (`state` narrows it) | words; slow |
+| Internet Archive (`internet_archive`) | catalogue records matching words (books, directories, films) | words |
+| Wikipedia (`wikipedia`) | articles matching words or near the place, with their lead | a place or words |
+| Wikidata (`wikidata`) | structured facts: opening, closure, demolition, architect, address, coordinates | words |
+| SHAARD (`shaard`) | Indiana Historic Sites and Structures Survey entries near the place or by name, with their rating (including *Demolished*) | a place or words, in Indiana |
+| Gary Black Heritage survey (`gary_heritage_survey`) | Indiana Landmarks' survey: names, construction and demolition dates, descriptions, histories and their sources | a place or words, in Gary |
+| Lake County parcels (`lake_county_parcels`) | the parcel: number, property class, legal description (subdivision and block), assessor and recorder links; owners only if asked | a place, in Lake County |
+| Geocoder (`geocode`) | where an address is: Indiana's statewide geocoder, then the US Census | an address |
+
+A lookup gets its place from the subject: its page's footprint, the run's
+place, or its address (geocoded, with *Where the subjects are* from Settings
+added when the address doesn't name a town). Words default to the subject's
+name. A lookup stage's `args` can use `${subject.name}`, `${subject.address}`,
+`${subject.kind}`, `${run.title}`, `${region}`, `${region.city}` and
+`${region.state}`:
+
+```yaml
+  newspapers:
+    type: lookup
+    source: loc_newspapers
+    args: { q: '"${subject.name}" ${region.city}', state: "${region.state}", from: 1906, to: 1963 }
+    each: subject            # or run: once
+    on: { found: write, empty: research, error: write }
+```
+
+Every result is a candidate: a name search finds every Palace Theater. The
+dossier says so, and writers are told to use only what's about their subject.
+Keys (Google, Flickr) are entered in Settings › Sources, kept on the server,
+shown to the browser only as *set*, never sent to agents, and stripped from
+cached URLs. Some services rate-limit busy networks (Wikimedia answers
+HTTP 429); the lookup says so and the pipeline moves on. A Gary demolition
+list was looked for and isn't published anywhere queryable.
+
+The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
+MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
+
 ## DecayHarness as an MCP server
 
 For Claude Desktop, Claude Code or another agent: `POST /mcp` speaks MCP
@@ -321,6 +381,7 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 | `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it |
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
 | `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
+| `list_sources`, `lookup` | the sources DecayHarness queries itself (for a run, its subject and place, and its dossier) |
 | `cache_stats`, `clear_cache`, `set_cache_ttl` | the cache |
 | `search_site`, `read_site_page`, `nearby` | the Decaynet site, read-only |
 
@@ -340,6 +401,7 @@ The exact wording is in `src/engine/prompts.ts`.
 | `decay_plan`, `decay_answer`, `decay_brief`, `decay_ask`, `decay_log` | as in Gauntlet |
 | `decay_check` | the pipeline's checks on the files as they are |
 | `decay_sources`, `decay_source`, `decay_fetch` | the source library and the cache |
+| `decay_lookup` | DecayHarness's own sources: aerial photos, Street View, photographs, newspapers, Wikipedia, Wikidata, surveys, parcels |
 | `decay_vocabulary` | the site's ids, verbs, link-type kinds and fact units |
 | `decay_search`, `decay_page`, `decay_nearby` | the Decaynet site, read-only |
 
@@ -371,7 +433,8 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
-`GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`, and the
+`GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`,
+`GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 
 ## Architecture
@@ -380,7 +443,8 @@ MCP endpoint `POST /mcp`.
 src/core/     browser-safe: pipeline schema, YAML, graph checks; bundles, fuzzy dates,
               vocabulary, checks, images file, geometry, place context, batch inputs
 src/engine/   run state machine, scheduler (runs at once), article folders, revisions,
-              batches, exports, prompts, the source library (FTS5), the HTTP cache, SQLite store
+              batches, exports, prompts, the source library (FTS5), the HTTP cache, SQLite store,
+              lookups and src/engine/sources (one module per kind of source)
 src/backends/ OpenCode 2.x and the mock
 src/server/   Hono API, SSE, the agents' MCP endpoint (decay_* tools), the control MCP server
 web/          Svelte 5 UI: article renderer, Leaflet map, editors
@@ -390,7 +454,7 @@ guides/       the bundle format card, the per-kind rules and the research guides
 ## Development
 
 ```sh
-bun test                       # engine, checks, bundles, batches, grouping, questions, the fake site
+bun test                       # engine, checks, bundles, batches, grouping, questions, lookups, the fake site
 bun run typecheck              # tsc + svelte-check
 bun run dev                    # server with --watch
 bun run dev:web                # Vite on :5173, proxied to :7319

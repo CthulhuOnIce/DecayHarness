@@ -55,26 +55,31 @@ export class HttpCache {
     return t === undefined || t === null || !Number.isFinite(t) || t < 0 ? DEFAULT_TTL_HOURS[kind] : t;
   }
 
-  async get(url: string, kind: CacheKind, opts: { refresh?: boolean; timeoutMs?: number; headers?: Record<string, string> } = {}): Promise<CachedResponse> {
-    const key = `${kind}|${url}`;
+  /**
+   * `cacheUrl`: what the entry is kept (and listed) under, when the URL holds
+   * something that mustn't be stored, such as an API key.
+   */
+  async get(url: string, kind: CacheKind, opts: { refresh?: boolean; timeoutMs?: number; headers?: Record<string, string>; cacheUrl?: string } = {}): Promise<CachedResponse> {
+    const shown = opts.cacheUrl ?? url;
+    const key = `${kind}|${shown}`;
     const ttl = this.ttlHours(kind) * 3_600_000;
     if (!opts.refresh && ttl > 0) {
       const row = this.db.query("SELECT * FROM cache WHERE key = ?").get(key) as Record<string, any> | null;
       if (row && Date.now() - row.fetched < ttl) {
         this.db.query("UPDATE cache SET hits = hits + 1 WHERE key = ?").run(key);
-        return { url, status: row.status, contentType: row.content_type, body: row.body, fromCache: true, fetched: row.fetched };
+        return { url: shown, status: row.status, contentType: row.content_type, body: row.body, fromCache: true, fetched: row.fetched };
       }
     }
     const res = await this.http()(url, { signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000), headers: { "user-agent": "DecayHarness (research agent; read-only)", ...opts.headers } });
     const body = await res.text();
-    const out: CachedResponse = { url, status: res.status, contentType: res.headers.get("content-type"), body, fromCache: false, fetched: Date.now() };
+    const out: CachedResponse = { url: shown, status: res.status, contentType: res.headers.get("content-type"), body, fromCache: false, fetched: Date.now() };
     if (res.ok && ttl > 0 && body.length <= MAX_BODY) {
       this.db
         .query(
           `INSERT INTO cache (key, kind, url, status, content_type, body, bytes, fetched, hits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(key) DO UPDATE SET status = excluded.status, content_type = excluded.content_type, body = excluded.body, bytes = excluded.bytes, fetched = excluded.fetched`,
         )
-        .run(key, kind, url, res.status, out.contentType, body, body.length, out.fetched);
+        .run(key, kind, shown, res.status, out.contentType, body, body.length, out.fetched);
     }
     return out;
   }
