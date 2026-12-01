@@ -324,6 +324,7 @@ each):
 | Flickr (`flickr`) | Creative Commons and public-domain photos near the place or matching words | a Flickr key |
 | Sanborn maps (`sanborn`) | the Library of Congress's Sanborn atlases of the town (Gary: 13 editions, 1907–1951) with volume, sheet count and street-index links; with `sheet`, that sheet in every edition | a town (from the address or *Where the subjects are*) |
 | Library of Congress (`loc`) | the catalogue beyond newspapers: photographs (`format: photo`; Camilo Vergara's dated Gary photos), maps, HABS drawings and histories (`format: habs`), manuscripts, books | words |
+| Google web search (`google_search`) | Google's results with snippets, for what no other source holds (`site`, `exact`, `page`); read a result with `decay_fetch` | words; a Custom Search API key and a Programmable Search Engine ID. Google closed this API to new customers and ends it on 1 January 2027 |
 | Newspapers (`loc_newspapers`) | Chronicling America pages matching words, with the OCR around the match (`state` narrows it) | words; slow |
 | Internet Archive (`internet_archive`) | catalogue records matching words (books, directories, films) | words |
 | Wikipedia (`wikipedia`) | articles matching words or near the place, with their lead | a place or words |
@@ -351,7 +352,7 @@ name. A lookup stage's `args` can use `${subject.name}`, `${subject.address}`,
 
 Every result is a candidate: a name search finds every Palace Theater. The
 dossier says so, and writers are told to use only what's about their subject.
-Keys (Google, Flickr) are entered in Settings › Sources, kept on the server,
+Keys (Google Maps, Google Custom Search and its engine ID, Flickr) are entered in Settings › Sources, kept on the server,
 shown to the browser only as *set*, never sent to agents, and stripped from
 cached URLs. Some services rate-limit busy networks (Wikimedia answers
 HTTP 429); the lookup says so and the pipeline moves on. A Gary demolition

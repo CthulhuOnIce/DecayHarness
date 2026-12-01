@@ -81,6 +81,22 @@ function fakeWeb() {
         },
       });
     }
+    if (h === "www.googleapis.com" && p === "/customsearch/v1") {
+      if (sp.get("key") !== "GSKEY") return json({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }, 400);
+      if (sp.get("cx") === "closed") return json({ error: { code: 403, message: "This project does not have the access to Custom Search JSON API.", status: "PERMISSION_DENIED" } }, 403);
+      return json({
+        searchInformation: { totalResults: "1234" },
+        items: [
+          {
+            title: "Palace Theater - <b>Gary</b>, Indiana",
+            link: "https://historicgary.example/palace",
+            displayLink: "historicgary.example",
+            snippet: "The <b>Palace</b> opened in 1925 and closed in 1972.",
+            pagemap: { metatags: [{ "article:published_time": "2019-03-02T10:00:00Z" }] },
+          },
+        ],
+      });
+    }
     if (h === "api.flickr.com") return json({ stat: "fail", code: 100, message: "Invalid API Key (Key has invalid format)" });
     if (h === "www.loc.gov" && p.startsWith("/collections/sanborn-maps"))
       return json({
@@ -317,6 +333,29 @@ describe("Sanborn maps and the Library of Congress", () => {
     expect(both).toContain("Aerial photograph, 2005");
     expect(both).toContain("Palace Theatre (SHAARD 089-232-08078)");
     expect(await engine.lookupTool(null, { sources: ["wikidata", "internet_archive"], q: "Palace Theater Gary" })).toContain("polksgarycitydir1925");
+  });
+});
+
+describe("Google web search", () => {
+  test("results with snippets; both settings needed; the key kept out of the cache; Google's refusals explained", async () => {
+    const web = fakeWeb();
+    const { engine } = await setup(NOOP, new MockBackend(), { fetch: web.fetchFn });
+    expect(await engine.lookups.run("google", { q: "Palace Theater Gary" }, null)).toMatchObject({ source: "google_search", refused: true, error: "needs a Google Custom Search API key and a Programmable Search Engine ID (Settings › Sources)" });
+    engine.updateSettings({ sourceKeys: { google_search: "GSKEY", google_cx: "engine1" } });
+    expect(engine.lookups.catalog().find((s) => s.id === "google_search")).toMatchObject({ keySet: true });
+    const r = await engine.lookups.run("web search", { q: "Palace Theater Gary", site: "historicgary.example", limit: 5 }, null);
+    expect(r.items).toEqual([
+      expect.objectContaining({ title: "Palace Theater - Gary, Indiana", url: "https://historicgary.example/palace", date: "2019-03-02", publisher: "historicgary.example", text: "The Palace opened in 1925 and closed in 1972.", kind: "website" }),
+    ]);
+    expect(r.query).toBe('Google results for "Palace Theater Gary" on historicgary.example');
+    const call = web.calls.find((c) => c.url.includes("customsearch"))!.url;
+    expect(call).toContain("siteSearch=historicgary.example");
+    expect(call).toContain("num=5");
+    expect(JSON.stringify(engine.cache.list({ limit: 500 }))).not.toContain("GSKEY");
+    engine.updateSettings({ sourceKeys: { google_cx: "closed" } });
+    expect((await engine.lookups.run("google_search", { q: "x" }, null)).error).toContain("closed to new customers and ends on 1 January 2027");
+    const app = createApp(engine, { version: "t", trustAll: true });
+    expect(((await (await app.request("/api/settings")).json()) as { sourceKeys: unknown }).sourceKeys).toEqual({ google_search: true, google_cx: true });
   });
 });
 

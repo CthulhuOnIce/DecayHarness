@@ -39,6 +39,7 @@ export const stripHtml = (s: unknown) =>
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?)])/g, "$1")
     .trim();
 
 export const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);

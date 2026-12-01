@@ -343,7 +343,7 @@ export interface Settings {
    * Keys for sources that need one (Settings › Sources). Kept on the server:
    * the API and the browser only ever see `true` for a key that is set.
    */
-  sourceKeys?: { google?: string | true; flickr?: string | true };
+  sourceKeys?: { google?: string | true; flickr?: string | true; google_search?: string | true; google_cx?: string | true };
   /** Sources turned off: lookups and decay_lookup refuse them. */
   disabledSources?: string[];
   /** Where the subjects are, e.g. "Gary, Indiana": added to addresses that don't say, and offered to lookups as ${region}. */

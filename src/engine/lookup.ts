@@ -59,7 +59,7 @@ export class Lookups {
     return SOURCE_CATALOG.map((info) => ({
       ...info,
       enabled: !s.disabledSources?.includes(info.id),
-      ...(info.key ? { keySet: !!this.deps.settings.key(info.key) } : {}),
+      ...(info.key ? { keySet: [info.key, ...(info.alsoNeeds ?? [])].every((k) => !!this.deps.settings.key(k)) } : {}),
     }));
   }
 

@@ -10,7 +10,7 @@
 
   let sources = $state<SourceStatus[]>([]);
   let region = $state("");
-  let keyDraft = $state<Record<SourceKey, string>>({ google: "", flickr: "" });
+  let keyDraft = $state<Record<SourceKey, string>>({ google: "", flickr: "", google_search: "", google_cx: "" });
   let testAt = $state("791 Broadway");
   let testWords = $state("Palace Theater");
   let results = $state<Record<string, LookupResult | "running">>({});
@@ -103,7 +103,7 @@
           <div class="grow">
             <b>{s.title}</b>
             <span class="small muted">· <code>{s.id}</code>{s.coverage ? ` · ${s.coverage}` : ""}</span>
-            {#if s.key}<span class="badge {s.keySet ? 'succeeded' : 'paused'}">{s.keySet ? "key set" : `needs a ${s.key} key`}</span>{/if}
+            {#if s.key}<span class="badge {s.keySet ? 'succeeded' : 'paused'}">{s.keySet ? "key set" : `needs: ${[s.key, ...(s.alsoNeeds ?? [])].map((k) => SOURCE_KEYS[k].title).join(", ")}`}</span>{/if}
             <div class="small muted">{s.description}</div>
             <div class="small muted">{s.license}</div>
           </div>

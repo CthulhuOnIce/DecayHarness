@@ -1,5 +1,6 @@
 /** Server-wide defaults persisted as JSON in the data directory. */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { SOURCE_KEY_NAMES, type SourceKey } from "../core/lookups";
 import type { Settings } from "../core/types";
 
 export class SettingsStore {
@@ -28,7 +29,7 @@ export class SettingsStore {
   }
 
   /** A source key's value. */
-  key(name: "google" | "flickr"): string | undefined {
+  key(name: SourceKey): string | undefined {
     const v = this.value.sourceKeys?.[name];
     return typeof v === "string" ? v : undefined;
   }
@@ -85,8 +86,8 @@ function clean(raw: Record<string, unknown>): Settings {
     if (Object.keys(t).length) out.cacheTtlHours = t;
   }
   if (raw.sourceKeys && typeof raw.sourceKeys === "object") {
-    const k: { google?: string; flickr?: string } = {};
-    for (const name of ["google", "flickr"] as const) {
+    const k: Partial<Record<SourceKey, string>> = {};
+    for (const name of SOURCE_KEY_NAMES) {
       const v = str((raw.sourceKeys as Record<string, unknown>)[name]);
       if (v) {
         if (/\s/.test(v) || v.length > 200) throw new Error(`the ${name} key doesn't look like a key`);
