@@ -2,7 +2,8 @@
   import type { BatchDetail, RunListItem } from "$core/types";
   import { onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
-  import { api } from "../lib/api";
+  import RecoverPanel from "../components/RecoverPanel.svelte";
+  import { type RecoverOptions, api } from "../lib/api";
   import { ago, usd } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { router } from "../lib/router.svelte";
@@ -27,7 +28,11 @@
     void load();
     const off = live.subscribe((e) => {
       if (!d) return;
-      if (e.type === "run" && e.run.batchId === id) {
+      if ((e.type === "run" && e.run.batchId !== id) || e.type === "run-deleted") {
+        // It left the batch (re-run, collected elsewhere) or was deleted.
+        const gone = e.type === "run" ? e.run.id : e.id;
+        if (d.runs.some((r) => r.id === gone)) d.runs = d.runs.filter((r) => r.id !== gone);
+      } else if (e.type === "run" && e.run.batchId === id) {
         const i = d.runs.findIndex((r) => r.id === e.run.id);
         const light = { ...e.run, meta: e.run.meta ? { ...e.run.meta, seed: undefined } : null } as RunListItem;
         if (i >= 0) d.runs[i] = light;
@@ -55,6 +60,29 @@
     const name = prompt("Batch name", d?.batch.name);
     if (name?.trim()) await attempt(() => api.updateBatch(id, { name: name.trim() }));
   }
+  let recover = $state(false);
+  let busy = $state(false);
+  const stoppedIds = $derived(runs.filter((r) => r.status === "failed" || r.status === "cancelled").map((r) => r.id));
+  async function recoverFailed(action: "retry" | "rerun" | "model", opts: RecoverOptions) {
+    busy = true;
+    const ok =
+      action === "model"
+        ? await attempt(async () => {
+            const res = await api.bulk(stoppedIds, "model", opts);
+            if (res.errors.length) throw new Error(res.errors.map((e) => `${e.title}: ${e.error}`).join("; "));
+            return res;
+          }, "Model switched.")
+        : await attempt(() => api.batchAction(id, action, opts), action === "rerun" ? "Re-running." : "Retrying.");
+    busy = false;
+    if (ok) recover = false;
+  }
+  async function deleteFailed() {
+    const n = stoppedIds.length;
+    if (!confirm(`Delete the ${n} failed or cancelled run${n === 1 ? "" : "s"} of this batch?`)) return;
+    const files = confirm("Also delete their article folders?\n\nOK deletes the folders too; Cancel keeps them.");
+    await attempt(() => api.deleteStopped(id, files), "Deleted.");
+  }
+
   async function remove() {
     if (!confirm("Delete this batch? Its runs stay, outside any batch.")) return;
     if (await attempt(() => api.deleteBatch(id), "Batch deleted.")) router.go("/batches");
@@ -84,7 +112,11 @@
         <button class="btn primary sm" onclick={() => attempt(() => api.batchAction(id, "start"), "Queued for free slots.")}><Icon name="play" size={14} /> Start {queuedIdle} queued</button>
       {/if}
       {#if failed}
-        <button class="btn sm" onclick={() => attempt(() => api.batchAction(id, "rerun"), "Re-running.")}><Icon name="repeat" size={14} /> Re-run {failed} failed</button>
+        <button class="btn sm" disabled={busy} onclick={() => attempt(() => api.batchAction(id, "retry"), "Retrying.")} title="Pick each failed or cancelled run up where it stopped, keeping its article">
+          <Icon name="play" size={14} /> Retry {failed} failed
+        </button>
+        <button class="btn sm" disabled={busy} onclick={() => (recover = !recover)} title="On another model, from the start, or as fresh runs"><Icon name="bot" size={14} /> Model & more…</button>
+        <button class="btn sm ghost danger" disabled={busy} onclick={deleteFailed} title="Delete the failed and cancelled runs"><Icon name="trash" size={14} /> Delete failed</button>
       {/if}
       {#if unfinished}
         <button class="btn sm ghost danger" onclick={() => confirm(`Cancel the ${unfinished} unfinished run${unfinished === 1 ? "" : "s"}?`) && attempt(() => api.batchAction(id, "cancel"), "Cancelled.")}>
@@ -93,6 +125,12 @@
       {/if}
       {#if d.batch.style === "parallel"}<a class="btn sm" href="/new?batch={id}&pipeline={d.batch.pipelineId}"><Icon name="plus" size={14} /> Add an article</a>{/if}
     </div>
+
+    {#if recover && failed}
+      <div class="recover-wrap">
+        <RecoverPanel count={failed} {busy} onsubmit={recoverFailed} oncancel={() => (recover = false)} />
+      </div>
+    {/if}
 
     <section class="card card-pad export">
       <div class="row wrap">
@@ -166,6 +204,9 @@
   }
   .export {
     margin-bottom: 12px;
+  }
+  .recover-wrap {
+    margin: -8px 0 12px;
   }
   .export .row {
     gap: 8px;

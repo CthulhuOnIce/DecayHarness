@@ -12,6 +12,8 @@ export type RunStatus =
   | "cancelled";
 
 export const TERMINAL: readonly RunStatus[] = ["succeeded", "failed", "cancelled"];
+/** Runs that stopped without finishing: they can be retried, re-run, collected or deleted. */
+export const STOPPED: readonly RunStatus[] = ["failed", "cancelled"];
 
 /**
  * A run writes one article: a Decaynet page bundle (bundle.json) and its
@@ -73,6 +75,8 @@ export interface LoopState {
 export interface RunOverrides {
   model?: string;
   variant?: string;
+  /** The model also replaces the models stages name for themselves. */
+  allStages?: boolean;
   vars?: Record<string, string>;
 }
 
@@ -102,6 +106,13 @@ export interface RunMeta {
   overrides?: RunOverrides;
   /** Per stage: visits that no longer count toward max_visits (reset_on_exhausted, loop items). */
   visitBase?: Record<string, number>;
+  /** Steps and spend before the last retry: a retried run gets fresh limits. */
+  stepBase?: number;
+  costBase?: number;
+  /** When its model last changed: agent sessions from before it are replaced. */
+  modelSince?: number;
+  /** How many times it has been retried in place. */
+  retries?: number;
   /** State of each loop stage, by stage id. */
   loops?: Record<string, LoopState>;
   /** The bundle the article starts from (an existing page being rewritten), and its images. */
@@ -363,4 +374,5 @@ export type ServerEvent =
   | { type: "settings"; settings: Settings }
   | { type: "revision"; revision: RevisionSummary }
   | { type: "batch"; batch: Batch }
-  | { type: "batch-deleted"; id: string };
+  | { type: "batch-deleted"; id: string }
+  | { type: "run-deleted"; id: string };

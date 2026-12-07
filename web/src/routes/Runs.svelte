@@ -1,10 +1,13 @@
 <script lang="ts">
   import type { RunListItem } from "$core/types";
   import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import Icon from "../components/Icon.svelte";
-  import { api } from "../lib/api";
+  import RecoverPanel, { type RecoverMode } from "../components/RecoverPanel.svelte";
+  import { type BulkAction, type BulkResult, type RecoverOptions, api } from "../lib/api";
   import { ago, usd } from "../lib/format";
   import { live } from "../lib/live.svelte";
+  import { router } from "../lib/router.svelte";
   import { toasts } from "../lib/toast.svelte";
 
   let runs = $state<RunListItem[] | null>(null);
@@ -23,6 +26,11 @@
   onMount(() => {
     void load();
     const offLive = live.subscribe((e) => {
+      if (e.type === "run-deleted" && runs) {
+        runs = runs.filter((r) => r.id !== e.id);
+        selected.delete(e.id);
+        return;
+      }
       if (e.type !== "run" || !runs) return;
       const i = runs.findIndex((r) => r.id === e.run.id);
       const light = e.run.meta?.seed ? { ...e.run, meta: { ...e.run.meta, seed: undefined } } : e.run;
@@ -53,6 +61,70 @@
               : r.status === "succeeded",
     ),
   );
+  // Failed and cancelled runs: pick some, then retry, re-run, switch model, collect or delete them together.
+  const selected = new SvelteSet<string>();
+  const selecting = $derived(filter === "failed");
+  const picked = $derived(shown.filter((r) => selected.has(r.id)));
+  const allPicked = $derived(shown.length > 0 && picked.length === shown.length);
+  let recover = $state<RecoverMode | null>(null);
+  let busy = $state(false);
+
+  function toggleAll() {
+    if (allPicked) selected.clear();
+    else for (const r of shown) selected.add(r.id);
+  }
+
+  function report(res: BulkResult, verb: string) {
+    const n = res.done.length + res.deleted.length;
+    const errs = res.errors.map((e) => `${e.title}: ${e.error}`);
+    if (errs.length) toasts.error(new Error(`${n ? `${verb} ${n}. ` : ""}${errs.length} couldn't be: ${errs.slice(0, 3).join("; ")}${errs.length > 3 ? "…" : ""}`));
+    else toasts.show(`${verb} ${n} run${n === 1 ? "" : "s"}.`);
+  }
+
+  async function bulk(action: BulkAction, opts: Parameters<typeof api.bulk>[2], verb: string): Promise<BulkResult | null> {
+    const ids = picked.map((r) => r.id);
+    if (!ids.length) return null;
+    busy = true;
+    try {
+      const res = await api.bulk(ids, action, opts);
+      report(res, verb);
+      for (const r of res.done) selected.delete(r.id);
+      for (const id of res.deleted) selected.delete(id);
+      return res;
+    } catch (err) {
+      toasts.error(err);
+      return null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function recoverPicked(action: "retry" | "rerun" | "model", opts: RecoverOptions) {
+    const ids = picked.map((r) => r.id);
+    const res = await bulk(action, opts, action === "rerun" ? "Re-running" : action === "model" ? "Switched the model of" : "Retrying");
+    if (res) {
+      recover = null;
+      // A re-run's runs are new ones; the old ones stay failed: leave them unselected.
+      if (action === "rerun") for (const id of ids) selected.delete(id);
+    }
+  }
+
+  async function deletePicked() {
+    const n = picked.length;
+    if (!n || !confirm(`Delete ${n} run${n === 1 ? "" : "s"}: ${n === 1 ? "its" : "their"} conversation${n === 1 ? "" : "s"} and revisions?`)) return;
+    const withFolders = picked.some((r) => r.workspace) && confirm(`Also delete ${n === 1 ? "its article folder" : "their article folders"}?\n\nOK deletes the folders too; Cancel keeps them.`);
+    await bulk("delete", { files: withFolders }, "Deleted");
+  }
+
+  async function collectPicked() {
+    const n = picked.length;
+    if (!n) return;
+    const name = prompt(`Collect ${n} run${n === 1 ? "" : "s"} into a new batch, to retry, re-run or export together. They leave the batches they're in.\n\nBatch name:`, `Failed runs · ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`);
+    if (name === null) return;
+    const res = await bulk("collect", { name }, "Collected");
+    if (res?.batch) router.go(`/batches/${res.batch.id}`);
+  }
+
   const counts = $derived({
     active: (runs ?? []).filter(active).length,
     waiting: (runs ?? []).filter((r) => r.status === "waiting").length,
@@ -88,6 +160,22 @@
     </div>
   {/if}
 
+  {#if selecting && shown.length}
+    <div class="bulk card">
+      <div class="row wrap bulk-row">
+        <label class="check pick-all"><input type="checkbox" checked={allPicked} indeterminate={picked.length > 0 && !allPicked} onchange={toggleAll} /> {picked.length ? `${picked.length} selected` : "Select all"}</label>
+        <div class="grow"></div>
+        <button class="btn sm primary" disabled={!picked.length || busy} onclick={() => bulk("retry", {}, "Retrying")} title="Pick each up where it stopped"><Icon name="play" size={14} /> Retry</button>
+        <button class="btn sm" disabled={!picked.length || busy} onclick={() => (recover = recover ? null : "retry")} title="Retry on another model, from the start, as fresh runs, or only switch the model"><Icon name="bot" size={14} /><span class="hide-sm">Model & more…</span></button>
+        <button class="btn sm" disabled={!picked.length || busy} onclick={collectPicked} title="Gather them into a new batch"><Icon name="layout" size={14} /><span class="hide-sm">Collect</span></button>
+        <button class="btn sm ghost danger" disabled={!picked.length || busy} onclick={deletePicked} title="Delete them"><Icon name="trash" size={14} /><span class="hide-sm">Delete</span></button>
+      </div>
+      {#if recover && picked.length}
+        <RecoverPanel count={picked.length} initial={recover} {busy} onsubmit={recoverPicked} oncancel={() => (recover = null)} />
+      {/if}
+    </div>
+  {/if}
+
   {#if runs === null}
     <div class="empty"><div class="spinner" style="margin:auto"></div></div>
   {:else if !shown.length}
@@ -101,7 +189,10 @@
   {:else}
     <ul class="list card">
       {#each shown as r (r.id)}
-        <li>
+        <li class:picking={selecting}>
+          {#if selecting}
+            <label class="pick" title="Select"><input type="checkbox" checked={selected.has(r.id)} onchange={(e) => (e.currentTarget.checked ? selected.add(r.id) : selected.delete(r.id))} aria-label="Select {r.title}" /></label>
+          {/if}
           <a href="/runs/{r.id}" class="item">
             <span class="dot {r.status === 'running' ? 'running' : r.status}" aria-hidden="true"></span>
             <div class="grow main">
@@ -114,6 +205,7 @@
                 {#if r.costUsd}<span>· {usd(r.costUsd)}</span>{/if}
                 <span>· {ago(r.updated, now)}</span>
               </div>
+              {#if r.error && bad(r)}<div class="small err-text ellipsis" title={r.error}>{r.error}</div>{/if}
             </div>
             {#if r.status === "queued" && r.pipelineStatus === "changed"}
               <span class="badge changed" title="The pipeline changed since this run was queued; open it to update">pipeline changed</span>
@@ -184,6 +276,38 @@
   }
   .list li + li {
     border-top: 1px solid var(--border);
+  }
+  .bulk {
+    padding: 8px 12px;
+    margin-bottom: 12px;
+  }
+  .bulk-row {
+    gap: 8px;
+    align-items: center;
+  }
+  .pick-all {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  li.picking {
+    display: flex;
+    align-items: center;
+  }
+  li.picking .item {
+    flex: 1;
+    min-width: 0;
+    padding-left: 4px;
+  }
+  .pick {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    padding: 0 4px 0 14px;
+    cursor: pointer;
+  }
+  .err-text {
+    color: var(--fail);
   }
   .item {
     display: flex;

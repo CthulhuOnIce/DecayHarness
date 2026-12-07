@@ -8,7 +8,7 @@
  * stages validate it, and everything that happens is appended to the run's
  * conversation log. Several runs work at once, up to settings.maxConcurrent.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
 import { type Bundle, type BundleSource, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
@@ -31,7 +31,7 @@ import {
 } from "../core/schema";
 import type { Ask, Batch, BatchStyle, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Subject, Visit } from "../core/types";
 import { loopBody, loopBriefStages, loopOf } from "../core/graph";
-import { TERMINAL } from "../core/types";
+import { STOPPED, TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
 import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } from "../core/types";
 import { groupItems } from "../core/grouping";
@@ -81,6 +81,8 @@ export interface CreateRun {
   /** Model for every agent stage that doesn't name its own (overrides the pipeline default). */
   model?: string;
   variant?: string;
+  /** The model also replaces the models stages name for themselves. */
+  allStages?: boolean;
   /** Extra pipeline vars for this run (baked into its snapshot). */
   vars?: Record<string, string>;
   /** Create it queued: no folder until it is started. */
@@ -281,6 +283,7 @@ export class Engine {
     let yaml = base;
     const overrides: [string[], unknown][] = [];
     if (o.model) overrides.push([["opencode", "model"], o.model], [["opencode", "variant"], o.variant]);
+    if (o.model && o.allStages) for (const id of ownModelStages(yaml)) overrides.push([["stages", id, "model"], o.model], [["stages", id, "variant"], o.variant]);
     for (const [k, v] of Object.entries(o.vars ?? {})) overrides.push([["vars", k], v]);
     if (overrides.length) {
       const { doc } = loadPipeline(yaml);
@@ -299,7 +302,7 @@ export class Engine {
 
   async createRun(input: CreateRun): Promise<Run> {
     const overrides: RunOverrides = {
-      ...(input.model ? { model: input.model, ...(input.variant ? { variant: input.variant } : {}) } : {}),
+      ...(input.model ? { model: input.model, ...(input.variant ? { variant: input.variant } : {}), ...(input.allStages ? { allStages: true } : {}) } : {}),
       ...(input.vars && Object.keys(input.vars).length ? { vars: input.vars } : {}),
     };
     const title = input.title.trim();
@@ -368,6 +371,8 @@ export class Engine {
 
   /** For a queued run: does its snapshot still match the pipeline file? */
   pipelineStatus(run: Run): PipelineStatus {
+    // A retry waiting for a slot keeps the pipeline it has been working with.
+    if (run.workspace) return "current";
     let file: string;
     try {
       file = this.pipelines.read(run.pipelineId);
@@ -388,15 +393,17 @@ export class Engine {
    */
   async updateQueuedRun(
     runId: string,
-    patch: { pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null },
+    patch: { pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null; allStages?: boolean },
   ): Promise<Run> {
     const run = this.mustRun(runId);
     if (run.status !== "queued") throw new Error(`only queued runs can be changed (this one is ${run.status})`);
+    if (run.workspace) return this.updateWaitingRetry(run, patch);
     const o: RunOverrides = { ...this.overridesOf(run) };
     if (patch.model !== undefined) {
       delete o.model;
       delete o.variant;
-      if (patch.model) Object.assign(o, { model: patch.model, ...(patch.variant ? { variant: patch.variant } : {}) });
+      delete o.allStages;
+      if (patch.model) Object.assign(o, { model: patch.model, ...(patch.variant ? { variant: patch.variant } : {}), ...(patch.allStages ? { allStages: true } : {}) });
     }
     const pipelineId = patch.pipelineId?.trim() || run.pipelineId;
     let base: string;
@@ -414,7 +421,8 @@ export class Engine {
     const notes: string[] = [];
     if (pipelineId !== run.pipelineId) notes.push(`Switched from **${run.pipelineName}** to **${pipeline.name}**.`);
     else if (yaml !== run.pipelineYaml) notes.push(`Now uses the current version of **${pipeline.name}**.`);
-    if (patch.model !== undefined && (o.model ?? null) !== (run.meta?.overrides?.model ?? null)) notes.push(o.model ? `Model: ${o.model}${o.variant ? ` (${o.variant})` : ""}.` : "Model: the pipeline's.");
+    if (patch.model !== undefined && ((o.model ?? null) !== (run.meta?.overrides?.model ?? null) || !!o.allStages !== !!run.meta?.overrides?.allStages))
+      notes.push(o.model ? `Model: ${o.model}${o.variant ? ` (${o.variant})` : ""}${o.allStages ? ", for every agent stage" : ""}.` : "Model: the pipeline's.");
     if (title !== run.title || issue !== run.issue) {
       notes.push(title !== run.title && issue !== run.issue ? "Title and issue edited." : title !== run.title ? "Title edited." : "Issue edited.");
       const entry = this.store.log(runId).find((e) => e.kind === "issue");
@@ -431,6 +439,212 @@ export class Engine {
     });
     if (notes.length) this.log(runId, { kind: "system", body: notes.join(" ") });
     return updated;
+  }
+
+  /** A retry waiting for a slot has history: it keeps its pipeline, but its title, brief and model can change. */
+  private async updateWaitingRetry(run: Run, patch: { pipelineId?: string; title?: string; issue?: string; model?: string | null; variant?: string | null; allStages?: boolean }): Promise<Run> {
+    if (patch.pipelineId?.trim() && patch.pipelineId.trim() !== run.pipelineId) throw new Error("this run has already worked on its article, so it keeps its pipeline; re-run it to use another");
+    let out = run;
+    if (patch.model !== undefined) out = await this.switchModel(run.id, { model: patch.model, variant: patch.variant, allStages: patch.allStages });
+    const title = patch.title !== undefined ? patch.title.trim() : run.title;
+    if (!title) throw new Error("a run needs a title");
+    const issue = patch.issue !== undefined ? patch.issue : run.issue;
+    if (title !== run.title || issue !== run.issue) {
+      out = this.setRun(run.id, { title, issue });
+      this.log(run.id, { kind: "system", body: title !== run.title && issue !== run.issue ? "Title and issue edited." : title !== run.title ? "Title edited." : "Issue edited." });
+    }
+    return out;
+  }
+
+  /**
+   * Put a run on another model (or back on its pipeline's): a queued run's
+   * snapshot is rebuilt; a started one keeps its stages and history, and its
+   * agents start fresh sessions on the new model from the next stage on.
+   * `allStages` also replaces the models stages name for themselves.
+   */
+  async switchModel(runId: string, m: { model?: string | null; variant?: string | null; allStages?: boolean }): Promise<Run> {
+    const run = this.mustRun(runId);
+    if (run.status === "queued" && !run.workspace) return this.updateQueuedRun(runId, { model: m.model ?? null, variant: m.variant ?? null, allStages: m.allStages });
+    if (run.status === "succeeded") throw new Error("the run has finished; re-run it to write the article again on another model");
+    const model = m.model?.trim() || null;
+    const variant = (model && m.variant?.trim()) || null;
+    const allStages = !!(model && m.allStages);
+    const yaml = this.remodel(run, model, variant, allStages);
+    const { pipeline } = loadPipeline(yaml);
+    if (!pipeline) throw new Error("the run's pipeline snapshot is invalid");
+    await this.checkModels(pipeline);
+    const o: RunOverrides = { ...this.overridesOf(run) };
+    delete o.model;
+    delete o.variant;
+    delete o.allStages;
+    if (model) Object.assign(o, { model, ...(variant ? { variant } : {}), ...(allStages ? { allStages } : {}) });
+    const updated = this.setRun(runId, { pipelineYaml: yaml, meta: { ...run.meta, overrides: Object.keys(o).length ? o : undefined, modelSince: Date.now() } });
+    const busy = this.live.has(runId);
+    this.log(runId, {
+      kind: "system",
+      body: `${model ? `Model: ${model}${variant ? ` (${variant})` : ""}${allStages ? ", for every agent stage" : ""}.` : "Model: the pipeline's."} ${busy ? "Agents switch to it from the next stage." : "Its agents start fresh sessions on it."}`,
+    });
+    return updated;
+  }
+
+  /** A started run's snapshot on another model, or back on its pipeline's: stages and routes are untouched. */
+  private remodel(run: Run, model: string | null, variant: string | null, allStages: boolean): string {
+    const { doc } = loadPipeline(run.pipelineYaml);
+    if (doc.errors.length) throw new Error("the run's pipeline snapshot is invalid");
+    const own = ownModelStages(run.pipelineYaml);
+    if (model) {
+      setIn(doc, ["opencode", "model"], model);
+      setIn(doc, ["opencode", "variant"], variant);
+      if (allStages) for (const id of own) (setIn(doc, ["stages", id, "model"], model), setIn(doc, ["stages", id, "variant"], variant));
+    } else {
+      // Back to the pipeline's models, as its file has them (stages it no longer has keep theirs).
+      let file: { opencode?: { model?: string; variant?: string }; stages?: Record<string, { model?: string; variant?: string }> } = {};
+      try {
+        file = (loadPipeline(this.pipelines.read(run.pipelineId)).doc.toJS() ?? {}) as typeof file;
+      } catch {}
+      setIn(doc, ["opencode", "model"], file.opencode?.model);
+      setIn(doc, ["opencode", "variant"], file.opencode?.variant);
+      if (run.meta?.overrides?.allStages)
+        for (const id of own) {
+          const f = file.stages?.[id];
+          if (f) (setIn(doc, ["stages", id, "model"], f.model), setIn(doc, ["stages", id, "variant"], f.variant));
+        }
+    }
+    const yaml = serialize(doc);
+    const { pipeline, diagnostics } = loadPipeline(yaml);
+    if (!pipeline || hasErrors(diagnostics)) throw new Error(`the pipeline has errors on that model: ${diagnostics.find((d) => d.severity === "error")?.message ?? "invalid"}`);
+    return yaml;
+  }
+
+  /**
+   * Pick a failed or cancelled run back up, keeping its article, conversation
+   * and revisions: from the stage it stopped at (for a run that ended at a
+   * failure end, the stage that sent it there), or from the start. Optionally
+   * on another model. Its step, cost and visit limits start over. With every
+   * slot taken it waits for one, unless `now`.
+   */
+  async retry(runId: string, opts: { model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; now?: boolean } = {}): Promise<Run> {
+    let run = this.mustRun(runId);
+    if (!STOPPED.includes(run.status)) throw new Error(`only failed or cancelled runs can be retried (this one is ${run.status})`);
+    if (this.live.has(runId)) throw new Error("the run is still stopping; try again in a moment");
+    if (opts.model !== undefined) run = await this.switchModel(runId, opts);
+    else await this.checkModels(this.pipelineOf(run));
+    if (!run.workspace) {
+      // Cancelled before it started: it goes back in the queue.
+      this.setRun(runId, { status: "queued", error: null });
+      this.log(runId, { kind: "system", body: "Queued. The article folder is created when the run starts." });
+      return this.startRun(runId, { force: opts.now });
+    }
+    const p = this.pipelineOf(run);
+    const stage = opts.fromStart ? startStage(p) : this.retryStage(run, p);
+    const visitBase = Object.fromEntries(Object.keys(p.stages).map((id) => [id, this.store.visitCount(runId, id)] as const).filter(([, n]) => n > 0));
+    this.store.discardOpenVisits(runId);
+    const { autoStart: _, ...rest } = run.meta ?? {};
+    const meta: RunMeta = { ...rest, visitBase, stepBase: run.steps, costBase: run.costUsd, retries: (run.meta?.retries ?? 0) + 1 };
+    const where = p.stages[stage]?.title ?? stage;
+    const running = this.store.runsWithStatus("running").length;
+    const max = this.maxConcurrent();
+    if (!opts.now && running >= max) {
+      this.log(runId, { kind: "system", body: `Retrying from **${where}** when a slot is free (${running} of ${max} runs are working). Its limits start over.` });
+      return this.setRun(runId, { status: "queued", stage, error: null, meta: { ...meta, autoStart: true } });
+    }
+    this.log(runId, { kind: "system", body: `Retrying from **${where}**. Its step, cost and visit limits start over.` });
+    const updated = this.setRun(runId, { status: "running", stage, error: null, meta });
+    await this.attachTools(updated);
+    this.launch(runId);
+    return updated;
+  }
+
+  /** Where a retry picks up: the stage the run stopped at, or for one that reached a failure end, the stage that sent it there. */
+  private retryStage(run: Run, p: Pipeline): string {
+    const at = run.stage ? p.stages[run.stage] : undefined;
+    if (at && at.type !== "end") return run.stage!;
+    const into = this.store
+      .log(run.id)
+      .reverse()
+      .find((e) => e.kind === "transition" && (e.data as { to?: string } | null)?.to === run.stage);
+    const from = (into?.data as { from?: string } | null)?.from;
+    return from && p.stages[from] && p.stages[from]!.type !== "end" ? from : startStage(p);
+  }
+
+  /**
+   * A fresh run of the same article (its subject, brief, starting bundle and
+   * sources, on the current pipeline), optionally on another model. In a batch
+   * it takes the old run's place, and the old run leaves the batch.
+   */
+  async rerun(runId: string, opts: { model?: string | null; variant?: string | null; allStages?: boolean; start?: boolean } = {}): Promise<Run> {
+    const r = this.mustRun(runId);
+    if (!TERMINAL.includes(r.status)) throw new Error(`cancel the run before re-running it (it is ${r.status})`);
+    const o = this.overridesOf(r);
+    const switched = opts.model !== undefined;
+    const fresh = await this.createRun({
+      pipelineId: r.pipelineId,
+      title: r.title,
+      issue: r.issue,
+      model: switched ? opts.model || undefined : o.model,
+      variant: switched ? (opts.model && opts.variant) || undefined : o.variant,
+      allStages: switched ? !!opts.allStages : o.allStages,
+      vars: o.vars,
+      deferred: true,
+      batchId: r.batchId,
+      seed: r.meta?.seed,
+      seedImages: r.meta?.seedImages,
+      subjects: r.meta?.subjects,
+      meta: r.meta?.sourceIds ? { sourceIds: r.meta.sourceIds } : null,
+    });
+    const batch = r.batchId ? this.store.getBatch(r.batchId) : undefined;
+    if (batch) this.setRun(r.id, { batchId: null });
+    this.log(r.id, { kind: "system", body: `Re-run as ${fresh.id}${batch ? `; this run left the batch "${batch.name}"` : ""}.` });
+    this.log(fresh.id, { kind: "system", body: `A re-run of ${r.id} (${r.status}${r.error ? `: ${r.error}` : ""}).` });
+    if (opts.start !== false) await this.startRun(fresh.id);
+    return this.mustRun(fresh.id);
+  }
+
+  /**
+   * Delete finished, failed, cancelled or queued runs: their conversations,
+   * revisions and agents' records; with `files`, their article folders too.
+   */
+  deleteRuns(ids: string[], opts: { files?: boolean } = {}): { deleted: string[]; skipped: { id: string; title: string; why: string }[]; foldersKept: string[] } {
+    const deleted: string[] = [];
+    const skipped: { id: string; title: string; why: string }[] = [];
+    const foldersKept: string[] = [];
+    for (const id of new Set(ids)) {
+      const run = this.store.getRun(id);
+      if (!run) {
+        skipped.push({ id, title: id, why: "not found" });
+        continue;
+      }
+      if ((!TERMINAL.includes(run.status) && run.status !== "queued") || this.live.has(id)) {
+        skipped.push({ id, title: run.title, why: `it is ${run.status}; cancel it first` });
+        continue;
+      }
+      if (run.workspace) {
+        if (opts.files) rmSync(run.workspace, { recursive: true, force: true });
+        else foldersKept.push(run.workspace);
+      }
+      this.store.deleteRun(id);
+      this.bus.emit({ type: "run-deleted", id });
+      deleted.push(id);
+    }
+    return { deleted, skipped, foldersKept };
+  }
+
+  /** Gather runs into a new batch (they leave the ones they were in), to follow, retry, re-run or export them together. */
+  collect(ids: string[], name?: string): { batch: Batch; moved: Run[] } {
+    const runs = [...new Set(ids)].map((id) => this.store.getRun(id)).filter((r): r is Run => !!r);
+    if (!runs.length) throw new Error("no runs to collect");
+    const tally = new Map<string, number>();
+    for (const r of runs) tally.set(r.pipelineId, (tally.get(r.pipelineId) ?? 0) + 1);
+    const pipelineId = [...tally].sort((a, b) => b[1] - a[1])[0]![0];
+    const now = Date.now();
+    const batch = this.store.insertBatch({ id: newId(), name: name?.trim() || `${runs.length} collected run${runs.length === 1 ? "" : "s"}`, pipelineId, style: "parallel", notes: "", created: now, updated: now });
+    this.bus.emit({ type: "batch", batch });
+    const moved = runs.map((r) => {
+      const from = r.batchId ? this.store.getBatch(r.batchId) : undefined;
+      this.log(r.id, { kind: "system", body: `Collected into the batch "${batch.name}"${from ? ` (from "${from.name}")` : ""}.` });
+      return this.setRun(r.id, { batchId: batch.id });
+    });
+    return { batch, moved };
   }
 
   /**
@@ -451,7 +665,8 @@ export class Engine {
       return this.setRun(runId, { meta: { ...run.meta, autoStart: true } });
     }
     const vocabulary = await this.vocabulary();
-    const dir = prepareArticle({
+    // A retry waiting for a slot already has its folder (even if its title changed since).
+    const dir = run.workspace && existsSync(run.workspace) ? run.workspace : prepareArticle({
       root: this.articleRoot(p),
       runId: run.id,
       title: run.title,
@@ -866,9 +1081,10 @@ export class Engine {
         return;
       }
       const maxSteps = stepLimit(p, run);
-      if (run.steps >= maxSteps) return this.fail(runId, `the step limit (${maxSteps}: limits.max_steps${p.limits.steps_per_subject ? " and steps_per_subject" : ""}) was reached`);
+      if (run.steps - (run.meta?.stepBase ?? 0) >= maxSteps) return this.fail(runId, `the step limit (${maxSteps}: limits.max_steps${p.limits.steps_per_subject ? " and steps_per_subject" : ""}) was reached`);
       const cap = this.costCap(p);
-      if (cap && run.costUsd >= cap) return this.fail(runId, `cost limit ($${cap}) reached: spent $${run.costUsd.toFixed(2)}`);
+      const spent = run.costUsd - (run.meta?.costBase ?? 0);
+      if (cap && spent >= cap) return this.fail(runId, `cost limit ($${cap}) reached: spent $${spent.toFixed(2)}${run.meta?.costBase ? " since the last retry" : ""}`);
 
       let outcome: string;
       const total = this.store.visitCount(runId, stageId);
@@ -971,6 +1187,8 @@ export class Engine {
     const loop = this.loopContext(run, p, stageId);
     // A loop with per-item sessions: the first visit of each item starts a new session.
     if (session && loop?.stage.sessions === "per_item" && loop.item.started && session.created < loop.item.started) session = undefined;
+    // The run switched models: a session keeps the model it was made with, so start a new one.
+    if (session && run.meta?.modelSince && session.created < run.meta.modelSince) session = undefined;
     const firstTurn = !session;
     if (!session) {
       const sessionId = await this.backend.createSession({
@@ -2049,34 +2267,63 @@ export class Engine {
   }
 
   /** A fresh run, in the same batch, for every failed or cancelled one (which leaves the batch). */
-  async rerunFailed(batchId: string, start = true): Promise<Run[]> {
-    const batch = this.store.getBatch(batchId);
-    if (!batch) throw new Error("batch not found");
+  async rerunFailed(batchId: string, start = true, opts: { model?: string | null; variant?: string | null; allStages?: boolean } = {}): Promise<Run[]> {
+    if (!this.store.getBatch(batchId)) throw new Error("batch not found");
     const out: Run[] = [];
-    for (const r of this.store.runsInBatch(batchId)) {
-      if (r.status !== "failed" && r.status !== "cancelled") continue;
-      const o = this.overridesOf(r);
-      const fresh = await this.createRun({
-        pipelineId: r.pipelineId,
-        title: r.title,
-        issue: r.issue,
-        model: o.model,
-        variant: o.variant,
-        vars: o.vars,
-        deferred: true,
-        batchId,
-        seed: r.meta?.seed,
-        seedImages: r.meta?.seedImages,
-        subjects: r.meta?.subjects,
-        meta: r.meta?.sourceIds ? { sourceIds: r.meta.sourceIds } : null,
-      });
-      this.setRun(r.id, { batchId: null });
-      this.log(r.id, { kind: "system", body: `Re-run as ${fresh.id}; this run left the batch "${batch.name}".` });
-      this.log(fresh.id, { kind: "system", body: `A re-run of ${r.id} (${r.status}${r.error ? `: ${r.error}` : ""}).` });
-      out.push(fresh);
-    }
+    for (const r of this.store.runsInBatch(batchId)) if (STOPPED.includes(r.status)) out.push(await this.rerun(r.id, { ...opts, start: false }));
     if (start) await this.startBatch(batchId);
     return out.map((r) => this.mustRun(r.id));
+  }
+
+  /** Retry every failed or cancelled run of a batch in place (see retry). */
+  async retryBatch(batchId: string, opts: { model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean } = {}): Promise<{ retried: Run[]; errors: string[] }> {
+    if (!this.store.getBatch(batchId)) throw new Error("batch not found");
+    const retried: Run[] = [];
+    const errors: string[] = [];
+    for (const r of this.store.runsInBatch(batchId)) {
+      if (!STOPPED.includes(r.status)) continue;
+      try {
+        retried.push(await this.retry(r.id, opts));
+      } catch (err) {
+        errors.push(`${r.title}: ${(err as Error).message}`);
+      }
+    }
+    return { retried, errors };
+  }
+
+  /** The same action on many runs; what couldn't be done is reported per run, the rest goes ahead. */
+  async bulk(
+    ids: string[],
+    action: BulkAction,
+    opts: { model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; name?: string } = {},
+  ): Promise<{ done: Run[]; deleted: string[]; errors: { id: string; title: string; error: string }[]; batch?: Batch }> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) throw new Error("no runs given");
+    if (action === "delete") {
+      const res = this.deleteRuns(unique, { files: opts.files });
+      return { done: [], deleted: res.deleted, errors: res.skipped.map((s) => ({ id: s.id, title: s.title, error: s.why })) };
+    }
+    if (action === "collect") {
+      const { batch, moved } = this.collect(unique, opts.name);
+      return { done: moved, deleted: [], errors: [], batch };
+    }
+    const done: Run[] = [];
+    const errors: { id: string; title: string; error: string }[] = [];
+    for (const id of unique) {
+      const run = this.store.getRun(id);
+      try {
+        if (!run) throw new Error("not found");
+        done.push(
+          action === "retry" ? await this.retry(id, opts)
+          : action === "rerun" ? await this.rerun(id, opts)
+          : action === "model" ? await this.switchModel(id, opts)
+          : await this.cancel(id),
+        );
+      } catch (err) {
+        errors.push({ id, title: run?.title ?? id, error: (err as Error).message });
+      }
+    }
+    return { done, deleted: [], errors };
   }
 
   /** decay_nearby: what the site's map shows around a point (or the subject) in a year. */
@@ -2392,11 +2639,12 @@ export class Engine {
     const l = this.live.get(runId);
     if (!run || !l || l.costHalted || TERMINAL.includes(run.status)) return;
     const cap = this.costCap(this.pipelineOf(run));
-    if (!cap || run.costUsd < cap) return;
+    const spent = run.costUsd - (run.meta?.costBase ?? 0);
+    if (!cap || spent < cap) return;
     l.costHalted = true;
     l.stopReason = "cancel";
     l.abort.abort();
-    void l.loop.then(() => this.fail(runId, `cost limit ($${cap}) reached: spent $${run.costUsd.toFixed(2)}`));
+    void l.loop.then(() => this.fail(runId, `cost limit ($${cap}) reached: spent $${spent.toFixed(2)}${run.meta?.costBase ? " since the last retry" : ""}`));
   }
 
   private onPermission(p: { runId: string; stage: string; sessionId: string; requestId: string; action: string; resources: string[] }) {
@@ -2611,6 +2859,17 @@ function subjectsOf(run: Run): Subject[] {
 
 function subjectItem(s: Subject): string {
   return `Write the page for **${s.name}**${s.kind ? ` (${s.kind})` : ""}${s.address ? ` at ${s.address}` : ""}${s.notes ? `. Known so far: ${s.notes}` : ""}.`;
+}
+
+export type BulkAction = "retry" | "rerun" | "model" | "cancel" | "delete" | "collect";
+export const BULK_ACTIONS: readonly BulkAction[] = ["retry", "rerun", "model", "cancel", "delete", "collect"];
+
+/** Agent stages of a pipeline that name their own model. */
+function ownModelStages(yaml: string): string[] {
+  const stages = ((loadPipeline(yaml).doc.toJS() ?? {}) as { stages?: Record<string, { model?: unknown } | null> }).stages ?? {};
+  return Object.entries(stages)
+    .filter(([, st]) => st && typeof st === "object" && st.model)
+    .map(([id]) => id);
 }
 
 /** Sortable, URL-safe id: time prefix + randomness. */

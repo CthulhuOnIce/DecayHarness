@@ -129,6 +129,19 @@ with numbered footnotes and a contents box, an infobox with the footprint
 among the site's pages, facts, the condition and name timelines and links,
 then images and references. Pick any revision to read it as it was.
 
+**Failed and cancelled runs.** *Retry* on a failed or cancelled run picks
+it up where it stopped (for one that reached a failure end, the stage that
+sent it there), keeping its article, revisions and conversation, with its
+step, cost and visit limits starting over; the menu retries it from the
+start, on another model (optionally replacing the models stages name for
+themselves too), or as a fresh run of the same article, and switches the
+model without starting anything. A running or paused run can switch model
+too: its agents start fresh sessions on it from the next stage. The
+Articles list's **Failed** tab selects runs to retry, re-run or switch
+together, **collect** them into a new batch, or **delete** them (with their
+article folders, if you like); a batch retries, re-runs or deletes its failed
+runs in one go. With every slot taken, a retry waits for one.
+
 **Editing details.** *Edit details* on the Article tab (and in the Viewer) edits
 the page's name, kind, summary, lifespan and status and its timelines (names,
 conditions, addresses, facts, links, tags): add, remove, reorder or sort rows,
@@ -386,7 +399,8 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 | `status`, `list_pipelines`, `vocabulary`, `settings` | what's going on; change runs at once, the site, the default model, the cost cap |
 | `start_article`, `start_batch`, `list_articles`, `get_article`, `list_batches`, `batch_status` | start and follow work (`get_article` can include the bundle) |
 | `edit_article` | change a page's name, summary, lifespan, status or timelines by hand |
-| `run_action`, `batch_action` | start, start now, pause, interrupt, resume, cancel; start, cancel or re-run a batch |
+| `run_action`, `batch_action` | start, start now, pause, interrupt, resume, cancel, retry (from where it stopped or the start), re-run, optionally on another model; start, cancel, retry, re-run or delete a batch's failed runs |
+| `switch_model`, `delete_articles`, `collect_articles` | put runs on another model; delete runs (by id, or every failed/cancelled one); gather runs into a new batch |
 | `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it |
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
 | `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
@@ -438,7 +452,8 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `PUT /api/runs/:id/article` (an edit), `GET /api/runs/:id/bundle.json`,
 `/images.md`, `/place`, `POST /api/batches` (`style`, `subjects` or `bundle`, `groupSize`, `groups`),
 `POST /api/batches/preview` (the articles, and with `groupSize` the groups),
-`POST /api/batches/:id/start|cancel|rerun`, `POST /api/pipelines/:id/reset`,
+`POST /api/batches/:id/start|cancel|rerun|retry|delete-stopped`, `POST /api/runs/:id/retry|rerun|model`,
+`POST /api/runs/bulk` (`ids`, `action`: retry, rerun, model, cancel, delete or collect), `POST /api/pipelines/:id/reset`,
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,

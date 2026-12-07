@@ -11,7 +11,7 @@ import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle, formatReport } from "../core/checks";
 import { CheckRulesSchema } from "../core/schema";
-import { type BatchStyle, type Run, TERMINAL } from "../core/types";
+import { type BatchStyle, type Run, STOPPED, TERMINAL } from "../core/types";
 import { describeVocabulary } from "../core/vocabulary";
 import type { Engine } from "../engine/engine";
 import { CACHE_KINDS, type CacheKind } from "../engine/cache";
@@ -116,10 +116,53 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   { name: "list_batches", description: "Batches, newest first, with counts by status.", inputSchema: obj({}), annotations: RO },
   {
     name: "run_action",
-    description: "start (queued: when a slot frees), start_now (ignore the limit), pause (after this stage), interrupt, resume, or cancel a run.",
-    inputSchema: obj({ run: S("Run id"), action: S("start | start_now | pause | interrupt | resume | cancel", { enum: ["start", "start_now", "pause", "interrupt", "resume", "cancel"] }) }, ["run", "action"]),
+    description:
+      "start (queued: when a slot frees), start_now (ignore the limit), pause (after this stage), interrupt, resume, or cancel a run. " +
+      "For a failed or cancelled run: retry (pick up where it stopped, keeping its article and conversation, with fresh limits), retry_from_start (the same, from the first stage), or rerun (a fresh run of the same article). " +
+      "retry and rerun take an optional model to switch to.",
+    inputSchema: obj(
+      {
+        run: S("Run id"),
+        action: S("start | start_now | pause | interrupt | resume | cancel | retry | retry_from_start | rerun", { enum: ["start", "start_now", "pause", "interrupt", "resume", "cancel", "retry", "retry_from_start", "rerun"] }),
+        model: S("retry/rerun: provider/model to switch to ('' for the pipeline's)"),
+        variant: S("The model's variant"),
+        all_stages: B("The model also replaces models stages name for themselves"),
+      },
+      ["run", "action"],
+    ),
   },
-  { name: "batch_action", description: "start (queue every not-started run), cancel (every unfinished run), or rerun (a fresh run for each failed one).", inputSchema: obj({ batch: S("Batch id"), action: S("start | cancel | rerun", { enum: ["start", "cancel", "rerun"] }) }, ["batch", "action"]) },
+  {
+    name: "switch_model",
+    description: "Put runs on another model (or back on their pipeline's with model ''). Queued runs are rebuilt; started ones keep their history and their agents start fresh sessions on it from the next stage. Not for succeeded runs (rerun those).",
+    inputSchema: obj({ runs: { type: "array", items: { type: "string" }, description: "Run ids" }, model: S("provider/model, or '' for the pipeline's"), variant: S("The model's variant"), all_stages: B("Also replace models stages name for themselves") }, ["runs", "model"]),
+  },
+  {
+    name: "delete_articles",
+    description: "Delete runs that aren't working (succeeded, failed, cancelled or queued): their conversations and revisions, and with files their article folders. With status (e.g. failed, cancelled, or 'stopped' for both) and no runs, deletes every run with that status, in a batch if given.",
+    inputSchema: obj({ runs: { type: "array", items: { type: "string" } }, status: S("failed | cancelled | stopped (both) | succeeded | queued"), batch: S("With status: only this batch's runs"), files: B("Also delete their article folders") }),
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: "collect_articles",
+    description: "Gather runs into a new batch (they leave the batch they were in), e.g. every failed run, to retry, rerun or export them together. Give runs, or a status (failed, cancelled, stopped).",
+    inputSchema: obj({ runs: { type: "array", items: { type: "string" } }, status: S("failed | cancelled | stopped (both)"), name: S("The new batch's name") }),
+  },
+  {
+    name: "batch_action",
+    description:
+      "start (queue every not-started run), cancel (every unfinished run), rerun (a fresh run for each failed or cancelled one), retry (pick each failed or cancelled run up where it stopped), or delete_stopped (delete the failed and cancelled runs). rerun and retry take an optional model.",
+    inputSchema: obj(
+      {
+        batch: S("Batch id"),
+        action: S("start | cancel | rerun | retry | delete_stopped", { enum: ["start", "cancel", "rerun", "retry", "delete_stopped"] }),
+        model: S("rerun/retry: provider/model to switch to"),
+        variant: S("The model's variant"),
+        all_stages: B("The model also replaces models stages name for themselves"),
+        files: B("delete_stopped: also delete their article folders"),
+      },
+      ["batch", "action"],
+    ),
+  },
   { name: "waiting", description: "Everything waiting on a person: agents' questions (with suggested answers), approval gates, permission requests.", inputSchema: obj({}), annotations: RO },
   { name: "answer", description: "Answer an agent's question (its ask id from `waiting`). The agent continues with it.", inputSchema: obj({ ask: S("Ask id"), answer: S("The answer") }, ["ask", "answer"]) },
   { name: "decide", description: "Approve or send back at an approval gate (its ask id from `waiting`).", inputSchema: obj({ ask: S("Ask id"), approve: B("true: approve; false: send it back"), comment: S("Shown to the agents; when sending back, what to fix") }, ["ask", "approve"]) },
@@ -224,6 +267,14 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
     const r = engine.store.getRun(str(id));
     if (!r) throw new Error(`no run "${str(id)}"`);
     return r;
+  };
+  const modelArgs = (a: Record<string, unknown>) => (a.model !== undefined ? { model: str(a.model) || null, variant: str(a.variant) || null, allStages: a.all_stages === true } : {});
+  /** Run ids by status ("stopped": failed and cancelled), optionally in one batch. */
+  const byStatus = (a: Record<string, unknown>) => {
+    const st = str(a.status);
+    if (!st) return [];
+    const want = st === "stopped" ? STOPPED : [st];
+    return (a.batch ? engine.store.runsInBatch(str(a.batch)) : engine.store.listRuns(100_000)).filter((r) => want.includes(r.status)).map((r) => r.id);
   };
   const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : typeof v === "string" && v.trim() ? v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean) : []);
 
@@ -344,6 +395,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       case "run_action": {
         const r = run(a.run);
         const act = str(a.action);
+        const m = modelArgs(a);
         const out =
           act === "start" ? await engine.startRun(r.id)
           : act === "start_now" ? await engine.startRun(r.id, { force: true })
@@ -351,8 +403,11 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
           : act === "interrupt" ? engine.pause(r.id, true)
           : act === "resume" ? engine.resume(r.id)
           : act === "cancel" ? await engine.cancel(r.id)
+          : act === "retry" ? await engine.retry(r.id, m)
+          : act === "retry_from_start" ? await engine.retry(r.id, { ...m, fromStart: true })
+          : act === "rerun" ? await engine.rerun(r.id, m)
           : null;
-        if (!out) throw new Error("action is start, start_now, pause, interrupt, resume or cancel");
+        if (!out) throw new Error("action is start, start_now, pause, interrupt, resume, cancel, retry, retry_from_start or rerun");
         return j(short(out));
       }
       case "batch_action": {
@@ -360,8 +415,33 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         const act = str(a.action);
         if (act === "start") return j({ queued: await engine.startBatch(id) });
         if (act === "cancel") return j({ cancelled: await engine.cancelBatch(id) });
-        if (act === "rerun") return j((await engine.rerunFailed(id)).map(short));
-        throw new Error("action is start, cancel or rerun");
+        if (act === "rerun") return j((await engine.rerunFailed(id, true, modelArgs(a))).map(short));
+        if (act === "retry") {
+          const res = await engine.retryBatch(id, modelArgs(a));
+          return j({ retried: res.retried.map(short), errors: res.errors });
+        }
+        if (act === "delete_stopped") {
+          if (!engine.store.getBatch(id)) throw new Error("no such batch");
+          return j(engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: a.files === true }));
+        }
+        throw new Error("action is start, cancel, rerun, retry or delete_stopped");
+      }
+      case "switch_model": {
+        const ids = list(a.runs);
+        if (!ids.length) throw new Error("runs is required");
+        const res = await engine.bulk(ids, "model", { model: str(a.model) || null, variant: str(a.variant) || null, allStages: a.all_stages === true });
+        return j({ switched: res.done.map(short), errors: res.errors });
+      }
+      case "delete_articles": {
+        const ids = list(a.runs).length ? list(a.runs) : byStatus(a);
+        if (!ids.length) throw new Error("nothing to delete: give runs, or a status that matches some");
+        return j(engine.deleteRuns(ids, { files: a.files === true }));
+      }
+      case "collect_articles": {
+        const ids = list(a.runs).length ? list(a.runs) : byStatus(a);
+        if (!ids.length) throw new Error("nothing to collect: give runs, or a status that matches some");
+        const { batch, moved } = engine.collect(ids, str(a.name) || undefined);
+        return j({ batch: batch.id, name: batch.name, runs: moved.map(short) });
       }
       case "waiting": {
         const out = [];

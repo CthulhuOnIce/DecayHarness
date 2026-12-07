@@ -11,9 +11,10 @@
   import type { ApplyOptions, PageForm } from "$core/edit";
   import Icon from "../components/Icon.svelte";
   import QueuedEditor from "../components/QueuedEditor.svelte";
+  import RecoverPanel, { type RecoverMode } from "../components/RecoverPanel.svelte";
   import type { LiveInfo } from "../components/StageNode.svelte";
   import Timeline from "../components/Timeline.svelte";
-  import { type ArticleFiles, api } from "../lib/api";
+  import { type ArticleFiles, type RecoverOptions, api } from "../lib/api";
   import type { Place } from "$core/place";
   import { ago, duration, outcomeClass, usd } from "../lib/format";
   import { isQuestionPipeline, stageOrder, toGraph } from "../lib/graph-model";
@@ -244,6 +245,36 @@
     await attempt(() => api.force(id, outcome, why), `Forced ${outcome}.`);
   }
 
+  /** Retry, re-run or switch model: which panel is open. */
+  let recover = $state<RecoverMode | null>(null);
+  let recoverModes = $state<RecoverMode[]>([]);
+  let recovering = $state(false);
+  const stopped = $derived(run?.status === "failed" || run?.status === "cancelled");
+  const ownModels = $derived(Object.values((pipelineJs.stages ?? {}) as Record<string, { model?: unknown } | null>).some((s) => !!s?.model));
+  function openRecover(mode: RecoverMode, modes: RecoverMode[]) {
+    menu = false;
+    recoverModes = modes;
+    recover = mode;
+  }
+  async function quickRetry() {
+    recovering = true;
+    await attempt(() => api.retry(id), "Retrying.");
+    recovering = false;
+  }
+  async function doRecover(action: "retry" | "rerun" | "model", opts: RecoverOptions) {
+    recovering = true;
+    if (action === "rerun") {
+      const fresh = await attempt(() => api.rerun(id, opts), "Re-running as a new run.");
+      if (fresh) {
+        recover = null;
+        router.go(`/runs/${fresh.id}`);
+      }
+    } else if (action === "model") {
+      if (await attempt(() => api.switchModel(id, { model: opts.model ?? null, variant: opts.variant, allStages: opts.allStages }), "Model switched.")) recover = null;
+    } else if (await attempt(() => api.retry(id, opts), "Retrying.")) recover = null;
+    recovering = false;
+  }
+
   async function del() {
     if (!run) return;
     const files = run.workspace && confirm(`Delete this run.\n\nAlso delete its article folder?\n${run.workspace}\n\nOK deletes the folder too; Cancel keeps it.`);
@@ -311,18 +342,37 @@
                     <div class="menu-label">Force outcome of {currentStage}</div>
                     {#each forceOptions as o}<button onclick={() => force(o)}><span class="badge {outcomeClass(o)}">{o}</span></button>{/each}
                   {/if}
+                  <button onclick={() => openRecover("model", ["model"])}><Icon name="bot" size={14} /> Switch model…</button>
                   <button class="danger" onclick={() => ((menu = false), confirm("Cancel this run?") && attempt(() => api.cancel(id), "Cancelled."))}><Icon name="stop" size={14} /> Cancel run</button>
                 </div>
               {/if}
             </div>
           {:else}
-            <button class="btn sm ghost danger" onclick={del} title="Delete run" aria-label="Delete run"><Icon name="trash" size={14} /></button>
+            {#if stopped}
+              <button class="btn sm primary" disabled={recovering} onclick={quickRetry} title="Pick it up where it stopped, keeping the article and the conversation"><Icon name="play" size={14} /> Retry</button>
+            {/if}
+            <div class="menu-wrap">
+              <button class="btn sm icon" onclick={() => (menu = !menu)} aria-label="More actions" aria-expanded={menu}><Icon name="dots" /></button>
+              {#if menu}
+                <div class="menu card">
+                  {#if stopped}
+                    <button onclick={() => openRecover("retry", ["retry", "start", "rerun", "model"])}><Icon name="bot" size={14} /> Retry on another model…</button>
+                    <button onclick={() => openRecover("start", ["retry", "start", "rerun", "model"])}><Icon name="play" size={14} /> Retry from the start…</button>
+                    <button onclick={() => openRecover("model", ["retry", "start", "rerun", "model"])}><Icon name="edit" size={14} /> Switch model only…</button>
+                  {/if}
+                  <button onclick={() => openRecover("rerun", stopped ? ["retry", "start", "rerun", "model"] : ["rerun"])}><Icon name="repeat" size={14} /> Fresh run of this article…</button>
+                  <button class="danger" onclick={() => ((menu = false), del())}><Icon name="trash" size={14} /> Delete run…</button>
+                </div>
+              {/if}
+            </div>
           {/if}
         </div>
       </div>
       <div class="meta row wrap small">
         <span class="badge {run.status}"><span class="dot {run.status === 'running' ? 'running' : run.status}"></span>{run.status}</span>
         <span class="muted">{run.pipelineName}</span>
+        {#if run.meta?.overrides?.model}<span class="muted mono" title="The model this run's agents use{run.meta.overrides.allStages ? ', every stage' : ''}">{run.meta.overrides.model}{run.meta.overrides.variant ? ` · ${run.meta.overrides.variant}` : ""}</span>{/if}
+        {#if run.meta?.retries}<span class="muted">retried {run.meta.retries}×</span>{/if}
         {#if run.workspace}
           <button class="chip" onclick={() => copy(run.workspace)} title="Copy the article folder's path"><Icon name="file" size={13} /> <code>{run.workspace.split(/[\\/]/).pop()}</code></button>
         {/if}
@@ -337,6 +387,11 @@
         <span class="muted" title={new Date(run.created).toLocaleString()}>{run.status === "queued" ? `queued ${ago(run.created, now)}` : active ? `started ${ago(run.created, now)}` : `took ${duration(run.updated - run.created)}`}</span>
       </div>
       {#if run.error}<div class="err small"><Icon name="warn" size={14} /> {run.error}</div>{/if}
+      {#if recover}
+        {#key recover}
+          <RecoverPanel modes={recoverModes} initial={recover} busy={recovering} {ownModels} onsubmit={doRecover} oncancel={() => (recover = null)} />
+        {/key}
+      {/if}
       {#if run.status === "queued"}
         <div class="queued-note small">
           <Icon name="pause" size={14} />

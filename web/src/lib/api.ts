@@ -107,6 +107,21 @@ export interface BatchGroup {
   reasons: string[];
 }
 
+export type BulkAction = "retry" | "rerun" | "model" | "cancel" | "delete" | "collect";
+/** How to bring back a stopped run: from where (retry) and on which model (model undefined: keep it; null: the pipeline's). */
+export interface RecoverOptions {
+  model?: string | null;
+  variant?: string | null;
+  allStages?: boolean;
+  fromStart?: boolean;
+}
+export interface BulkResult {
+  done: RunListItem[];
+  deleted: string[];
+  errors: { id: string; title: string; error: string }[];
+  batch?: Batch;
+}
+
 async function call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -171,7 +186,9 @@ export const api = {
     call<{ batch: Batch; runs: RunListItem[]; errors: string[] }>("/batches", { method: "POST", json: b }),
   updateBatch: (id: string, b: { name?: string; notes?: string }) => call<Batch>(`/batches/${id}`, { method: "PATCH", json: b }),
   deleteBatch: (id: string, runs = false) => call(`/batches/${id}${runs ? "?runs=1" : ""}`, { method: "DELETE" }),
-  batchAction: (id: string, action: "start" | "cancel" | "rerun") => call<unknown>(`/batches/${id}/${action}`, { method: "POST", json: {} }),
+  batchAction: (id: string, action: "start" | "cancel" | "rerun" | "retry", opts: RecoverOptions = {}) => call<unknown>(`/batches/${id}/${action}`, { method: "POST", json: opts }),
+  /** Delete a batch's failed and cancelled runs (files: their folders too). */
+  deleteStopped: (id: string, files = false) => call<{ deleted: string[]; skipped: { id: string; title: string; why: string }[]; foldersKept: string[] }>(`/batches/${id}/delete-stopped`, { method: "POST", json: { files } }),
   exportReport: (q: string) => call<{ pages: number; sources: number; notes: string[]; skipped: { runId: string; title: string; why: string }[] }>(`/export/bundle.json?${q}&report=1`),
   library: (q: { q?: string; kind?: string; origin?: string; limit?: number } = {}) => {
     const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
@@ -200,6 +217,13 @@ export const api = {
   pause: (id: string, hard = false) => call<Run>(`/runs/${id}/pause`, { method: "POST", json: { hard } }),
   resume: (id: string) => call<Run>(`/runs/${id}/resume`, { method: "POST", json: {} }),
   cancel: (id: string) => call<Run>(`/runs/${id}/cancel`, { method: "POST", json: {} }),
+  /** Pick a failed or cancelled run up where it stopped (or from the start), optionally on another model. */
+  retry: (id: string, opts: RecoverOptions & { now?: boolean } = {}) => call<Run>(`/runs/${id}/retry`, { method: "POST", json: opts }),
+  /** A fresh run of the same article. */
+  rerun: (id: string, opts: RecoverOptions & { start?: boolean } = {}) => call<Run>(`/runs/${id}/rerun`, { method: "POST", json: opts }),
+  switchModel: (id: string, m: { model: string | null; variant?: string | null; allStages?: boolean }) => call<Run>(`/runs/${id}/model`, { method: "POST", json: m }),
+  bulk: (ids: string[], action: BulkAction, opts: RecoverOptions & { files?: boolean; name?: string } = {}) =>
+    call<BulkResult>("/runs/bulk", { method: "POST", json: { ids, action, ...opts } }),
   comment: (id: string, body: string) => call(`/runs/${id}/comment`, { method: "POST", json: { body } }),
   force: (id: string, outcome: string, comment: string) => call(`/runs/${id}/force`, { method: "POST", json: { outcome, comment } }),
   gate: (askId: string, approve: boolean, comment: string) => call<Ask>(`/asks/${askId}/gate`, { method: "POST", json: { approve, comment } }),

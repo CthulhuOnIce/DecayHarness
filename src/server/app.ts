@@ -5,15 +5,14 @@ import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "hono/bun";
-import { rmSync } from "node:fs";
 import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
 import { groupItems } from "../core/grouping";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle } from "../core/checks";
 import { CheckRulesSchema } from "../core/schema";
-import { type RunListItem, TERMINAL } from "../core/types";
+import { type RunListItem, STOPPED, TERMINAL } from "../core/types";
 import { loadPipeline } from "../core/yamlio";
-import type { BatchItem, Engine } from "../engine/engine";
+import { BULK_ACTIONS, type BatchItem, type BulkAction, type Engine } from "../engine/engine";
 import { slugify } from "../engine/article";
 import { exportFilename, exportMarkdown } from "../engine/export";
 import { buildPlace } from "../core/place";
@@ -255,13 +254,20 @@ export function createApp(engine: Engine, opts: AppOptions) {
 
   // ?files=1 also deletes the article folder.
   api.delete("/runs/:id", async (c) => {
-    const run = engine.store.getRun(c.req.param("id"));
-    if (!run) return c.json({ error: "run not found" }, 404);
-    if (!TERMINAL.includes(run.status) && run.status !== "queued") throw new Error("cancel the run before deleting it");
-    const removeFiles = c.req.query("files") === "1" && !!run.workspace;
-    if (removeFiles) rmSync(run.workspace, { recursive: true, force: true });
-    engine.store.deleteRun(run.id);
-    return c.json({ ok: true, folderKept: removeFiles ? null : run.workspace || null });
+    const id = c.req.param("id");
+    if (!engine.store.getRun(id)) return c.json({ error: "run not found" }, 404);
+    const res = engine.deleteRuns([id], { files: c.req.query("files") === "1" });
+    if (res.skipped.length) throw new Error(res.skipped[0]!.why);
+    return c.json({ ok: true, folderKept: res.foldersKept[0] ?? null });
+  });
+
+  // Many runs at once: retry, rerun, model, cancel, delete (files: also their folders) or collect (into a new batch).
+  api.post("/runs/bulk", async (c) => {
+    const b = await c.req.json<{ ids?: string[]; action?: string; model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; name?: string }>();
+    if (!Array.isArray(b.ids) || !b.ids.length) throw new Error("ids is required");
+    if (!BULK_ACTIONS.includes(b.action as BulkAction)) throw new Error(`action is one of ${BULK_ACTIONS.join(", ")}`);
+    const res = await engine.bulk(b.ids.map(String), b.action as BulkAction, { model: b.model, variant: b.variant, allStages: !!b.allStages, fromStart: !!b.fromStart, files: !!b.files, name: b.name });
+    return c.json({ ...res, done: res.done.map(listItem).map(light) });
   });
 
   // The article: as it is in its folder now, or revision ?rev=N; with its check.
@@ -364,6 +370,19 @@ export function createApp(engine: Engine, opts: AppOptions) {
   // Start a queued run; ?now=1 ignores the limit on runs at once.
   api.post("/runs/:id/start", async (c) => c.json(await engine.startRun(c.req.param("id"), { force: c.req.query("now") === "1" })));
   api.post("/runs/:id/cancel", async (c) => c.json(await engine.cancel(c.req.param("id"))));
+  type ModelChoice = { model?: string | null; variant?: string | null; allStages?: boolean };
+  // A failed or cancelled run picks up where it stopped (fromStart: from the first stage); model: on another one; now: ignore the limit on runs at once.
+  api.post("/runs/:id/retry", async (c) => {
+    const b = await c.req.json<ModelChoice & { fromStart?: boolean; now?: boolean }>().catch(() => ({}) as ModelChoice & { fromStart?: boolean; now?: boolean });
+    return c.json(await engine.retry(c.req.param("id"), { ...b, fromStart: !!b.fromStart, now: !!b.now }));
+  });
+  // A fresh run of the same article (start: false leaves it queued).
+  api.post("/runs/:id/rerun", async (c) => {
+    const b = await c.req.json<ModelChoice & { start?: boolean }>().catch(() => ({}) as ModelChoice & { start?: boolean });
+    return c.json(await engine.rerun(c.req.param("id"), b), 201);
+  });
+  // Switch a run's model (model: null goes back to the pipeline's).
+  api.post("/runs/:id/model", async (c) => c.json(await engine.switchModel(c.req.param("id"), await c.req.json<ModelChoice>())));
   api.post("/runs/:id/comment", async (c) => {
     const { body } = await c.req.json<{ body: string }>();
     if (!body?.trim()) throw new Error("comment is empty");
@@ -456,7 +475,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const id = c.req.param("id");
     if (!engine.store.getBatch(id)) return c.json({ error: "batch not found" }, 404);
     if (c.req.query("runs") === "1") {
-      for (const r of engine.store.runsInBatch(id)) if (TERMINAL.includes(r.status) || r.status === "queued") engine.store.deleteRun(r.id);
+      engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => TERMINAL.includes(r.status) || r.status === "queued").map((r) => r.id));
     }
     engine.store.deleteBatch(id);
     engine.bus.emit({ type: "batch-deleted", id });
@@ -464,7 +483,23 @@ export function createApp(engine: Engine, opts: AppOptions) {
   });
   api.post("/batches/:id/start", async (c) => c.json({ queued: await engine.startBatch(c.req.param("id")) }));
   api.post("/batches/:id/cancel", async (c) => c.json({ cancelled: await engine.cancelBatch(c.req.param("id")) }));
-  api.post("/batches/:id/rerun", async (c) => c.json((await engine.rerunFailed(c.req.param("id"))).map(listItem).map(light)));
+  api.post("/batches/:id/rerun", async (c) => {
+    const b = await c.req.json<{ model?: string | null; variant?: string | null; allStages?: boolean }>().catch(() => ({}));
+    return c.json((await engine.rerunFailed(c.req.param("id"), true, b)).map(listItem).map(light));
+  });
+  // Retry every failed or cancelled run in place.
+  api.post("/batches/:id/retry", async (c) => {
+    const b = await c.req.json<{ model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean }>().catch(() => ({}));
+    const res = await engine.retryBatch(c.req.param("id"), b);
+    return c.json({ retried: res.retried.map(listItem).map(light), errors: res.errors });
+  });
+  // Delete every failed or cancelled run (files: also their folders).
+  api.post("/batches/:id/delete-stopped", async (c) => {
+    const id = c.req.param("id");
+    if (!engine.store.getBatch(id)) return c.json({ error: "batch not found" }, 404);
+    const b = await c.req.json<{ files?: boolean }>().catch(() => ({}) as { files?: boolean });
+    return c.json(engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: !!b.files }));
+  });
 
   // exports: finished articles as one Decaynet import file --------------------
   /** ?runs=a,b,c, or every run of ?batch=… that succeeded (?all=1: every run that has an article). */
