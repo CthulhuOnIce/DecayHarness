@@ -3,6 +3,7 @@
   import { INCLUDE, STAGE_ID } from "$core/schema";
   import { COMMON_PARAMS, SOURCE_CATALOG, sourceInfo } from "$core/lookups";
   import { type GPipeline, type GStage, loopBodyOf, outcomeColor, primary } from "../lib/graph-model";
+  import FillEditor from "./FillEditor.svelte";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
 
@@ -52,6 +53,13 @@
     onfield("include", all.every((x) => next.includes(x)) ? undefined : all.filter((x) => next.includes(x)));
   }
 
+  /** Set a field of the stage's `save` (dropping what's empty). */
+  function setSave(k: string, v: unknown) {
+    const next: Record<string, unknown> = { ...(r.save ?? {}), [k]: v };
+    for (const [key, val] of Object.entries(next)) if (val === undefined) delete next[key];
+    onfield("save", next);
+  }
+
   function setType(t: string) {
     onfield("type", t);
     if (t !== "agent") {
@@ -61,7 +69,13 @@
     if (t !== "loop" && t !== "agent") for (const f of ["briefs_for", "model", "variant"]) if (f in r) onfield(f, undefined);
     if (t === "command" && !r.run) onfield("run", "python validate.py ${bundle}");
     if (t !== "check") for (const f of ["rules", "fail_on"]) if (f in r) onfield(f, undefined);
-    if (t !== "lookup") for (const f of ["source", "args", "each"]) if (f in r) onfield(f, undefined);
+    if (t !== "lookup") for (const f of ["source", "args"]) if (f in r) onfield(f, undefined);
+    if (t !== "lookup" && t !== "fill" && t !== "compose" && "each" in r) onfield("each", undefined);
+    if (t !== "lookup" && t !== "command" && "save" in r) onfield("save", undefined);
+    if (t !== "fill") for (const f of ["set", "names", "conditions", "addresses", "facts", "links", "tags", "place"]) if (f in r) onfield(f, undefined);
+    if (t !== "fill" && t !== "compose" && "overwrite" in r) onfield("overwrite", undefined);
+    if (t !== "compose") for (const f of ["template", "summary"]) if (f in r) onfield(f, undefined);
+    if (t !== "compose" && t !== "end" && "status" in r) onfield("status", undefined);
     if (t === "lookup" && !r.source) onfield("source", "indiana_aerials");
     if (t === "agent" && !r.prompt) onfield("prompt", "Describe what this agent should do.\n");
     if (t === "end") onfield("on", undefined);
@@ -102,6 +116,8 @@
         <option value="agent">Agent</option>
         <option value="check">Bundle check</option>
         <option value="lookup">Lookup (no agent)</option>
+        <option value="fill">Fill in details (no agent)</option>
+        <option value="compose">Compose skeleton (no agent)</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
         <option value="loop">Loop (one item at a time)</option>
@@ -263,6 +279,36 @@
         <span class="hint">Runs through the shell in the article folder. Exit 0 = pass. ${"{bundle}"} and ${"{images}"} are the files' paths.</span>
       {/if}
     </label>
+    <label class="check">
+      <input type="checkbox" checked={!!r.save} onchange={(e) => onfield("save", e.currentTarget.checked ? { facts: { fact_key: "${output}" } } : undefined)} />
+      <span>Save its output into the article <span class="hint">(as a fact, a field, rows), when it passes</span></span>
+    </label>
+    {#if r.save}
+      {@const save = r.save as Record<string, any>}
+      <div class="grid2">
+        <label class="field">Read the output as
+          <select value={save.parse ?? "text"} onchange={(e) => setSave("parse", e.currentTarget.value === "text" ? undefined : e.currentTarget.value)}>
+            <option value="text">Text: ${"{output}"}</option>
+            <option value="json">JSON: ${"{json.path.to.value}"}</option>
+            <option value="lines">Lines: ${"{line.1}"}, ${"{line.2}"}…</option>
+          </select>
+        </label>
+        <label class="field">Match <span class="hint">regex: ${"{match.1}"}… its groups</span>
+          <input type="text" class="code" value={save.match ?? ""} placeholder={"Opened (\\d{4})"} onchange={(e) => setSave("match", e.currentTarget.value || undefined)} />
+        </label>
+      </div>
+      <div class="grid2">
+        <label class="field">Cite it as <span class="hint">source title; empty: uncited</span>
+          <input type="text" value={save.source?.title ?? ""} placeholder="Assessor's record card" onchange={(e) => setSave("source", e.currentTarget.value.trim() ? { ...(save.source ?? {}), title: e.currentTarget.value.trim() } : undefined)} />
+        </label>
+        {#if save.source}
+          <label class="field">Source URL
+            <input type="text" class="code" value={save.source.url ?? ""} onchange={(e) => setSave("source", { ...save.source, url: e.currentTarget.value.trim() || undefined })} />
+          </label>
+        {/if}
+      </div>
+      <FillEditor spec={save} set={setSave} vars={save.parse === "json" ? "${output}, ${json.…}" : save.parse === "lines" ? "${output}, ${line.N}" : "${output}"} />
+    {/if}
   {:else if stage.type === "lookup"}
     {@const info = sourceInfo(String(r.source ?? ""))}
     {@const args = (r.args ?? {}) as Record<string, unknown>}
@@ -306,6 +352,80 @@
       <span class="hint">
         {Object.keys({ ...COMMON_PARAMS, ...(info?.params ?? {}) }).join(", ")}. Variables: ${"{subject.name}"}, ${"{subject.address}"}, ${"{subject.kind}"}, ${"{run.title}"}, ${"{region}"}, ${"{region.city}"}, ${"{region.state}"} (Settings › Sources).
       </span>
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={!!r.save} onchange={(e) => onfield("save", e.currentTarget.checked ? {} : undefined)} />
+      <span>Write what it finds into the article <span class="hint">(dates, names, addresses, conditions, facts, sources, photographs)</span></span>
+    </label>
+    {#if r.save}
+      {@const save = r.save as Record<string, any>}
+      <div class="grid2">
+        <label class="field">Use
+          <select value={save.pick ?? "best"} onchange={(e) => setSave("pick", e.currentTarget.value === "best" ? undefined : e.currentTarget.value)}>
+            <option value="best">The result about the subject</option>
+            <option value="first">The first result</option>
+            <option value="all">Every result</option>
+          </select>
+        </label>
+        {#if (save.pick ?? "best") === "best"}
+          <label class="field">Within <span class="hint">metres, for results with a place</span>
+            <input type="number" min="1" max="5000" value={save.within ?? ""} placeholder="30" onchange={(e) => setSave("within", num(e.currentTarget.value))} />
+          </label>
+        {/if}
+        <label class="field">Photographs <span class="hint">to images.md (photo sources)</span>
+          <input type="number" min="0" max="20" value={save.images ?? ""} placeholder={save.auto === false ? "0" : "3"} onchange={(e) => setSave("images", num(e.currentTarget.value))} />
+        </label>
+      </div>
+      <div class="row wrap">
+        <label class="check"><input type="checkbox" checked={save.auto !== false} onchange={(e) => setSave("auto", e.currentTarget.checked ? undefined : false)} /> The source's own reading (dates, names, conditions, facts it knows)</label>
+        <label class="check"><input type="checkbox" checked={save.cite !== false} onchange={(e) => setSave("cite", e.currentTarget.checked ? undefined : false)} /> Add the result as a source and cite it</label>
+      </div>
+      <FillEditor spec={save} set={setSave} vars={"${title}, ${date}, ${year}, ${url}, ${text}, ${data.…}"} />
+      <span class="hint small">"About the subject": a result that names it, is at its address, or is the nearest within the distance and isn't named as something else. Nothing about it, nothing written.</span>
+    {/if}
+  {:else if stage.type === "fill"}
+    <p class="small muted loop-help">Fills page details in with no agent: fields, timelines and tags from templates, using what earlier stages found. Routes: <b>done</b> (it changed something), <b>unchanged</b>, <b>error</b>.</p>
+    <div class="grid2">
+      <label class="field">For
+        <select value={r.each ?? "subject"} onchange={(e) => onfield("each", e.currentTarget.value === "subject" ? undefined : e.currentTarget.value)}>
+          <option value="subject">Each subject's page</option>
+          <option value="run">The first page only</option>
+        </select>
+      </label>
+      <label class="check over">
+        <input type="checkbox" checked={r.place === true} onchange={(e) => onfield("place", e.currentTarget.checked || undefined)} />
+        Link the streets it fronts and the district it's in (from the site's map)
+      </label>
+    </div>
+    <FillEditor spec={r} set={onfield} />
+  {:else if stage.type === "compose"}
+    <p class="small muted loop-help">Writes a plain skeleton article from the page's details, with no agent: what and where it is, its lifespan, other names, the condition timeline, facts and links, each sentence cited. Routes: <b>written</b>, <b>unchanged</b>, <b>error</b>.</p>
+    <div class="grid2">
+      <label class="field">Write over
+        <select value={r.overwrite ?? "composed"} onchange={(e) => onfield("overwrite", e.currentTarget.value === "composed" ? undefined : e.currentTarget.value)}>
+          <option value="composed">An empty article, or one only this stage wrote</option>
+          <option value="empty">Only an empty article</option>
+          <option value="always">Any article</option>
+        </select>
+      </label>
+      <label class="field">Status <span class="hint">when the article has none</span>
+        <input type="text" class="code" value={r.status ?? ""} placeholder="stub" onchange={(e) => onfield("status", e.currentTarget.value.trim() || undefined)} />
+      </label>
+      <label class="field">For
+        <select value={r.each ?? "subject"} onchange={(e) => onfield("each", e.currentTarget.value === "subject" ? undefined : e.currentTarget.value)}>
+          <option value="subject">Each subject's page</option>
+          <option value="run">The first page only</option>
+        </select>
+      </label>
+      <label class="check over">
+        <input type="checkbox" checked={r.summary !== false} onchange={(e) => onfield("summary", e.currentTarget.checked ? undefined : false)} />
+        Also write the summary when it's empty
+      </label>
+    </div>
+    <label class="field">
+      Template <span class="hint">markdown; empty: the default</span>
+      <textarea class="code" rows="6" value={r.template ?? ""} placeholder={"${lead} ${lifespan} ${names}\n\n## History\n\n${history}\n\n## Details\n\n${details} ${connections}"} onchange={(e) => onfield("template", e.currentTarget.value.trim() ? e.currentTarget.value : undefined)}></textarea>
+      <span class="hint">Parts: ${"{lead}"}, ${"{lifespan}"}, ${"{names}"}, ${"{addresses}"}, ${"{history}"}, ${"{details}"}, ${"{connections}"}; also ${"{name}"}, ${"{kind}"}, an earlier stage's ${"{stage_id.field}"} and pipeline vars. Headings left empty are dropped.</span>
     </label>
   {:else if stage.type === "check"}
     {@const rules = (r.rules ?? {}) as Record<string, any>}
@@ -642,5 +762,9 @@
   }
   .narrow-field {
     max-width: 160px;
+  }
+  .over {
+    align-self: end;
+    min-height: 36px;
   }
 </style>

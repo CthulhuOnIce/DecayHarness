@@ -125,6 +125,15 @@ export interface RunMeta {
   /** Queued for the next free slot (settings.maxConcurrent). */
   autoStart?: boolean;
   lastCheck?: CheckSummary;
+  /**
+   * What stages saved for later templates (${stage_id.field}), by subject
+   * (its name, lower-cased; "" for the run) then by stage.
+   */
+  values?: Record<string, Record<string, Record<string, string>>>;
+  /** Sources of each page's lifespan (pages can't cite their own from/until), by page name, lower-cased. */
+  provenance?: Record<string, { from?: string; until?: string }>;
+  /** The article body a compose stage last wrote, per page (a hash), so it can tell whether anyone changed it since. */
+  composed?: Record<string, string>;
 }
 
 export type LogKind =
@@ -148,6 +157,10 @@ export type LogKind =
   | "answer"
   /** What a lookup stage found (aerial photos, newspapers, records…), also in DOSSIER.md. */
   | "lookup"
+  /** Details written into the article without an agent (fill stages, lookups and commands that save). */
+  | "fill"
+  /** A skeleton article a compose stage wrote. */
+  | "compose"
   | "system";
 
 export interface Finding {

@@ -11,7 +11,11 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
-import { type Bundle, type BundleSource, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText } from "../core/bundle";
+import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
+import { composeArticle } from "../core/compose";
+import { type Hydration, type Row, applyHydration, emptyHydration, flatVars, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
+import { addImages, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
+import type { FormattedItem } from "./sources";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
 import { parseImageDoc } from "../core/imagedoc";
 import { type ApplyOptions, type EditSection, type PageForm, applyPageEdit, pageForm, pageIndex, patchForm } from "../core/edit";
@@ -19,6 +23,8 @@ import {
   type AgentStage,
   type CheckStage,
   type CommandStage,
+  type ComposeStage,
+  type FillStage,
   type GateStage,
   type LoopStage,
   type LookupStage,
@@ -37,7 +43,7 @@ import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } fr
 import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
-import { IMAGES_FILE, BUNDLE_FILE, DOSSIER_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, truncateMiddle } from "./article";
+import { IMAGES_FILE, BUNDLE_FILE, DOSSIER_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, stripTemplate, truncateMiddle } from "./article";
 import { type Place, buildPlace, formatPlace } from "../core/place";
 import { SettingsStore } from "./settings";
 import { HttpCache } from "./cache";
@@ -1160,6 +1166,10 @@ export class Engine {
           return await this.runLoop(run, p, stageId, stage, l);
         case "lookup":
           return await this.runLookupStage(run, p, stageId, stage, visit, l);
+        case "fill":
+          return await this.runFillStage(run, p, stageId, stage, visit, l);
+        case "compose":
+          return await this.runComposeStage(run, p, stageId, stage, visit, l);
         default:
           throw new Error(`cannot execute ${stage.type} stage`);
       }
@@ -1433,6 +1443,13 @@ export class Engine {
       body: `\`$ ${cmd}\` — ${status} in ${(res.durationMs / 1000).toFixed(1)}s\n\n\`\`\`\n${res.output.trimEnd()}\n\`\`\``,
       data: { code: res.code, durationMs: res.durationMs, timedOut: res.timedOut },
     });
+    if (outcome === "pass" && stage.save) {
+      const problem = await this.saveCommandOutput(run, p, stageId, stage, res.output, visit).catch((err: Error) => `Couldn't save its output: ${err.message}`);
+      if (problem) {
+        this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", body: problem });
+        return "error";
+      }
+    }
     if (outcome === "fail") {
       const tail = res.output.trimEnd().slice(-3000);
       l.handoff = { kind: "command", todos: [], summary: `\`${cmd}\` ${status}.${tail ? `\n\n\`\`\`\n${tail}\n\`\`\`` : ""}`, findings: [] };
@@ -1911,33 +1928,36 @@ export class Engine {
   /**
    * A lookup stage: the source, for each subject (or once), with no agent.
    * found: something came back; empty: nothing did; error: every lookup failed.
+   * With `save`, what it found about the subject is also written into the article.
    */
   private async runLookupStage(run: Run, p: Pipeline, stageId: string, stage: LookupStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
     const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
-    const region = this.settings.get().region;
     const results: LookupOutcome[] = [];
+    const saved: string[] = [];
+    let changed = false;
     for (let i = 0; i < subjects.length; i++) {
       const subject = subjects[i];
-      const vars: Record<string, string | undefined> = {
-        ...p.vars,
-        "run.title": run.title,
-        region,
-        // "Gary, Indiana" → Gary, Indiana.
-        "region.city": region?.split(",")[0]?.trim(),
-        "region.state": region?.split(",")[1]?.trim(),
-        "subject.name": subject?.name ?? run.title,
-        "subject.kind": subject?.kind,
-        "subject.address": subject?.address,
-        "subject.notes": subject?.notes,
-      };
+      const vars = this.stageVars(run, p, subject);
       const args = expandArgs(stage.args, vars);
       this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}${subjects.length > 1 ? ` · ${subject?.name}` : ""}`, `Looking up ${JSON.stringify(args)} in ${stage.source}`);
       const res = await this.lookups.run(stage.source, args, run, { subject, subjectIndex: i });
       results.push(res);
       this.emitActivity(run.id, stageId, null, "output", null, `${res.markdown}\n\n(${(res.ms / 1000).toFixed(1)} s)`);
-      if (res.items.length) this.lookups.dossier(run, `${title}${subjects.length > 1 && subject ? ` · ${subject.name}` : ""}`, res.markdown);
+      if (!res.items.length) continue;
+      this.lookups.dossier(run, `${title}${subjects.length > 1 && subject ? ` · ${subject.name}` : ""}`, res.markdown);
+      // What later stages can use: ${stage_id.title}, ${stage_id.data.architect}…
+      const used = pickItems(res.items, stage.save ?? { pick: "best", within: 30 }, subject);
+      this.saveValues(run.id, subject, stageId, { ...itemVars(used[0] ?? res.items[0]!), count: String(res.items.length) });
+      if (!stage.save) continue;
+      try {
+        const r = await this.saveLookup(run, p, stage, subject, i, res.items, used, vars);
+        if (r.changed) changed = true;
+        if (r.note) saved.push(subjects.length > 1 && subject ? `**${subject.name}**: ${r.note}` : r.note);
+      } catch (err) {
+        saved.push(`${subject ? `**${subject.name}**: ` : ""}couldn't save: ${(err as Error).message}`);
+      }
     }
     const found = results.reduce((n, r) => n + r.items.length, 0);
     const failed = results.filter((r) => r.error);
@@ -1954,7 +1974,244 @@ export class Engine {
       body: truncateMiddle(body, 24_000) + (found ? `\n\n(In ${DOSSIER_FILE}, with everything else looked up for this article.)` : ""),
       data: { source: stage.source, found, failed: failed.length, ms: results.reduce((n, r) => n + r.ms, 0) },
     });
+    if (stage.save) {
+      this.log(run.id, { kind: "fill", stage: stageId, visit: visit.n, author: title, outcome: changed ? "done" : "unchanged", body: saved.length ? saved.join("\n\n") : "Nothing found to write into the article." });
+      if (changed && p.article.revisions) this.snapshotRevision(run, `${title}: saved what it found`, stageId, visit.n, true);
+    }
     return outcome;
+  }
+
+  /** A lookup's results written into a subject's page (and its photographs into images.md). */
+  private async saveLookup(run: Run, p: Pipeline, stage: LookupStage, subject: Subject | undefined, i: number, items: FormattedItem[], used: FormattedItem[], vars: Record<string, string | undefined>): Promise<{ changed: boolean; note: string }> {
+    const save = stage.save!;
+    const notes: string[] = [];
+    let changed = false;
+    const v = await this.vocabulary();
+    const { page } = this.articlePage(run, subject, i);
+    const kind = String(page.kind ?? subject?.kind ?? "") || undefined;
+    for (const item of used) {
+      const iv = itemVars(item);
+      const auto = save.auto ? withVocabulary(autoHydration(stage.source, item, kind), v) : emptyHydration();
+      const h = mergeHydrations(resolveFill(save, (k) => iv[k] ?? vars[k]), auto);
+      // "765-95 Broadway" (a parcel's range) is the "791 Broadway" the page already has.
+      const have = addressesOf(page).map((a) => String(a.raw ?? "")).filter(Boolean);
+      h.addresses = h.addresses.filter((r) => !have.some((a) => sameAddress(String(r.raw), a) || sameAddress(a, String(r.raw))));
+      if (save.cite) h.source = itemSource(item);
+      const r = this.hydrate(run, subject, i, h, save.overwrite);
+      if (r.changes.length) {
+        changed = true;
+        notes.push(`From [${item.title}](${item.url ?? ""}): ${r.changes.join("; ")}.`);
+      }
+    }
+    // Photographs: the ones found (a photo search is about the subject already), or only those picked.
+    const max = save.images ?? (save.auto ? 3 : 0);
+    if (max && photoSource(stage.source) && run.workspace) {
+      const file = join(run.workspace, IMAGES_FILE);
+      const raw = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const comments = raw.match(/<!--[\s\S]*?-->/g)?.join("\n") ?? "";
+      const r = addImages(stripTemplate(raw), save.pick === "best" ? items : used, max);
+      if (r.added) {
+        writeFileSync(file, `${comments ? `${comments}\n\n` : ""}${r.images}`);
+        changed = true;
+        notes.push(`Added ${r.added} photograph${r.added === 1 ? "" : "s"} to ${IMAGES_FILE}.`);
+      }
+    }
+    if (!used.length) notes.push(`None of the ${items.length} result${items.length === 1 ? "" : "s"} is clearly about ${subject?.name ?? run.title}, so nothing was written${save.pick === "best" ? ` (pick: best wants one that names it, is at its address, or lies within ${save.within} m)` : ""}.`);
+    else if (!changed) notes.push("The article already had everything it found.");
+    return { changed, note: notes.join("\n") };
+  }
+
+  /**
+   * A command's output written into the article: "save output as fact". Its
+   * values are kept for later templates (${stage_id.output}, ${stage_id.json.x}).
+   */
+  private async saveCommandOutput(run: Run, p: Pipeline, stageId: string, stage: CommandStage, output: string, visit: Visit): Promise<string | null> {
+    const save = stage.save!;
+    const title = stage.title ?? stageId;
+    const text = output.trim();
+    const ov: Record<string, string> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
+    if (save.parse === "lines") text.split(/\r?\n/).forEach((line, n) => (ov[`line.${n + 1}`] = line.trim()));
+    if (save.parse === "json") {
+      try {
+        Object.assign(ov, flatVars({ json: JSON.parse(text) as unknown }));
+      } catch {
+        return `${title}'s output isn't JSON (save.parse: json), so nothing was saved.`;
+      }
+    }
+    if (save.match) {
+      let re: RegExp;
+      try {
+        re = new RegExp(save.match, "m");
+      } catch (err) {
+        return `save.match isn't a valid regular expression: ${(err as Error).message}`;
+      }
+      const m = re.exec(text);
+      if (m) m.forEach((g, n) => g !== undefined && (ov[`match.${n}`] = g));
+    }
+    this.saveValues(run.id, undefined, stageId, ov);
+    const subject = subjectsOf(run)[0];
+    const vars = this.stageVars(run, p, subject);
+    const h = resolveFill(save, (k) => ov[k] ?? vars[k]);
+    if (save.source) h.source = { key: save.source.title, title: save.source.title, kind: save.source.kind ?? "website", ...(save.source.url ? { url: save.source.url } : {}), ...(save.source.notes ? { notes: save.source.notes } : {}) };
+    const r = this.hydrate(run, subject, 0, h, save.overwrite);
+    this.log(run.id, { kind: "fill", stage: stageId, visit: visit.n, author: title, outcome: r.changes.length ? "done" : "unchanged", body: r.changes.length ? `Saved into the article: ${r.changes.join("; ")}.` : save.match && ov["match.0"] === undefined ? `The output didn't match \`${save.match}\`, so nothing was saved.` : "Nothing new to save: the article already had it." });
+    if (r.changes.length && p.article.revisions) this.snapshotRevision(run, `${title}: saved its output`, stageId, visit.n, true);
+    return null;
+  }
+
+  /** A fill stage: fields, rows and tags from templates, and with `place`, the streets and district from the map. */
+  private async runFillStage(run: Run, p: Pipeline, stageId: string, stage: FillStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const notes: string[] = [];
+    let changed = false;
+    for (let i = 0; i < subjects.length; i++) {
+      const subject = subjects[i];
+      const { page } = this.articlePage(run, subject, i);
+      const h = resolveFill(stage, (k) => this.stageVars(run, p, subject, page)[k]);
+      if (stage.place && i === 0) h.links.push(...(await this.placeLinks(run, page)));
+      const r = this.hydrate(run, subject, i, h, stage.overwrite);
+      if (r.changes.length) changed = true;
+      const who = subjects.length > 1 ? `**${subject?.name ?? pageName(page)}**: ` : "";
+      notes.push(`${who}${r.changes.length ? `${r.changes.join("; ")}.` : "nothing new."}`);
+    }
+    const outcome = changed ? "done" : "unchanged";
+    this.emitActivity(run.id, stageId, null, "output", null, notes.join("\n"));
+    this.log(run.id, { kind: "fill", stage: stageId, visit: visit.n, author: title, outcome, body: notes.join("\n\n") });
+    if (changed && p.article.revisions) this.snapshotRevision(run, `${title}: filled in details`, stageId, visit.n, true);
+    return outcome;
+  }
+
+  /** Where the subject is, as links: the streets it fronts (located_on) and the districts it lies in (located_in), from the site's map. */
+  private async placeLinks(run: Run, page: BundlePage): Promise<Row[]> {
+    const place = await this.placeFor(run).catch(() => null);
+    const today = place?.snapshots[0];
+    if (!today) return [];
+    const kind = String(page.kind ?? "");
+    const rows: Row[] = [];
+    if (!["person", "organization", "event", "media", "street", "district"].includes(kind))
+      for (const s of today.streets.filter((x) => x.distance <= 40).slice(0, 2)) rows.push({ predicate: "located_on", target: s.slug ?? s.name, target_kind: "street" });
+    for (const d of today.here.filter((x) => x.kind === "district")) rows.push({ predicate: "located_in", target: d.slug ?? d.name, target_kind: "district" });
+    return rows;
+  }
+
+  /** A compose stage: a skeleton article from each page's details. */
+  private async runComposeStage(run: Run, p: Pipeline, stageId: string, stage: ComposeStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const v = await this.vocabulary();
+    const region = this.settings.get().region;
+    const notes: string[] = [];
+    let written = 0;
+    for (let i = 0; i < subjects.length; i++) {
+      const subject = subjects[i];
+      const { bundle, index, page } = this.articlePage(run, subject, i);
+      const name = pageName(page);
+      const key = name.toLowerCase();
+      const meta = this.mustRun(run.id).meta ?? {};
+      const art = articleOf(page);
+      const body = art.body.trim();
+      const mine = !!body && meta.composed?.[key] === hashText(body);
+      if (body && (stage.overwrite === "empty" || (stage.overwrite === "composed" && !mine))) {
+        notes.push(`**${name}** already has an article${stage.overwrite === "composed" ? " that someone else wrote or changed" : ""}, so it was left as it is.`);
+        continue;
+      }
+      const vars = this.stageVars(run, p, subject, page);
+      const c = composeArticle(page, { vocabulary: v, region, provenance: meta.provenance?.[key], template: stage.template, vars: (k) => vars[k] });
+      const b = structuredClone(bundle);
+      const pg = b.pages[index] as BundlePage & Record<string, unknown>;
+      const status = art.status ?? stage.status;
+      const summary = stage.summary && !String(pg.summary ?? "").trim() ? c.summary : undefined;
+      if (c.body === body && art.status === status && !summary) {
+        notes.push(`**${name}**: unchanged.`);
+        continue;
+      }
+      pg.article = { ...(pg.article && typeof pg.article === "object" ? pg.article : {}), body: c.body, ...(status ? { status } : {}) };
+      delete pg.body;
+      delete pg.text;
+      if (summary) pg.summary = summary;
+      writeFileSync(join(run.workspace, BUNDLE_FILE), `${JSON.stringify(b, null, 2)}\n`);
+      const m = this.mustRun(run.id).meta ?? {};
+      this.setRun(run.id, { meta: { ...m, composed: { ...m.composed, [key]: hashText(c.body) } } });
+      written++;
+      notes.push(`**${name}** (${c.body.split(/\s+/).filter(Boolean).length} words)\n\n${c.body}`);
+    }
+    const outcome = written ? "written" : "unchanged";
+    this.emitActivity(run.id, stageId, null, "output", null, notes.join("\n\n---\n\n"));
+    this.log(run.id, { kind: "compose", stage: stageId, visit: visit.n, author: title, outcome, body: truncateMiddle(notes.join("\n\n---\n\n"), 24_000) });
+    if (written && p.article.revisions) this.snapshotRevision(run, `${title}: wrote a skeleton article`, stageId, visit.n, true);
+    return outcome;
+  }
+
+  /**
+   * Template variables at a subject: what earlier stages saved
+   * (${stage_id.field}, the subject's own over the run's), the page's fields
+   * (${page.name}…), pipeline vars, the run, the region and the subject.
+   */
+  private stageVars(run: Run, p: Pipeline, subject: Subject | undefined, page?: BundlePage): Record<string, string | undefined> {
+    const region = this.settings.get().region;
+    const values = this.mustRun(run.id).meta?.values ?? {};
+    const out: Record<string, string | undefined> = {};
+    for (const scope of ["", subjectKey(subject)]) for (const [st, fields] of Object.entries(values[scope] ?? {})) for (const [k, v] of Object.entries(fields)) out[`${st}.${k}`] = v;
+    if (page) Object.assign(out, flatVars({ page: { name: pageName(page), kind: page.kind, from: page.from, until: page.until, summary: page.summary } }));
+    return {
+      ...out,
+      ...p.vars,
+      "run.title": run.title,
+      region,
+      // "Gary, Indiana" → Gary, Indiana.
+      "region.city": region?.split(",")[0]?.trim(),
+      "region.state": region?.split(",")[1]?.trim(),
+      "subject.name": subject?.name ?? run.title,
+      "subject.kind": subject?.kind,
+      "subject.address": subject?.address,
+      "subject.notes": subject?.notes,
+      year: String(new Date().getFullYear()),
+      today: new Date().toISOString().slice(0, 10),
+    };
+  }
+
+  /** Keep a stage's values for later templates (per subject; a run-wide stage's for every subject). */
+  private saveValues(runId: string, subject: Subject | undefined, stageId: string, vals: Record<string, string>) {
+    const meta = this.mustRun(runId).meta ?? {};
+    const kept: Record<string, string> = {};
+    for (const [k, v] of Object.entries(vals).slice(0, 300)) kept[k] = v.length > 4000 ? v.slice(0, 4000) : v;
+    const key = subjectKey(subject);
+    this.setRun(runId, { meta: { ...meta, values: { ...meta.values, [key]: { ...meta.values?.[key], [stageId]: kept } } } });
+  }
+
+  /** The bundle (the article folder's, else the seed, else a starter page) and the page a subject's details go into. */
+  private articlePage(run: Run, subject: Subject | undefined, i: number): { bundle: Bundle; index: number; page: BundlePage } {
+    const files = readArticle(run.workspace);
+    let bundle: Bundle;
+    if (files.exists) {
+      const parsed = parseBundleText(files.bundle);
+      if (!parsed.bundle) throw new Error(`${BUNDLE_FILE} isn't a valid bundle (${parsed.error}), so nothing can be written into it`);
+      bundle = parsed.bundle;
+    } else bundle = asBundle(structuredClone(run.meta?.seed ?? { pages: [] }));
+    if (!bundle.pages.length) bundle = { ...starterBundle(subjectsOf(run)), ...bundle, pages: starterBundle(subjectsOf(run)).pages };
+    const index = pageForSubject(bundle, subject?.name, i);
+    return { bundle, index, page: bundle.pages[index]! };
+  }
+
+  /** Merge details into a subject's page and write the bundle; remembers where the page's dates came from. */
+  private hydrate(run: Run, subject: Subject | undefined, i: number, h: Hydration, overwrite: boolean): { changes: string[] } {
+    if (!run.workspace) throw new Error("the run has no article folder");
+    const { bundle, index } = this.articlePage(run, subject, i);
+    const r = applyHydration(bundle, index, h, { overwrite });
+    if (!r.changes.length) return { changes: [] };
+    writeFileSync(join(run.workspace, BUNDLE_FILE), `${JSON.stringify(r.bundle, null, 2)}\n`);
+    if (r.sourceKey && (r.changes.some((c) => c.startsWith("from:")) || r.changes.some((c) => c.startsWith("until:")))) {
+      const key = pageName(r.bundle.pages[index]!).toLowerCase();
+      const meta = this.mustRun(run.id).meta ?? {};
+      const prov = { ...meta.provenance?.[key] };
+      if (r.changes.some((c) => c.startsWith("from:"))) prov.from = r.sourceKey;
+      if (r.changes.some((c) => c.startsWith("until:"))) prov.until = r.sourceKey;
+      this.setRun(run.id, { meta: { ...meta, provenance: { ...meta.provenance, [key]: prov } } });
+    }
+    return { changes: r.changes };
   }
 
   private async runCheckStage(run: Run, p: Pipeline, stageId: string, stage: CheckStage, visit: Visit, l: LiveRun): Promise<string> {
@@ -2851,6 +3108,12 @@ export function stepLimit(p: Pipeline, run: Run): number {
 function itemLimit(loop: LoopStage, run: Run): number {
   return loop.items === "subjects" ? subjectsOf(run).length + loop.max_items : loop.max_items;
 }
+
+/** Where a subject's saved values are kept: its name, lower-cased ("" for the run). */
+const subjectKey = (s: Subject | undefined) => (s ? s.name.trim().toLowerCase() : "");
+
+/** A short hash of an article body (to tell whether anyone changed what a compose stage wrote). */
+const hashText = (s: string) => Bun.hash(s.trim()).toString(36);
 
 /** A run's subjects: the ones it was given, or its title. */
 function subjectsOf(run: Run): Subject[] {

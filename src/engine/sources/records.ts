@@ -24,7 +24,7 @@ export const shaard: SourceImpl = async (q, ctx) => {
       publisher: "Indiana DNR, Division of Historic Preservation and Archaeology: Indiana Historic Sites and Structures Survey",
       text: `Survey rating: ${a.rating ?? "not given"}. Survey number ${a.shaard_id}${a.shaard_id?.startsWith("089-") ? " (Lake County)" : ""}.`,
       distance: distFrom(q, f.geometry),
-      data: { shaard_id: a.shaard_id, rating: a.rating, lat: f.geometry?.y, lon: f.geometry?.x },
+      data: { shaard_id: a.shaard_id, name: a.historicname ?? null, rating: a.rating, lat: f.geometry?.y, lon: f.geometry?.x },
     };
   });
   items.sort((a, b) => (a.distance ?? 1e9) - (b.distance ?? 1e9));
@@ -70,7 +70,19 @@ export const garyHeritage: SourceImpl = async (q, ctx) => {
       publisher: "Indiana Landmarks, Black Heritage Preservation Program: Gary survey",
       text: lines.join("\n"),
       distance: distFrom(q, f.geometry),
-      data: { demolished: yes(a.demolished), demolishedOn: isoDate(a.demo_date) ?? null },
+      data: {
+        demolished: yes(a.demolished),
+        demolishedOn: isoDate(a.demo_date) ?? null,
+        historicalName: a.historical_name || null,
+        currentName: a.current_name || null,
+        address: a.full_address || null,
+        built: isoDate(a.const_date) ?? (a.est_const_date ? String(a.est_const_date) : null),
+        designer: a.designer_builder || null,
+        style: (a.arch_style === "other" ? a.arch_style_other : a.arch_style) || null,
+        moved: yes(a.moved),
+        movedOn: isoDate(a.move_date) ?? null,
+        summary: a.hist_summary ? clip(String(a.hist_summary), 1500) : null,
+      },
     };
   });
   items.sort((a, b) => (a.distance ?? 1e9) - (b.distance ?? 1e9));

@@ -1,0 +1,94 @@
+# No AI at all: DecayHarness looks the subject up in its own sources, writes
+# what they say into the page (dates, names, addresses, conditions, facts,
+# the streets and district it's in, photographs), each row cited to the
+# record it came from, then composes a plain skeleton article from those
+# details and checks the bundle. Runs with --backend none: no OpenCode, no
+# model, no cost. The result is a correct, cited stub to import as is or to
+# hand to a writer later (Recover › Fresh run on another pipeline, or edit
+# it by hand).
+#
+# Every lookup's `save` takes the source's own reading of its results
+# (`auto`) and can add more with templates: ${title}, ${date}, ${year},
+# ${url}, ${data.<field>} of the result, ${subject.name}, ${region.city}…
+# Later stages can use an earlier one's results as ${stage_id.<field>}.
+name: Skeleton (no AI)
+description: Lookups fill the page in and a template writes a cited skeleton article. No agent, no model.
+
+limits: { max_steps: 30 }
+
+stages:
+  basics:
+    type: fill
+    title: What we were told
+    set: { kind: "${subject.kind}" }
+    addresses: ["${subject.address}"]
+    on: { done: survey, unchanged: survey, error: survey }
+
+  survey:
+    type: lookup
+    title: Historic structures survey
+    source: shaard
+    save: {}
+    on: { found: heritage, empty: heritage, error: heritage }
+
+  heritage:
+    type: lookup
+    title: Gary Black Heritage survey
+    source: gary_heritage_survey
+    save: {}
+    on: { found: parcel, empty: parcel, error: parcel }
+
+  parcel:
+    type: lookup
+    title: Parcel
+    source: lake_county_parcels
+    save: {}
+    on: { found: wikidata, empty: wikidata, error: wikidata }
+
+  wikidata:
+    type: lookup
+    title: Wikidata
+    source: wikidata
+    args: { q: "${subject.name} ${region.city}" }
+    save: { within: 300 }
+    on: { found: photos, empty: photos, error: photos }
+
+  photos:
+    type: lookup
+    title: Photographs
+    source: commons
+    args: { radius: 150 }
+    save: { images: 4 }
+    on: { found: where, empty: where, error: where }
+
+  where:
+    type: fill
+    title: Streets and district
+    place: true
+    on: { done: compose, unchanged: compose, error: compose }
+
+  compose:
+    type: compose
+    title: Skeleton article
+    on: { written: check, unchanged: check, error: help }
+
+  check:
+    type: check
+    title: Bundle check
+    rules:
+      min_words: 15
+      min_sources: 1
+      min_domains: 1
+    on: { pass: done, fail: help }
+
+  help:
+    type: gate
+    title: Needs a person
+    prompt: |
+      The lookups didn't find enough for a skeleton that passes the check
+      (the conversation says what's missing). Fill it in by hand and approve,
+      approve it as it is, or reject it.
+    on: { pass: done, fail: rejected }
+
+  done: { type: end, title: Ready to import, status: success }
+  rejected: { type: end, title: Not enough found, status: failure }

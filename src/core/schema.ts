@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { PRESERVABLE, SEVERITIES } from "./checks";
 import { SOURCE_CATALOG } from "./lookups";
+import { FILL_FIELDS } from "./hydrate";
 
 export const STAGE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 export const OUTCOME_ID = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -94,6 +95,60 @@ export const AgentStage = z.object({
   max_plan_steps: z.number().int().positive().max(50).optional(),
 });
 
+// --------------------------------------------------------------- filling in articles without an agent
+const Scalar = z.union([z.string(), z.number(), z.boolean()]);
+const TemplRow = z.record(z.string(), Scalar);
+/**
+ * What to write into the article: page fields, timeline rows and tags. Every
+ * value can be a template: ${subject.name}, ${subject.address}, ${region.city},
+ * pipeline vars, a lookup result's ${title}, ${date}, ${data.architect}…, a
+ * command's ${output}, and an earlier stage's saved values as ${stage_id.field}.
+ */
+const FillShape = {
+  /** name, kind, summary, from, until, confidence, status (the article's), event_type, district_type. */
+  set: z.partialRecord(z.enum(FILL_FIELDS), Scalar).optional(),
+  names: z.array(z.union([z.string(), TemplRow])).optional(),
+  conditions: z.array(z.union([z.string(), TemplRow])).optional(),
+  addresses: z.array(z.union([z.string(), TemplRow])).optional(),
+  /** `{ architect: "\${data.architect}" }`, or rows with dates and a source. */
+  facts: z.union([z.record(z.string(), Scalar), z.array(TemplRow)]).optional(),
+  links: z.array(TemplRow).optional(),
+  tags: z.array(z.string()).optional(),
+  /** Replace fields and facts that already have a value (default: only fill what's empty). */
+  overwrite: z.boolean().default(false),
+};
+
+/** A lookup's results, written into the article. */
+export const LookupSave = z.object({
+  ...FillShape,
+  /**
+   * Which results: best (one: the result that names the subject, is at its
+   * address, or lies within `within` metres of it), first, or all.
+   */
+  pick: z.enum(["best", "first", "all"]).default("best"),
+  /** Metres from the subject a result with a place may be to count as it (pick: best). */
+  within: z.number().positive().max(5000).default(30),
+  /** The source's own mapping: dates, names, addresses, conditions and facts it knows how to read. */
+  auto: z.boolean().default(true),
+  /** Add the results used to the bundle's sources, and cite them. */
+  cite: z.boolean().default(true),
+  /** Photographs to add to images.md (photo sources; default 3 with auto, else 0). */
+  images: z.number().int().min(0).max(20).optional(),
+});
+export type LookupSave = z.infer<typeof LookupSave>;
+
+/** A command's output, written into the article (when it passes). */
+export const CommandSave = z.object({
+  ...FillShape,
+  /** text: ${output} is the output (trimmed); json: also ${json.path}; lines: also ${line.1}, ${line.2}… */
+  parse: z.enum(["text", "json", "lines"]).default("text"),
+  /** A regular expression: ${match.0} is the match, ${match.1}… its groups. */
+  match: z.string().optional(),
+  /** Cite this as the source of what it saves. */
+  source: z.object({ title: z.string().min(1), kind: z.string().optional(), url: z.string().optional(), notes: z.string().optional() }).optional(),
+});
+export type CommandSave = z.infer<typeof CommandSave>;
+
 export const CommandStage = z.object({
   type: z.literal("command"),
   ...StageBase,
@@ -105,6 +160,8 @@ export const CommandStage = z.object({
   pass_codes: z.array(z.number().int()).default([0]),
   /** Bytes of output kept in the conversation (tail). */
   output_limit: z.number().int().positive().default(12000),
+  /** Save its output into the article: a fact, a field, rows. */
+  save: CommandSave.optional(),
 });
 
 /** Built-in checks of the bundle: the site's vocabulary, citations, dates, research rules. */
@@ -199,6 +256,42 @@ export const LookupStage = z.object({
   args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
   /** subject: once per subject of the run (several for a group); run: once. */
   each: z.enum(["subject", "run"]).default("subject"),
+  /** Write what it finds into the article (fields, timelines, sources, photographs), not just the dossier. */
+  save: LookupSave.optional(),
+});
+
+/**
+ * Fills in page details with no agent: fields, timelines and tags from
+ * templates, and with `place`, the streets it fronts and the district it is
+ * in. Outcomes: done (changed something), unchanged, error.
+ */
+export const FillStage = z.object({
+  type: z.literal("fill"),
+  ...StageBase,
+  ...FillShape,
+  /** With a Decaynet site: link the streets it fronts (located_on) and the district it is in (located_in), from PLACE.md. */
+  place: z.boolean().default(false),
+  /** subject: each subject's page; run: the first page only. */
+  each: z.enum(["subject", "run"]).default("subject"),
+});
+
+/**
+ * Writes a skeleton article from the page's details, with no agent: a lead,
+ * the lifespan, the condition timeline, other names, facts and links, each
+ * sentence cited. Outcomes: written, unchanged, error.
+ */
+export const ComposeStage = z.object({
+  type: z.literal("compose"),
+  ...StageBase,
+  /** Markdown with ${lead}, ${lifespan}, ${names}, ${addresses}, ${history}, ${details}, ${connections} and any variable. */
+  template: z.string().optional(),
+  /** Also write the one-line summary when it's empty. */
+  summary: z.boolean().default(true),
+  /** empty: only an empty article; composed: also one this stage wrote before and nobody changed since; always. */
+  overwrite: z.enum(["empty", "composed", "always"]).default("composed"),
+  /** The article's status when it has none (default stub). */
+  status: z.string().default("stub"),
+  each: z.enum(["subject", "run"]).default("subject"),
 });
 
 export const EndStage = z.object({
@@ -208,7 +301,7 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, ComposeStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
@@ -216,6 +309,8 @@ export type CheckStage = z.infer<typeof CheckStage>;
 export type GateStage = z.infer<typeof GateStage>;
 export type LoopStage = z.infer<typeof LoopStage>;
 export type LookupStage = z.infer<typeof LookupStage>;
+export type FillStage = z.infer<typeof FillStage>;
+export type ComposeStage = z.infer<typeof ComposeStage>;
 export type EndStage = z.infer<typeof EndStage>;
 export type StageType = Stage["type"];
 
@@ -298,6 +393,10 @@ export function stageOutcomes(stage: Stage): string[] {
       return ["next", "done", ...UNIVERSAL_OUTCOMES];
     case "lookup":
       return ["found", "empty", ...UNIVERSAL_OUTCOMES];
+    case "fill":
+      return ["done", "unchanged", ...UNIVERSAL_OUTCOMES];
+    case "compose":
+      return ["written", "unchanged", ...UNIVERSAL_OUTCOMES];
     case "end":
       return [];
   }

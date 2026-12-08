@@ -18,7 +18,7 @@
     if (e.author === "human") return "human";
     if (e.author === "decayharness") return "decayharness";
     const s = stageOf(e.stage);
-    if (s?.type === "command" || s?.type === "check" || s?.type === "lookup") return "command";
+    if (s?.type === "command" || s?.type === "check" || s?.type === "lookup" || s?.type === "fill" || s?.type === "compose") return "command";
     if (s?.role === "reviewer") return "reviewer";
     if (s?.role === "planner") return "planner";
     if (s?.role === "researcher") return "researcher";
@@ -36,6 +36,8 @@
       plan: e.visit && e.visit > 1 ? "revised the plan" : "proposed a plan",
       research: "answered the question",
       lookup: e.outcome === "found" ? "looked it up" : e.outcome === "empty" ? "looked it up, and found nothing" : "couldn't look it up",
+      fill: e.outcome === "done" ? "filled in the article" : "had nothing new for the article",
+      compose: e.outcome === "written" ? "wrote a skeleton article" : "left the article as it was",
       question: "paused to ask you",
       answer: "answered",
     })[e.kind as string] ?? e.kind;

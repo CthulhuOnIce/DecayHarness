@@ -3,7 +3,7 @@
  * the graph still renders while the file has schema errors.
  */
 
-export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "lookup" | "end";
+export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "lookup" | "fill" | "compose" | "end";
 
 export interface GStage {
   id: string;
@@ -56,6 +56,10 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
       return ["next", "done", ...UNIVERSAL];
     case "lookup":
       return ["found", "empty", ...UNIVERSAL];
+    case "fill":
+      return ["done", "unchanged", ...UNIVERSAL];
+    case "compose":
+      return ["written", "unchanged", ...UNIVERSAL];
     default:
       return [];
   }
@@ -94,7 +98,7 @@ export function toGraph(js: unknown): GPipeline {
       loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : raw.items === "subjects" ? "subjects" : "plan") : undefined,
       context: typeof raw.context === "string" ? raw.context : undefined,
       model: typeof raw.model === "string" ? raw.model : undefined,
-      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? String(raw.source ?? "") : undefined,
+      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? `${String(raw.source ?? "")}${raw.save ? " · saves" : ""}` : type === "fill" ? (raw.place ? "fields · place" : "fields") : type === "compose" ? "skeleton" : undefined,
       status: typeof raw.status === "string" ? raw.status : undefined,
       on,
       outcomes: outs,
@@ -207,7 +211,7 @@ export function isBack(order: string[], from: string, to: string): boolean {
 }
 
 export function outcomeColor(o: string): string {
-  if (o === "pass" || o === "submitted" || o === "planned" || o === "answered" || o === "done") return "var(--pass)";
+  if (o === "pass" || o === "submitted" || o === "planned" || o === "answered" || o === "done" || o === "written" || o === "found") return "var(--pass)";
   if (o === "fail") return "var(--fail)";
   if (o === "error" || o === "exhausted") return "var(--warn)";
   return "var(--wait)";
@@ -260,6 +264,12 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     base: "lookup",
     stage: { type: "lookup", title: "Aerial photos", source: "indiana_aerials", args: {}, on: {} },
   },
+  fill: {
+    label: "Fill in details (no agent)",
+    base: "fill",
+    stage: { type: "fill", title: "Fill in", set: { kind: "${subject.kind}" }, addresses: ["${subject.address}"] },
+  },
+  compose: { label: "Compose skeleton (no agent)", base: "compose", stage: { type: "compose", title: "Skeleton article" } },
   check: { label: "Bundle check", base: "check", stage: { type: "check", title: "Bundle check", rules: { min_words: 300 }, max_visits: 6 } },
   command: { label: "Command", base: "validate", stage: { type: "command", title: "Validator", run: "python validate.py ${bundle}", timeout: 15 } },
   gate: { label: "Human gate", base: "approve", stage: { type: "gate", title: "Human approval", prompt: "Approve to continue." } },

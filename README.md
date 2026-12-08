@@ -55,6 +55,14 @@ writes **wiki articles**: each run produces one Decaynet page bundle
   procedural with the AI only writing; agents use the same sources with
   `decay_lookup` instead of fighting websites. Results go into the
   article's `DOSSIER.md`, the conversation and the library.
+- **Articles without any AI.** A lookup that `save`s writes what it found
+  about the subject straight into the page (dates, names, addresses,
+  conditions, facts, cited to the record; photographs into `images.md`); a
+  command's output can be saved as a fact; a **fill** stage sets fields and
+  rows from templates and links the streets and district from the map; a
+  **compose** stage writes a plain, cited skeleton article from the page's
+  details. The bundled *Skeleton* pipeline does all of it with
+  `--backend none`: no OpenCode, no model, no cost.
 - **A shared cache.** Every request to the Decaynet site and every page read
   with `decay_fetch` is kept on disk and shared by all runs, with freshness
   per kind, stats, and clearing (all, a kind, expired, older than, by URL).
@@ -115,6 +123,11 @@ bundled fake site:
 bun scripts/fake-decaynet.ts 7400 &                 # a read-only stand-in for a Decaynet site
 bun start -- --backend mock                         # then Settings › Decaynet site: http://127.0.0.1:7400
 ```
+
+Without OpenCode at all, `bun start -- --backend none` runs pipelines that have
+no agent stages (the bundled *Skeleton*, or your own lookups, fills, composes,
+commands and checks). An agent stage fails its run saying why; retry it once
+a backend is there.
 
 Reaching it from a phone, tokens and the network policy work as in Gauntlet:
 it answers on localhost and Tailscale addresses only (`--host`, `--token`,
@@ -225,6 +238,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **Group of articles** (`group`) | loop over the run's subjects (writer → page reviewer, one shared writer) → check → group reviewer |
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
+| **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
@@ -379,6 +393,88 @@ the ids in their instructions too.
 The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
 MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
 
+## Filling in articles without an agent
+
+Four ways to write into the article with no AI, each logged in the
+conversation and kept as a revision. All values can be templates:
+`${subject.name}`, `${subject.address}`, `${subject.kind}`, `${region.city}`,
+pipeline vars, `${page.from}` (the page as it is), `${year}`, `${today}`,
+anything an earlier stage found or saved as `${stage_id.field}` (a lookup's
+best result: `${wikidata.title}`, `${wikidata.data.architect}`; a command's
+`${measure.output}`, `${measure.json.floors}`), and `${a|b|"text"}` for the
+first that has a value. A row whose main field comes out empty is left out,
+and nothing the page already has is added twice. Fields and facts are only
+filled where empty unless `overwrite: true`.
+
+```yaml
+  wikidata:
+    type: lookup
+    source: wikidata
+    args: { q: "${subject.name} ${region.city}" }
+    save:                       # write what it finds about the subject into its page
+      pick: best                # best (default): the result that names the subject, is at its
+                                #   address, or is the nearest within `within` metres and isn't
+                                #   named as something else; first; all
+      within: 300
+      auto: true                # (true) the source's own reading: Wikidata's opening, closure,
+                                #   demolition, architect, style, address, NRHP number; the surveys'
+                                #   names, dates, designer, demolition; SHAARD's historic name; the
+                                #   parcel's number and address. Only the site's vocabulary ids.
+      cite: true                # (true) the result becomes a bundle source; every row cites it
+      images: 4                 # photo sources (Commons, Flickr, LoC): free-licence photos to images.md
+      facts: { wikidata_label: "${title}" }   # and anything else, from ${title}, ${date}, ${url}, ${data.…}
+    on: { found: measure, empty: measure, error: measure }
+
+  measure:                      # "save output as fact"
+    type: command
+    run: python floors.py ${bundle}
+    save:
+      parse: json               # text (${output}) | json (${json.path}) | lines (${line.1}…)
+      match: 'Opened (\d{4})'   # optional: ${match.0}, ${match.1}…
+      facts: { floors: "${json.floors}" }
+      set: { from: "${match.1}" }
+      source: { title: Assessor's record card, kind: public_record }
+    on: { pass: basics, fail: basics }
+
+  basics:
+    type: fill
+    set: { kind: "${subject.kind}", summary: "${subject.notes}" }
+    addresses: ["${subject.address}"]
+    conditions: [{ status: demolished, from: "${heritage.data.demolishedOn}" }]
+    names: ["${survey.data.name}"]
+    links: [{ predicate: part_of, target: "${complex}" }]   # a pipeline var
+    tags: [gary]
+    place: true                 # located_on the streets it fronts, located_in its district (needs a site)
+    on: { done: compose, unchanged: compose }
+
+  compose:
+    type: compose
+    overwrite: composed         # empty | composed (default: empty, or only ever written by this stage) | always
+    status: stub                # when the article has none
+    summary: true               # also the one-line summary, when empty
+    template: |                 # optional; this is the default
+      ${lead} ${lifespan} ${names}
+
+      ## History
+
+      ${history}
+
+      ## Details
+
+      ${details} ${connections}
+    on: { written: check, unchanged: check }
+```
+
+Fill outcomes are `done` (it changed something) and `unchanged`; compose's
+are `written` and `unchanged`; lookups keep `found` and `empty` whether or not
+they save. Compose writes in the site's words: "**Palace Theater** is a
+building at 791 Broadway in Gary. It was built in 1925.[cite:…] It has also
+been known as Palace Theatre.[cite:…]", the condition timeline a sentence a
+row, facts as "Its architect is recorded as John Eberson.", links with the
+link type's label, every sentence cited with its row's source. Headings with
+nothing under them are dropped. It's a skeleton: correct as far as the
+details go, for a person or a later writer to build on.
+
 ## DecayHarness as an MCP server
 
 For Claude Desktop, Claude Code or another agent: `POST /mcp` speaks MCP
@@ -431,7 +527,7 @@ The exact wording is in `src/engine/prompts.ts`.
 ## CLI
 
 ```
-decayharness serve [--port 7319] [--articles DIR] [--backend opencode|mock] …
+decayharness serve [--port 7319] [--articles DIR] [--backend opencode|mock|none] …
 decayharness check bundle.json [--images images.md] [--site URL] [--min-words N] [--seed seed.json]
 decayharness run article --title "Palace Theater" --brief @brief.md [--seed @page.json]
 decayharness batch article --subjects @subjects.txt --name "Broadway"
@@ -465,11 +561,12 @@ MCP endpoint `POST /mcp`.
 
 ```
 src/core/     browser-safe: pipeline schema, YAML, graph checks; bundles, fuzzy dates,
-              vocabulary, checks, images file, geometry, place context, batch inputs
+              vocabulary, checks, images file, geometry, place context, batch inputs,
+              filling pages in from templates and lookups (hydrate), skeleton articles (compose)
 src/engine/   run state machine, scheduler (runs at once), article folders, revisions,
               batches, exports, prompts, the source library (FTS5), the HTTP cache, SQLite store,
               lookups and src/engine/sources (one module per kind of source)
-src/backends/ OpenCode 2.x and the mock
+src/backends/ OpenCode 2.x, the mock, and none (pipelines without agents)
 src/server/   Hono API, SSE, the agents' MCP endpoint (decay_* tools), the control MCP server
 web/          Svelte 5 UI: article renderer, Leaflet map, editors
 guides/       the bundle format card, the per-kind rules and the research guides agents read

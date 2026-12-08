@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MockBackend } from "./backends/mock";
+import { NoBackend } from "./backends/none";
 import { OpencodeBackend } from "./backends/opencode";
 import type { AgentBackend } from "./backends/types";
 import { loadPipeline } from "./core/yamlio";
@@ -57,7 +58,8 @@ Serve options:
   --data DIR               Data directory (default ${defaultDataDir()})
   --pipelines DIR          Pipeline YAML directory (default <data>/pipelines)
   --articles DIR           Where article folders go (default <data>/articles)
-  --backend B              opencode | mock (default opencode)
+  --backend B              opencode | mock | none (default opencode; none runs
+                           pipelines without agents: lookups, fills, compose, checks)
   --opencode-url URL       OpenCode service URL (default: discover the local service)
   --opencode-password PW   OpenCode service password (or OPENCODE_SERVER_PASSWORD)
   --ensure-opencode        Start the OpenCode service if it is not running
@@ -105,6 +107,7 @@ async function serve(argv: string[]) {
 
   let backend: AgentBackend;
   if (v.backend === "mock") backend = new MockBackend({ delayMs: Number(v["mock-delay"]) });
+  else if (v.backend === "none") backend = new NoBackend();
   else if (v.backend === "opencode")
     backend = new OpencodeBackend({ url: v["opencode-url"], password: v["opencode-password"], ensure: v["ensure-opencode"] });
   else throw new Error(`unknown backend ${v.backend}`);
@@ -122,7 +125,12 @@ async function serve(argv: string[]) {
     mcpBaseUrl: () => `http://127.0.0.1:${port}`,
     settings: new SettingsStore(join(dataDir, "settings.json")),
   });
-  await engine.start();
+  try {
+    await engine.start();
+  } catch (err) {
+    if (backend instanceof OpencodeBackend) throw new Error(`${(err as Error).message}\n  (To run pipelines without agents, like skeleton, start with --backend none.)`);
+    throw err;
+  }
 
   const webDir = join(ROOT, "web", "dist");
   warnIfStaleUi(webDir, join(ROOT, "web"));
