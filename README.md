@@ -239,7 +239,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
 | **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page (and your directories searched by name and address, for the Research tab) → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
-| **Skeleton and research (no AI)** (`research-pack`) | the skeleton's sources save what they say (surveys, parcel, Wikidata) → every name and address the subject went by (parcel history by year adds old addresses) → your directories by name and by address, Hoosier State Chronicles, Chronicling America, the Internet Archive, once per term → Sanborn, Allmaps, OpenHistoricalMap, aerials, photographs → streets and district → compose the cited skeleton → check → *Read first, then finish it*: a person reads the digest (directories year by year, the results that name the subject or are at its address), cites what's right and approves |
+| **Research (no AI): people, organizations, buildings** (`research-pack`) | a branch on what the subject is (its kind, or what its name looks like). **Person**: every printed form of the name in your directories. **Organization**: its names, then the shorter ones it was listed under ("Sears" for Sears, Roebuck & Co.), then everyone at the addresses its listings give. **Building** (and anything else): the surveys, the parcel and its history, Wikidata, then who was listed at each address: a range (900-910 Broadway, or the parcel's) is searched number by number on its side of the street, and a listing that gives another range (908-12 Bway) adds its numbers and goes round again → everyone: Hoosier State Chronicles, Chronicling America, the Internet Archive → buildings and organizations: Sanborn, Allmaps, OpenHistoricalMap, aerials, photographs, streets and district → compose the cited skeleton → check → *Read first, then finish it*: a person reads the digest (tenants by year, where a person lived and worked, or an organization's listings and locations; the results that name the subject or are at its address; what was searched), cites what's right and approves |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
@@ -305,6 +305,41 @@ stages:
     type: agent
     role: researcher          # answers a question (its brief, from the planner) with decay_answer
     on: { answered: write }
+```
+
+### Branches
+
+A `branch` stage sends a run one way or another by what a value is, with no
+agent: a person, an organization and a building need different searches.
+
+```yaml
+  what:
+    type: branch
+    value: "${subject.kind|page.kind|subject.shape}"   # the default: the kind, or what the name looks like
+    cases:                                  # outcome: the values that take it (case ignored)
+      person: [person, family]
+      organization: [organization, business, church, school]
+      parcel: "/^(parcel|lot \\d+)$/"         # a /pattern/
+    on: { person: p_terms, organization: o_terms, parcel: b_terms, other: b_terms }
+```
+
+The outcomes are the cases and `other` (nothing matched). The conversation
+gets one line: "Palace Theater: `${subject.kind|…}` is “building” → **building**".
+`${subject.shape}` is what the subject's name looks like (person, business
+or address), for subjects without a kind. In the editor, *Branch (by kind)*
+takes the cases one a line (`organization = organization, business`).
+
+A `vars` stage with `if_new: places` routes `new` when that variable gained
+values in this visit, for a loop that goes round while it finds more (with
+`max_visits` to stop it; `exhausted` when it does):
+
+```yaml
+  more_ranges:
+    type: vars
+    set: { places: { add: "${found_ranges}" } }
+    if_new: places
+    max_visits: 3
+    on: { new: expand, done: search_terms, exhausted: search_terms }
 ```
 
 Command stages get `${bundle}` and `${images}` (and `DECAY_BUNDLE`,
@@ -415,6 +450,12 @@ once. Both no-AI pipelines search every directory by the subject's name and
 its address, so a run's Research tab says what each edition lists, year by
 year, with the crop, and which editions don't list it at all.
 
+**Directories from any time.** Every edition is its own file (or folder): add
+1908's and 1958's and the next run reads them. A transcription that splits
+the name (Last name, First name) or the address (No., Street) is put back
+together (`Smith John A`, `900 Bway`); the year comes from *Describe*, the
+title, or the file's or folder's name (`gary-1958-householders.csv`).
+
 **Other files.** Library › *Your files* takes CSV, TSV and text files, or drop them into
 `<data>/corpus/<collection>/` (they're indexed when next searched). Describe
 each once, in the UI or a sidecar beside it (`polk-1925.csv.source.yaml`):
@@ -428,8 +469,8 @@ columns: { name: Name, address: Address, page: Page }   # guessed when left out
 names: person            # person | business | auto: how names are printed
 ```
 
-A table's columns are guessed from their headings (Name, Address, Year, Page,
-Note). A text file is split into lines (a directory) or paragraphs (prose),
+A table's columns are guessed from their headings (Name, or Last name and
+First name; Address, or No. and Street; Occupation, Year, Page, Note). A text file is split into lines (a directory) or paragraphs (prose),
 and lines like `--- p. 213 ---`, `[Page 213]` or a form feed mark its pages.
 Searches match names and addresses the way records print them: "John A.
 Smith" finds `Smith Jno A` (and `Smith J A clk`, scored lower), "404 W 5th
@@ -572,7 +613,9 @@ row per value (`names: ["${names}"]`). Filters follow a colon and chain
 | `person_variants`, `business_variants`, `address_variants` | the same for one kind: name orders and initials; The/Inc, theater/theatre, &/and, possessives; W/West, 5th/Fifth, Avenue/Ave/av, Broadway/Bway |
 | `first_last`, `last_first`, `last_comma`, `initials`, `surname`, `given` | John A. Smith, Smith John A, Smith, John A., J. A. Smith, Smith, John A (people only; other values pass through). `Jno`, `Wm`, `Chas` are read as John, William, Charles |
 | `directory` | how a city directory prints it: Smith Jno A; 512 Bway; 404 W 5th av |
-| `bare`, `street`, `house`, `expand` | a business without The/Inc; an address's street; its number; a range (404-18) as each address in it |
+| `short` | the shorter names a business was listed under: Sears, Roebuck & Co. → Sears Roebuck, Sears; Palace Theater → Palace (never a word alone that every business has, like Church or Indiana; people and addresses give nothing). A result that matches only one of these is a lead, marked "check", never in *Read first* |
+| `bare`, `street`, `house` | a business without The/Inc; an address's street; its number |
+| `expand`, `ranges` | a range (900-910 Broadway) as each address in it on its side of the street (900, 902 … 910), one address as itself without the town; only the values that are ranges (908-12 Bway) |
 | `quote`, `lower`, `upper`, `title`, `first`, `last`, `unique`, `count`, `year` | |
 
 Run variables are scoped per subject in a run of several. An agent stage's
@@ -591,14 +634,27 @@ since every town had a Palace Theater.
 *Read first* (the tab's default, and `RESEARCH.md` in the article folder) is
 what to consult out of the hundreds of results:
 
-- **In the directories**: what each directory edition lists under the name
-  and at the address, year by year, with the page and the crop, and the
-  editions searched that list neither (a business missing from 1930 on
-  probably closed).
+- **The directories**, year by year, with the page and the crop, by what
+  the run's research flow (its `flow` variable) was:
+  - **Tenants by year** (a building): who each edition lists at each of its
+    addresses, number by number, and the editions that list no one there
+    (vacant, gone, or not built yet).
+  - **Where they lived and worked** (a person): each listing as printed,
+    with the occupation and the address. One that matches only part of the
+    name is marked "check: partial name".
+  - **Listings and locations** (an organization): its listings, then, set
+    apart, the others listed at its addresses.
+  - Otherwise **In the directories**: what each edition lists under the
+    name and at the address, and the editions that list neither (a business
+    missing from 1930 on probably closed).
 - **Read first**: the few results of each source that name the subject or
   are at its address, strongest first.
 - **At the place**: the best of the maps, the historic map, the parcel
   history and the aerials.
+- **What was searched**: the names, the shorter names, the addresses with
+  what a range stood for (900-910 Broadway → 900, 902 … 910), the
+  directories and their years, and the sources, so you know what "not
+  listed" covers.
 
 *Every result* has the rest. Nothing there is in the article until a person
 uses it:

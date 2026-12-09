@@ -235,6 +235,7 @@ function roleLabel(s: Stage): string {
   if (s.type === "fill") return "fills in page details from templates (no agent)";
   if (s.type === "vars") return `sets run variables (${Object.keys(s.set).join(", ")}) (no agent)`;
   if (s.type === "compose") return "writes a skeleton article from the page's details (no agent)";
+  if (s.type === "branch") return `routes by ${s.value} (${Object.keys(s.cases).join(", ")} or other)`;
   return s.type === "gate" ? "human approval gate" : s.type === "command" ? "command" : `end: run ${s.status === "success" ? "succeeds" : "fails"}`;
 }
 

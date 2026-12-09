@@ -115,3 +115,23 @@ stages:
     expect(engine.library.search("Jno")).toEqual([]);
   });
 });
+
+test("directory transcriptions of any era: split name and address columns, the year from the file name", async () => {
+  const { guessColumns, rowNameAddress } = await import("../src/core/delimited");
+  const header = ["Last name", "First name", "No.", "Street", "Occupation", "Page"];
+  const cols = guessColumns(header);
+  expect(cols).toEqual({ surname: "Last name", given: "First name", number: "No.", street: "Street", occupation: "Occupation", page: "Page" });
+  expect(rowNameAddress({ "Last name": "Smith", "First name": "Jno A", "No.": "600", Street: "Bway" }, cols)).toEqual({ name: "Smith Jno A", address: "600 Bway" });
+
+  const { engine } = await (await import("./helpers")).setup({ p: "stages: { done: { type: end } }" }, new (await import("../src/backends/none")).NoBackend());
+  const f = engine.corpus.add({
+    collection: "directories",
+    name: "gary-1958-householders.csv",
+    content: "Last name,First name,No.,Street,Occupation,Page\nSmith,Jno A,900,Bway,clerk,12\nNovak,Paul,906,Broadway,steelwkr,12\n",
+  });
+  expect(f.meta.published).toBe("1958");
+  const byName = engine.corpus.search({ q: "John A. Smith" });
+  expect(byName[0]).toMatchObject({ name: "Smith Jno A", address: "900 Bway", year: "1958", page: "12" });
+  const byAddress = engine.corpus.search({ q: "906 Broadway" });
+  expect(byAddress.map((h) => h.name)).toEqual(["Novak Paul"]);
+});

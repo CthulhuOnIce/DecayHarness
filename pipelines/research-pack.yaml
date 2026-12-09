@@ -1,24 +1,36 @@
-# Skeleton and research, no AI: DecayHarness writes the cited skeleton (what
-# the surveys, the parcel and Wikidata say, the streets and district, a
-# plain article from them) and does the research around it. It builds every
-# name and address the subject went by (first last and last first, initials,
-# a directory's "Bway" and "av"), looks each up in your directories
-# (Library › Your files: PolkaDot's output, transcriptions, CSVs) and the
-# newspaper and book archives, and gathers the place's maps, parcels and
-# aerials. Then it waits for you with what to read first: the Research
-# tab's *Read first* (also RESEARCH.md) is the directories year by year,
-# the editions that don't list it, and the few results that name this
-# subject or are at its address, out of everything found.
+# Research, no AI: one pipeline for a person, an organization or a building.
+# DecayHarness works out which the subject is (its kind, or what its name
+# looks like when it has none) and takes that branch:
 #
-# Nothing a search finds goes into the article by itself: you cite what's
-# right from the Research tab (Cite, + Name, + Address, + Fact), each a
-# revision of yours. The conversation gets a line per stage. The variables
-# (names, addresses, search_terms…) are in the Research tab too, where you
-# can change them and re-run a stage.
-name: Skeleton and research (no AI)
-description: Writes the cited skeleton, searches your directories, the newspapers and the archives for every name and address the subject went by, and gives you what to read first.
+#   person        every way the name was printed (Smith Jno A, J. A. Smith…),
+#                 in your directories, the newspapers and the archives.
+#   organization  its names and the shorter ones it was listed under
+#                 ("Sears" for Sears, Roebuck & Co.), then everyone at the
+#                 addresses its listings give.
+#   building      the surveys, the parcel and its history, then who was
+#                 listed at each address, year by year. A range (900-910
+#                 Broadway) is searched number by number on its side of the
+#                 street (900, 902 … 910); a listing that gives another range
+#                 (908-12 Bway) adds its numbers and goes round again.
+#   other         an event, a piece of media, a kind nobody named: the
+#                 building branch, led by the address.
+#
+# Your directories are Library › Your files: PolkaDot's output folders, or
+# any transcription or CSV with a name or an address column (split Last /
+# First and No. / Street columns work too), its year from the file name if
+# nothing else says. Add an edition and the next run reads it.
+#
+# It writes the cited skeleton (the surveys, the parcel, Wikidata, the
+# streets and district), then waits for you with the Research tab's *Read
+# first* (also RESEARCH.md): for a building, its tenants by year; for a
+# person, where they lived and worked; for an organization, its listings
+# and locations; then the few results that name the subject or are at its
+# address, and what was searched. Nothing found goes into the article by
+# itself: you Cite or add what is right, each a revision of yours.
+name: "Research (no AI): people, organizations, buildings"
+description: Works out whether the subject is a person, an organization or a building, searches your directories (every form of the name, each number of an address range), the newspapers and the archives, writes the skeleton, and gives you what to read first.
 
-limits: { max_steps: 60, steps_per_subject: 26 }
+limits: { max_steps: 80, steps_per_subject: 40 }
 
 stages:
   basics:
@@ -26,17 +38,90 @@ stages:
     title: What we were told
     set: { kind: "${subject.kind}" }
     addresses: ["${subject.address}"]
-    on: { done: terms, unchanged: terms, error: terms }
+    on: { done: what, unchanged: what, error: what }
 
-  terms:
+  what:
+    type: branch
+    title: Person, organization or building?
+    value: "${subject.kind|page.kind|subject.shape}"
+    cases:
+      person: [person, people, individual, family]
+      organization: [organization, business, company, firm, store, church, congregation, school, club, union, institution]
+      building: [building, site, parcel, space, district, street, infrastructure, water, landform, address]
+    on: { person: p_terms, organization: o_terms, building: b_terms, other: b_terms, error: b_terms }
+
+  # ---- a person
+  p_terms:
     type: vars
-    title: Names and addresses
+    title: Their names
     set:
+      flow: person
+      names: "${subject.name:person_variants}"
+      places: "${subject.address}"
+      addresses: "${subject.address:address_variants}"
+    on: { done: p_dirs, error: p_dirs }
+
+  p_dirs:
+    type: lookup
+    title: Your directories, by name
+    source: corpus
+    for_each: { var: names, max: 16 }
+    args: { q: "${term}", match: person, min_score: 0.85, limit: 100 }
+    report: summary
+    on: { found: search_terms, empty: search_terms, error: search_terms }
+
+  # ---- an organization
+  o_terms:
+    type: vars
+    title: Its names
+    set:
+      flow: organization
+      names: "${subject.name:business_variants}"
+      short_names: { set: "${subject.name:short}", remove: ["${region.city}", "${names}"] }
+      places: "${subject.address}"
+      addresses: "${subject.address:address_variants}"
+    on: { done: o_dirs, error: o_dirs }
+
+  o_dirs:
+    type: lookup
+    title: Your directories, by name
+    source: corpus
+    for_each: { var: names, max: 12 }
+    args: { q: "${term}", match: business, min_score: 0.85, limit: 100 }
+    report: summary
+    vars:
+      places: { add: "${all.data.address}", max: 20 }
+    on: { found: o_short, empty: o_short, error: o_short }
+
+  o_short:
+    type: lookup
+    title: Your directories, by shorter names
+    source: corpus
+    for_each: { var: short_names, max: 6 }
+    args: { q: "${term}", match: business, min_score: 0.9, limit: 100 }
+    report: summary
+    on: { found: o_wikidata, empty: o_wikidata, error: o_wikidata }
+
+  o_wikidata:
+    type: lookup
+    title: Wikidata
+    source: wikidata
+    args: { q: "${subject.name} ${region.city}" }
+    save: { within: 300 }
+    report: summary
+    on: { found: expand, empty: expand, error: expand }
+
+  # ---- a building (and anything else: led by the address)
+  b_terms:
+    type: vars
+    title: Its names and addresses
+    set:
+      flow: building
       names: "${subject.name:variants}"
+      places: "${subject.address}"
       addresses: "${subject.address:address_variants}"
     on: { done: survey, error: survey }
 
-  # ---- the skeleton's sources: what they say about the subject goes into the page
   survey:
     type: lookup
     title: Historic structures survey
@@ -61,6 +146,8 @@ stages:
     source: lake_county_parcels
     save: {}
     report: summary
+    vars:
+      places: { add: "${best.data.address}", max: 6 }
     on: { found: parcels, empty: parcels, error: parcels }
 
   parcels:
@@ -69,7 +156,8 @@ stages:
     source: indiana_parcel_history
     report: summary
     vars:
-      addresses: { add: "${all.address:address_variants}", max: 12 }
+      places: { add: "${all.data.address}", max: 12 }
+      addresses: { add: "${all.data.address:address_variants}", max: 16 }
     on: { found: wikidata, empty: wikidata, error: wikidata }
 
   wikidata:
@@ -79,9 +167,46 @@ stages:
     args: { q: "${subject.name} ${region.city}" }
     save: { within: 300 }
     report: summary
-    on: { found: search_terms, empty: search_terms, error: search_terms }
+    on: { found: b_dirs, empty: b_dirs, error: b_dirs }
 
-  # ---- the research: every name and address, everywhere
+  b_dirs:
+    type: lookup
+    title: Your directories, by name
+    source: corpus
+    for_each: { var: names, max: 12 }
+    args: { q: "${term}", min_score: 0.85, limit: 100 }
+    report: summary
+    on: { found: expand, empty: expand, error: expand }
+
+  # ---- who was at its addresses: each number of a range, round again for new ranges
+  expand:
+    type: vars
+    title: Each address in a range
+    set:
+      house_addresses: { set: "${places:expand}", max: 40 }
+    on: { done: tenants, error: search_terms }
+
+  tenants:
+    type: lookup
+    title: Your directories, at each address
+    source: corpus
+    for_each: { var: house_addresses, max: 40 }
+    args: { q: "${term}", match: address, min_score: 0.9, limit: 200 }
+    report: summary
+    vars:
+      found_ranges: { add: "${all.data.address:ranges}", max: 20 }
+    on: { found: more_ranges, empty: search_terms, error: search_terms }
+
+  more_ranges:
+    type: vars
+    title: Ranges the listings give
+    set:
+      places: { add: "${found_ranges}", max: 30 }
+    if_new: places
+    max_visits: 3
+    on: { new: expand, done: search_terms, exhausted: search_terms, error: search_terms }
+
+  # ---- everyone: the newspapers and the archives, by the full names and the addresses as given
   search_terms:
     type: vars
     title: Search terms
@@ -89,25 +214,7 @@ stages:
       search_terms:
         set: ["${names:quote}", "${addresses:quote}"]
         max: 25
-    on: { done: directory_names, error: directory_names }
-
-  directory_names:
-    type: lookup
-    title: Your directories, by name
-    source: corpus
-    for_each: { var: names, max: 12 }
-    args: { q: "${term}", limit: 100 }
-    report: summary
-    on: { found: directory_addresses, empty: directory_addresses, error: directory_addresses }
-
-  directory_addresses:
-    type: lookup
-    title: Your directories, by address
-    source: corpus
-    for_each: { var: addresses, max: 12 }
-    args: { q: "${term}", match: address, limit: 100 }
-    report: summary
-    on: { found: chronicles, empty: chronicles, error: chronicles }
+    on: { done: chronicles, error: chronicles }
 
   chronicles:
     type: lookup
@@ -134,8 +241,17 @@ stages:
     for_each: { var: search_terms, max: 8 }
     args: { q: "${term} ${region.city}" }
     report: summary
-    on: { found: sanborn, empty: sanborn, error: sanborn }
+    on: { found: at_place, empty: at_place, error: at_place }
 
+  at_place:
+    type: branch
+    title: Maps and photos of the place?
+    value: "${flow}"
+    cases:
+      person: person
+    on: { person: compose, other: sanborn, error: compose }
+
+  # ---- the place: maps, parcels from the air, photographs
   sanborn:
     type: lookup
     title: Sanborn maps
@@ -173,13 +289,13 @@ stages:
     report: summary
     on: { found: where, empty: where, error: where }
 
-  # ---- the skeleton
   where:
     type: fill
     title: Streets and district
     place: true
     on: { done: compose, unchanged: compose, error: compose }
 
+  # ---- the skeleton, and you
   compose:
     type: compose
     title: Skeleton article
@@ -199,11 +315,13 @@ stages:
     title: Read first, then finish it
     prompt: |
       The skeleton is in the Article tab. The Research tab's *Read first*
-      (also RESEARCH.md in the article folder) has what to consult: the
-      directories year by year, the editions that don't list it, and the
-      results that name this subject or are at its address. Cite or add what
-      is right, write what the skeleton is missing, and approve. Reject if
-      it isn't worth an article.
+      (also RESEARCH.md in the article folder) has what to consult: for a
+      building its tenants by year, for a person where they lived and
+      worked, for an organization its listings and locations; then the
+      results that name this subject or are at its address, and what was
+      searched. A match on a shorter name only ("Sears") is marked "check".
+      Cite or add what is right, write what the skeleton is missing, and
+      approve. Reject if it isn't worth an article.
     on: { pass: done, fail: rejected }
 
   done: { type: end, title: Ready to import, status: success }

@@ -321,6 +321,32 @@ export const VarsStage = z.object({
   each: z.enum(["subject", "run"]).default("subject"),
   /** Route `empty` when this variable has no values afterwards (for the first subject). */
   if_empty: z.string().regex(VAR_NAME).optional(),
+  /**
+   * Route `new` when this variable gained values in this visit (for the first
+   * subject): go round again with what was found (an address range that
+   * turned up in a listing), with max_visits to stop.
+   */
+  if_new: z.string().regex(VAR_NAME).optional(),
+});
+
+/** An outcome a branch routes to: lowercase, digits and _. */
+export const CASE_NAME = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * Routes by what something is, with no agent: a person, an organization or a
+ * building get different research. `value` is a template (by default the
+ * subject's kind, else its page's, else what its name looks like); the first
+ * case listing that value (case ignored; `/pattern/` for a pattern) is the
+ * outcome, and `other` when none does.
+ */
+export const BranchStage = z.object({
+  type: z.literal("branch"),
+  ...StageBase,
+  value: z.string().default("${subject.kind|page.kind|subject.shape}"),
+  cases: z
+    .record(z.string().regex(CASE_NAME, "a case's name is lowercase letters, digits and _"), z.union([z.string(), z.array(z.string())]).transform((v) => (Array.isArray(v) ? v : [v])))
+    .refine((c) => Object.keys(c).length > 0, "a branch needs at least one case")
+    .refine((c) => !("other" in c) && !("error" in c) && !("exhausted" in c), "other, error and exhausted are taken"),
 });
 
 /**
@@ -349,7 +375,7 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, VarsStage, ComposeStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, VarsStage, BranchStage, ComposeStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
@@ -359,6 +385,7 @@ export type LoopStage = z.infer<typeof LoopStage>;
 export type LookupStage = z.infer<typeof LookupStage>;
 export type FillStage = z.infer<typeof FillStage>;
 export type VarsStage = z.infer<typeof VarsStage>;
+export type BranchStage = z.infer<typeof BranchStage>;
 export type ComposeStage = z.infer<typeof ComposeStage>;
 export type EndStage = z.infer<typeof EndStage>;
 export type StageType = Stage["type"];
@@ -445,7 +472,9 @@ export function stageOutcomes(stage: Stage): string[] {
     case "fill":
       return ["done", "unchanged", ...UNIVERSAL_OUTCOMES];
     case "vars":
-      return ["done", ...(stage.if_empty ? ["empty"] : []), ...UNIVERSAL_OUTCOMES];
+      return ["done", ...(stage.if_empty ? ["empty"] : []), ...(stage.if_new ? ["new"] : []), ...UNIVERSAL_OUTCOMES];
+    case "branch":
+      return [...Object.keys(stage.cases), "other", ...UNIVERSAL_OUTCOMES];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL_OUTCOMES];
     case "end":

@@ -175,6 +175,8 @@ export type LogKind =
   /** A skeleton article a compose stage wrote. */
   | "compose"
   | "vars"
+  /** Which way a branch stage went, and why. */
+  | "branch"
   | "system";
 
 export interface Finding {

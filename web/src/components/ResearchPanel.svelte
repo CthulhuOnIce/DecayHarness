@@ -5,7 +5,7 @@
    * variables (names, addresses, search terms…), which can be changed by hand.
    */
   import { onDestroy, onMount } from "svelte";
-  import { type ResearchDigest, type ResearchHit, type RunVars, api } from "../lib/api";
+  import { type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
   import { copyText } from "../lib/clipboard";
   import { ago } from "../lib/format";
   import { live } from "../lib/live.svelte";
@@ -120,6 +120,10 @@
     }
   }
   const varCount = $derived(Object.values(vars).reduce((n, s) => n + Object.keys(s).length, 0));
+  const timelineTitle = $derived(
+    digest?.flow === "building" ? "Tenants by year" : digest?.flow === "person" ? "Where they lived and worked" : digest?.flow === "organization" ? "Listings and locations" : "In the directories",
+  );
+  const foundBy = (t: TimelineRow) => (t.by === "both" ? "name + address" : t.by === "partial" ? "check: partial name" : t.by);
   const host = (u?: string) => (u ? u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] : "");
 </script>
 
@@ -179,38 +183,30 @@
       Also in the article folder as RESEARCH.md.
     </p>
     {#if digest.timeline.length || digest.notListed.length}
+      {@const own = digest.timeline.filter((t) => !t.also)}
+      {@const also = digest.timeline.filter((t) => t.also)}
       <section class="card card-pad">
-        <h3>In the directories</h3>
-        {#if digest.timeline.length}
-          <table class="timeline">
-            <thead><tr><th>Year</th><th>Listing</th><th>Where</th><th></th></tr></thead>
-            <tbody>
-              {#each digest.timeline as t, i (i)}
-                {@const h = hits.find((x) => x.id === t.hit)}
-                <tr>
-                  <td class="year">{i === 0 || digest.timeline[i - 1]!.year !== t.year ? t.year : ""}</td>
-                  <td>
-                    <span class="mono">{t.listing}</span>
-                    <span class="badge" title="What it matched">{t.by === "both" ? "name + address" : t.by}</span>
-                    {#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}
-                  </td>
-                  <td class="small muted">{t.edition}{t.page ? `, p. ${t.page}` : ""}{t.section ? ` · ${t.section}` : ""}</td>
-                  <td class="acts">
-                    {#if h && !h.dismissed}
-                      <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
-                      <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+        <h3>{timelineTitle}</h3>
+        {#if digest.flow === "building"}
+          <p class="small muted">Who each directory lists at the building's addresses, year by year and number by number.</p>
+        {/if}
+        {#if own.length}
+          {@render timelineTable(own)}
         {/if}
         {#if Object.keys(digest.more).length}
-          <p class="small muted">Also at the address: {Object.entries(digest.more).map(([y, n]) => `${n} more in ${y}`).join(", ")} (under <i>Every result</i>).</p>
+          <p class="small muted">Also listed: {Object.entries(digest.more).map(([y, n]) => `${n} more in ${y}`).join(", ")} (under <i>Every result</i>).</p>
+        {/if}
+        {#if also.length}
+          <details class="also">
+            <summary class="small">Also at its addresses ({also.length}): others listed there</summary>
+            {@render timelineTable(also)}
+          </details>
         {/if}
         {#if digest.notListed.length}
-          <p class="small">Not listed (neither the name nor the address): {digest.notListed.map((e) => e.year).join(", ")}.</p>
+          <p class="small">
+            {digest.flow === "building" ? "No one listed at these addresses" : "Not listed (neither the name nor the address)"}: {digest.notListed.map((e) => e.year).join(", ")}.
+            {#if digest.flow === "building"}<span class="muted">Vacant, gone, or not yet built.</span>{/if}
+          </p>
         {/if}
       </section>
     {/if}
@@ -224,6 +220,12 @@
     {/if}
     {#if !digest.timeline.length && !digest.first.length && !digest.place.length}
       <div class="card card-pad"><p class="muted">Nothing clearly names this subject or is at its address. Look through <button class="linklike" onclick={() => (view = "all")}>every result</button>.</p></div>
+    {/if}
+    {#if digest.searched.lines.length}
+      <section class="card card-pad searched">
+        <h3>What was searched</h3>
+        <ul class="small">{#each digest.searched.lines as l, i (i)}<li>{l}</li>{/each}</ul>
+      </section>
     {/if}
   {:else}
   <div class="row wrap gap filters">
@@ -253,6 +255,37 @@
   {/if}
 {/if}
 </div>
+
+{#snippet timelineTable(rows: TimelineRow[])}
+  {@const building = digest?.flow === "building"}
+  <table class="timeline">
+    <thead><tr><th>Year</th>{#if building}<th>Address</th>{/if}<th>{building ? "Who" : "Listing"}</th><th>Where</th><th></th></tr></thead>
+    <tbody>
+      {#each rows as t, i (i)}
+        {@const h = hits?.find((x) => x.id === t.hit)}
+        {@const newYear = i === 0 || rows[i - 1]!.year !== t.year}
+        <tr class:yearstart={newYear}>
+          <td class="year">{newYear ? t.year : ""}</td>
+          {#if building}
+            <td class="mono small">{newYear || rows[i - 1]!.address !== t.address ? (t.address ?? t.number ?? "") : ""}</td>
+          {/if}
+          <td>
+            <span class="mono">{building && t.name ? t.name : t.listing}</span>
+            {#if !building || t.by !== "address"}<span class="badge" class:waiting={t.by === "partial"} title="What it matched">{foundBy(t)}</span>{/if}
+            {#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}
+          </td>
+          <td class="small muted">{t.edition}{t.page ? `, p. ${t.page}` : ""}{t.section ? ` · ${t.section}` : ""}</td>
+          <td class="acts">
+            {#if h && !h.dismissed}
+              <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
+              <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
+            {/if}
+          </td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
 
 {#snippet hitCard(h: ResearchHit)}
 <li class="card hit" class:dismissed={h.dismissed}>
@@ -426,6 +459,19 @@
   .timeline .year {
     font-weight: 600;
     white-space: nowrap;
+  }
+  .timeline td {
+    border-bottom-color: color-mix(in srgb, var(--border) 50%, transparent);
+  }
+  .timeline tr.yearstart td {
+    border-top: 1px solid var(--border);
+  }
+  .also {
+    margin-top: 8px;
+  }
+  .searched ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
   }
   .timeline .acts {
     white-space: nowrap;

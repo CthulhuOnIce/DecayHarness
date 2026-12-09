@@ -26,7 +26,7 @@
   let { data, selected }: { data: StageNodeData; selected?: boolean; [key: string]: unknown } = $props();
   const s = $derived(data.stage);
   const icon = $derived(
-    s.type === "command" ? "terminal" : s.type === "lookup" ? "search" : s.type === "fill" ? "edit" : s.type === "compose" ? "file" : s.type === "vars" ? "code" : s.type === "gate" ? "gate" : s.type === "loop" ? "repeat" : s.type === "end" ? "flag" : s.role === "reviewer" ? "eye" : s.role === "planner" ? "plan" : s.role === "researcher" ? "search" : "bot",
+    s.type === "command" ? "terminal" : s.type === "lookup" ? "search" : s.type === "fill" ? "edit" : s.type === "compose" ? "file" : s.type === "vars" ? "code" : s.type === "branch" ? "branch" : s.type === "gate" ? "gate" : s.type === "loop" ? "repeat" : s.type === "end" ? "flag" : s.role === "reviewer" ? "eye" : s.role === "planner" ? "plan" : s.role === "researcher" ? "search" : "bot",
   );
   const kind = $derived(s.type === "agent" ? (s.role ?? "worker") : s.type);
   const HEADER = 62;

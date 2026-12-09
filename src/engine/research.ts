@@ -28,7 +28,7 @@ export interface ResearchHit {
   relevance?: number;
   relevanceWhy?: string;
   /** Whether it names the subject, is at its address, or both. */
-  relevanceBy?: "name" | "address" | "both";
+  relevanceBy?: "name" | "address" | "both" | "partial";
   first: number;
   last: number;
   dismissed?: boolean;
@@ -68,7 +68,7 @@ export function addResearch(
     subject?: string;
     items: { item: FormattedItem; terms: string[]; score?: number }[];
     /** What the subject is called and where it is, to score each result by. */
-    about?: { names: string[]; addresses: string[]; city?: string };
+    about?: { names: string[]; addresses: string[]; partials?: string[]; city?: string };
   },
 ): number {
   if (!workspace || !existsSync(workspace)) return 0;
@@ -126,26 +126,32 @@ export function updateResearch(workspace: string, id: string, fn: (h: ResearchHi
  * and text. A name search finds every Palace Theater; this says which ones
  * name this one, at this address.
  */
-export function relevance(item: FormattedItem, about: { names: string[]; addresses: string[]; city?: string }): { score: number; why: string; by?: "name" | "address" | "both" } {
+export function relevance(
+  item: FormattedItem,
+  about: { names: string[]; addresses: string[]; partials?: string[]; city?: string },
+): { score: number; why: string; by?: "name" | "address" | "both" | "partial" } {
   const text = [item.title, item.publisher, item.text, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n").slice(0, 20000);
-  const best = (qs: string[], shape: "address" | "auto") => {
-    let b = { score: 0, why: "" };
+  const best = (qs: string[], shape: "address" | "business" | "auto") => {
+    let b = { score: 0, why: "", q: "" };
     for (const q of qs.slice(0, 12)) {
       if (!q.trim()) continue;
-      const m = matchName(q, text, shape === "auto" ? guessShape(q) : "address");
-      if (m.score > b.score) b = { score: m.score, why: m.why };
+      const m = matchName(q, text, shape === "auto" ? guessShape(q) : shape);
+      if (m.score > b.score) b = { score: m.score, why: m.why, q };
     }
     return b;
   };
   const n = best(about.names, "auto");
   const a = best(about.addresses, "address");
+  // A short form ("Sears" of Sears, Roebuck & Co.) finds the listing, but can't say it's this one.
+  const p = about.partials?.length ? best(about.partials, "business") : { score: 0, why: "", q: "" };
   // Every town had a Palace Theater and a 791 Broadway: a result from elsewhere (one that never names the
   // town, when the town is known) counts for less. Your own files are of the town already (no city given).
   if (about.city && !new RegExp(`\\b${about.city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) {
-    for (const m of [n, a]) if (m.score) (m.score *= 0.75), (m.why = `${m.why}, but not ${about.city}`);
+    for (const m of [n, a, p]) if (m.score) (m.score *= 0.75), (m.why = `${m.why}, but not ${about.city}`);
   }
-  const top = n.score >= a.score ? n : a;
   const strong = (x: { score: number }) => x.score >= 0.85;
+  if (!strong(n) && !strong(a) && p.score >= 0.8) return { score: Math.min(0.7, p.score), why: `only “${p.q}”, not the full name`, by: "partial" };
+  const top = n.score >= a.score ? n : a;
   const by = strong(n) && strong(a) ? "both" : strong(n) ? "name" : strong(a) ? "address" : undefined;
   return { score: Math.round(top.score * 100) / 100, why: by === "both" ? `${n.why} at ${a.why}` : top.why, ...(by ? { by } : {}) };
 }

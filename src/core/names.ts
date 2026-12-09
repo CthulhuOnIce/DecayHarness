@@ -90,7 +90,8 @@ const BUSINESS_WORDS = new Set(
     "hall building bldg block market grocery drug drugs pharmacy restaurant cafe diner tavern saloon bar garage station service sales motors motor auto club lodge " +
     "society association assn union mills mill works factory laundry cleaners bakery dairy hospital clinic mission temple chapel apartments apts court courts " +
     "plaza center centre house home funeral furniture hardware lumber supply tire tires oil gas coal ice cream candy tailor tailors barber beauty salon studio " +
-    "cinema palace gardens park"
+    "cinema palace gardens park railroad railway railways steel tube plant terminal tribune news times herald press gazette journal post-tribune " +
+    "newspaper publishing printing realty land insurance trust savings loan"
   ).split(/\s+/),
 );
 const BUSINESS_SUFFIXES = /\s*,?\s*\b(inc\.?|incorporated|co\.?|company|corp\.?|corporation|llc|l\.l\.c\.|ltd\.?|limited)\s*$/i;
@@ -232,7 +233,8 @@ export function personVariants(s: string): string[] {
 export function bareBusiness(s: string): string {
   let t = clean(s);
   for (let i = 0; i < 2; i++) t = t.replace(BUSINESS_SUFFIXES, "").replace(/^the\s+/i, "").trim();
-  return t.replace(/[,.]$/, "");
+  // "Sears, Roebuck & Co." → "Sears, Roebuck", not "Sears, Roebuck &".
+  return t.replace(/(?:[\s,]+(?:&|and))+$/i, "").replace(/[,.]$/, "");
 }
 
 /** The ways a business's name is printed: with and without "The" and "Inc", theater/theatre, & and "and", possessives. */
@@ -247,6 +249,63 @@ export function businessVariants(s: string): string[] {
   // Ridgely's → Ridgelys, Ridgely
   if (/'s\b/i.test(bare)) out.push(bare.replace(/'s\b/gi, "s"), bare.replace(/'s\b/gi, ""));
   return unique(out.map(clean).filter(Boolean));
+}
+
+/**
+ * Words that say what kind of place it is, not which one: a short form made
+ * only of these ("Theater", "First Church") would find every one in town.
+ */
+const GENERIC_WORDS = new Set(
+  (
+    "the a an of and & co company corp corporation inc incorporated llc ltd bros brothers sons son store stores shop shoppe theater theatre hotel motel inn " +
+    "bank church school hall building bldg block market grocery drug drugs pharmacy restaurant cafe diner tavern saloon bar garage station service sales " +
+    "motors motor auto club lodge society association assn union mills mill works factory laundry cleaners bakery dairy hospital clinic mission temple chapel " +
+    "apartments apts apt court courts plaza center centre house home funeral furniture hardware lumber supply tire tires oil gas coal ice studio cinema " +
+    "gardens park first second third new old city state national american united general st saint mt mount north south east west n s e w central " +
+    "county public free methodist baptist catholic lutheran episcopal presbyterian " +
+    // A state alone names nothing in particular ("Indiana" of Indiana Harbor Belt Railroad).
+    "alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois indiana iowa kansas kentucky " +
+    "louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada ohio oklahoma oregon pennsylvania " +
+    "tennessee texas utah vermont virginia washington wisconsin wyoming america"
+  ).split(/\s+/),
+);
+
+/**
+ * The shorter names a business or an institution is printed under: "Sears,
+ * Roebuck & Co." is "Sears Roebuck" and "Sears" in a directory; "First
+ * Methodist Episcopal Church of Gary" is "First Methodist Episcopal Church".
+ * Leading words, cut at "&", "and", a comma or "of <place>", down to the
+ * shortest that still names something (not only "First" or "Theater").
+ * People and addresses have none. The full name itself is left out.
+ */
+export function shortForms(s: string): string[] {
+  const full = clean(s);
+  if (!full || guessShape(full) !== "business") return [];
+  const bare = bareBusiness(full);
+  const heads = new Set<string>([bare]);
+  // Before "&", "and", a comma, or "of <Place>".
+  for (const cut of [/\s*&\s*/, /\s+and\s+/i, /\s*,\s*/, /\s+of\s+(?=[A-Z])/]) {
+    const head = bare.split(cut)[0]!.trim();
+    if (head && head !== bare) heads.add(head);
+  }
+  const out: string[] = [];
+  for (const head of heads) {
+    const ws = words(head);
+    for (let n = ws.length; n >= 1; n--) out.push(ws.slice(0, n).join(" "));
+  }
+  const fullKey = full.toLowerCase().replace(/[.,]/g, "");
+  return unique(
+    out
+      .map((x) => x.replace(/(\s*(&|\b(and|of|the|at|in|for))\s*)+$/i, "").replace(/[,.;:]+$/, "").trim())
+      .filter((x) => {
+        const ws = words(x).map((w) => w.toLowerCase().replace(/[.'’]s?$/, ""));
+        if (x.length < 3 || ws.every((w) => /^\d+$/.test(w))) return false;
+        // Only generic words: fine as three or more ("First Methodist Episcopal"), too broad as one or two.
+        if (ws.every((w) => GENERIC_WORDS.has(w)) && ws.length < 3) return false;
+        // "Palace" is a name; a one-word form must not be a generic word either way.
+        return x.toLowerCase().replace(/[.,]/g, "") !== fullKey;
+      }),
+  );
 }
 
 // ------------------------------------------------------------------ addresses
@@ -486,14 +545,17 @@ export const FILTERS: Record<string, { help: string; fn: (vals: string[]) => str
   given: { help: "John A", fn: each(asPerson((f) => f.given)) },
   directory: { help: "How a city directory prints it: Smith Jno A; 512 Bway; 404 W 5th av", fn: each((s) => (guessShape(s) === "address" ? directoryAddress(s) : guessShape(s) === "person" ? asPerson((f) => f.directory)(s) : bareBusiness(s))) },
   bare: { help: "A business without The and Inc/Co", fn: each(bareBusiness) },
+  short: { help: "The shorter names a business is printed under: Sears, Roebuck & Co. → Sears Roebuck, Sears (people and addresses have none)", fn: each(shortForms) },
   street: { help: "The street of an address: W 5th Avenue", fn: each(streetOf) },
   house: { help: "The house number of an address", fn: each((s) => parseAddress(s)?.number ?? "") },
-  expand: { help: "An address range (404-18 W 5th Ave) as each address in it", fn: each((s) => {
+  expand: { help: "An address range (404-18 W 5th Ave) as each address in it, on its side of the street; one address as one, without the town", fn: each((s) => {
     const a = parseAddress(s);
     if (!a) return s;
     const nums = houseNumbers(a.number);
-    return nums.length > 1 ? nums.map((n) => clean(`${n} ${a.direction ? DIRECTION_ABBR[a.direction] : ""} ${titleCase(a.name)} ${a.type ? titleCase(a.type) : ""}`)) : s;
+    const at = (n: string | number) => clean(`${n} ${a.direction ? DIRECTION_ABBR[a.direction] : ""} ${titleCase(a.name)} ${a.type ? titleCase(a.type) : ""}`);
+    return nums.length > 1 ? nums.map(at) : at(a.number);
   }) },
+  ranges: { help: "Only the addresses that are ranges (908-12 Bway), to search each number in them", fn: (v) => v.filter((s) => houseNumbers(parseAddress(s)?.number ?? "").length > 1) },
   quote: { help: 'In quotes, for an exact phrase: "John Smith"', fn: (v) => v.map((s) => `"${s.replace(/"/g, "")}"`) },
   lower: { help: "lower case", fn: (v) => v.map((s) => s.toLowerCase()) },
   upper: { help: "UPPER CASE", fn: (v) => v.map((s) => s.toUpperCase()) },

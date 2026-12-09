@@ -23,7 +23,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { type ColumnMap, guessColumns, readTable } from "../core/delimited";
+import { type ColumnMap, guessColumns, readTable, rowNameAddress } from "../core/delimited";
 import { type NameShape, canonicalTokens, guessShape, matchName, parseAddress, parsePerson } from "../core/names";
 
 export const CORPUS_EXTENSIONS = [".csv", ".tsv", ".txt", ".md"];
@@ -299,6 +299,9 @@ export class Corpus {
     const table = [".csv", ".tsv"].includes(extname(path).toLowerCase());
     const units: { page?: string; year?: string; name?: string; address?: string; text: string; row?: Record<string, string> }[] = [];
     let columns: string[] | undefined;
+    // A directory's year: what its description says, else its title's, else its file name's ("polk-1925.csv").
+    const fileYear = yearOf(meta.published) ?? yearOf(meta.title) ?? yearOf(basename(path)) ?? yearOf(basename(dirname(path)));
+    if (fileYear && !meta.published) meta.published = fileYear;
     if (polka) {
       const t = readTable(text);
       columns = t.header;
@@ -312,7 +315,7 @@ export class Corpus {
         units.push({
           name: r.name || undefined,
           address: r.address || r.business_address || r.residence_address || undefined,
-          year: yearOf(meta.published),
+          year: fileYear,
           page: r.printed_page || (r.page ? `PDF ${r.page}` : undefined),
           text: `${(r.text || [r.name, r.address].filter(Boolean).join(" ")).replace(/\s+/g, " ").trim()}${parsed ? ` [${parsed}]` : ""}`,
           row,
@@ -324,12 +327,12 @@ export class Corpus {
       const cols = { ...guessColumns(t.header), ...meta.columns };
       meta.columns = cols;
       for (const r of t.records) {
-        const name = cols.name ? r[cols.name] : undefined;
-        if (!name && !(cols.address && r[cols.address])) continue;
+        const { name, address } = rowNameAddress(r, cols);
+        if (!name && !address) continue;
         units.push({
-          name: name || undefined,
-          address: (cols.address && r[cols.address]) || undefined,
-          year: yearOf(cols.year ? r[cols.year] : undefined) ?? yearOf(meta.published),
+          name,
+          address,
+          year: yearOf(cols.year ? r[cols.year] : undefined) ?? fileYear,
           page: (cols.page && r[cols.page]) || undefined,
           text: t.header.filter((h) => r[h]).map((h) => `${h}: ${r[h]}`).join("; "),
           row: r,
@@ -347,7 +350,7 @@ export class Corpus {
       let para: string[] = [];
       const flush = () => {
         const t = para.join(" ").replace(/\s+/g, " ").trim();
-        if (t) units.push({ text: t, page, year: yearOf(meta.published) });
+        if (t) units.push({ text: t, page, year: fileYear });
         para = [];
       };
       for (const line of lines) {
@@ -358,7 +361,7 @@ export class Corpus {
           continue;
         }
         if (mode === "lines") {
-          if (line.trim()) units.push({ text: line.trim(), page, year: yearOf(meta.published) });
+          if (line.trim()) units.push({ text: line.trim(), page, year: fileYear });
         } else if (!line.trim()) flush();
         else para.push(line.trim());
       }

@@ -4,6 +4,7 @@
   import { COMMON_PARAMS, SOURCE_CATALOG, sourceInfo } from "$core/lookups";
   import { type GPipeline, type GStage, loopBodyOf, outcomeColor, primary } from "../lib/graph-model";
   import { textToVars, varsToText } from "../lib/vars-text";
+  import { casesToText, textToCases } from "../lib/cases-text";
   import FillEditor from "./FillEditor.svelte";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
@@ -63,6 +64,7 @@
 
   /** A vars block's text, and what's wrong with it. */
   let varsErrors = $state<Record<string, string[]>>({});
+  let caseErrors = $state<string[]>([]);
   function setVarsField(field: string, text: string) {
     const { block, errors } = textToVars(text);
     varsErrors = { ...varsErrors, [field]: errors };
@@ -82,7 +84,9 @@
     if (t !== "lookup" && t !== "fill" && t !== "compose" && t !== "vars" && "each" in r) onfield("each", undefined);
     if (t !== "lookup") for (const f of ["for_each", "report"]) if (f in r) onfield(f, undefined);
     if (t !== "lookup" && t !== "command" && t !== "vars" && "vars" in r) onfield("vars", undefined);
-    if (t !== "vars" && "if_empty" in r) onfield("if_empty", undefined);
+    if (t !== "vars") for (const f of ["if_empty", "if_new"]) if (f in r) onfield(f, undefined);
+    if (t !== "branch") for (const f of ["value", "cases"]) if (f in r) onfield(f, undefined);
+    if (t === "branch" && !r.cases) onfield("cases", { person: ["person"], organization: ["organization", "business"], building: ["building", "site", "space", "parcel", "address"] });
     if (t !== stage.type && (t === "vars" || stage.type === "vars") && "set" in r) onfield("set", undefined);
     if (t === "vars") onfield("set", { names: "${subject.name:variants}", search_terms: "${names}" });
     if (t !== "lookup" && t !== "command" && "save" in r) onfield("save", undefined);
@@ -134,6 +138,7 @@
         <option value="fill">Fill in details (no agent)</option>
         <option value="compose">Compose skeleton (no agent)</option>
         <option value="vars">Set variables (no agent)</option>
+        <option value="branch">Branch (by kind)</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
         <option value="loop">Loop (one item at a time)</option>
@@ -429,8 +434,28 @@
       <label class="field">Route <b>empty</b> when this has no values
         <input type="text" class="code" value={r.if_empty ?? ""} placeholder="search_terms" onchange={(e) => onfield("if_empty", e.currentTarget.value.trim() || undefined)} />
       </label>
+      <label class="field">Route <b>new</b> when this gained values <span class="hint">to go round again (set Max visits)</span>
+        <input type="text" class="code" value={r.if_new ?? ""} placeholder="addresses" onchange={(e) => onfield("if_new", e.currentTarget.value.trim() || undefined)} />
+      </label>
     </div>
     {@render varsField("set", "Variables", "${subject.name}, ${subject.address}, ${page.names}, ${page.addresses}, a lookup's saved ${stage.all.title}…")}
+  {:else if stage.type === "branch"}
+    <p class="small muted loop-help">
+      Sends the run one way or another by what the subject is, with no agent: a person, an organization and a building get different research. The first case that lists the value is the route;
+      <b>other</b> when none does. In a run of several subjects, the first decides.
+    </p>
+    <label class="field">Decide by <span class="hint">a template: the subject's kind, else its page's, else what its name looks like (person, business, address)</span>
+      <input type="text" class="code" value={r.value ?? "${subject.kind|page.kind|subject.shape}"} onchange={(e) => onfield("value", e.currentTarget.value.trim() === "${subject.kind|page.kind|subject.shape}" ? undefined : e.currentTarget.value.trim() || undefined)} />
+    </label>
+    <label class="field">
+      Cases <span class="hint">one a line: route = value, value… (case ignored; /pattern/ for a pattern). Each case gets its own route below.</span>
+      <textarea class="code" rows="5" value={casesToText(r.cases)} placeholder={"person = person\norganization = organization, business, church\nbuilding = building, site, parcel, address"} onchange={(e) => {
+        const { cases, errors } = textToCases(e.currentTarget.value);
+        caseErrors = errors;
+        if (Object.keys(cases).length) onfield("cases", cases);
+      }}></textarea>
+      {#each caseErrors as err}<span class="hint err">{err}</span>{/each}
+    </label>
   {:else if stage.type === "fill"}
     <p class="small muted loop-help">Fills page details in with no agent: fields, timelines and tags from templates, using what earlier stages found. Routes: <b>done</b> (it changed something), <b>unchanged</b>, <b>error</b>.</p>
     <div class="grid2">

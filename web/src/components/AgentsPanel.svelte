@@ -170,7 +170,7 @@
     {#each entries as e (e.id)}
       <div class="stage">
         <div class="stage-title small">
-          <Icon name={e.type === "command" ? "terminal" : e.type === "lookup" ? "search" : e.type === "fill" ? "edit" : e.type === "compose" ? "file" : e.type === "vars" ? "code" : e.type === "gate" ? "gate" : e.role === "reviewer" ? "eye" : e.role === "planner" ? "plan" : e.role === "researcher" ? "search" : "bot"} size={14} />
+          <Icon name={e.type === "command" ? "terminal" : e.type === "lookup" ? "search" : e.type === "fill" ? "edit" : e.type === "compose" ? "file" : e.type === "vars" ? "code" : e.type === "branch" ? "branch" : e.type === "gate" ? "gate" : e.role === "reviewer" ? "eye" : e.role === "planner" ? "plan" : e.role === "researcher" ? "search" : "bot"} size={14} />
           <span class="grow ellipsis">{e.title}</span>
           {#if e.runs}<span class="muted mono">×{e.runs}</span>{/if}
           {#if currentStage === e.id}<span class="dot running"></span>{/if}

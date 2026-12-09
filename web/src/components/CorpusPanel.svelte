@@ -234,7 +234,7 @@
                 </select>
               </label>
               {#if f.type === "table" && !f.meta.polkadot && f.columns?.length && editing.meta.columns}
-                {#each ["name", "address", "year", "page", "note"] as role (role)}
+                {#each ["name", "surname", "given", "address", "number", "street", "occupation", "year", "page", "note"] as role (role)}
                   <label class="field">{role[0]!.toUpperCase() + role.slice(1)} column
                     <select bind:value={editing.meta.columns[role as "name"]}>
                       <option value={undefined}>None / guess</option>

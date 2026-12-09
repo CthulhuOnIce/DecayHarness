@@ -58,7 +58,7 @@ export interface ResearchHit {
   score?: number;
   relevance?: number;
   relevanceWhy?: string;
-  relevanceBy?: "name" | "address" | "both";
+  relevanceBy?: "name" | "address" | "both" | "partial";
   first: number;
   last: number;
   dismissed?: boolean;
@@ -78,10 +78,14 @@ export interface TimelineRow {
   page?: string;
   section?: string;
   image?: string;
-  by: "name" | "address" | "both";
+  by: "name" | "address" | "both" | "partial";
+  number?: string;
+  also?: boolean;
   hit: string;
 }
 export interface ResearchDigest {
+  flow?: "person" | "organization" | "building";
+  searched: { names: string[]; short: string[]; addresses: { address: string; numbers: number[] }[]; sources: string[]; directories: number; span?: [string, string]; lines: string[] };
   timeline: TimelineRow[];
   more: Record<string, number>;
   notListed: { title: string; year: string }[];
@@ -98,7 +102,7 @@ export interface CorpusMeta {
   published?: string;
   url?: string;
   notes?: string;
-  columns?: Partial<Record<"name" | "address" | "year" | "page" | "note" | "kind", string>>;
+  columns?: Partial<Record<"name" | "surname" | "given" | "address" | "number" | "street" | "occupation" | "year" | "page" | "note" | "kind", string>>;
   names?: "person" | "business" | "auto";
   units?: "lines" | "paragraphs";
   polkadot?: boolean;

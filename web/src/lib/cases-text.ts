@@ -1,0 +1,34 @@
+/**
+ * A branch's cases as text, one case a line:
+ *
+ *     person = person
+ *     organization = organization, business, church
+ *     building = building, site, parcel, /hall|house/
+ *
+ * The name before "=" is the outcome; after it, the values that choose it.
+ */
+export type Cases = Record<string, string[]>;
+
+export function casesToText(cases: unknown): string {
+  if (!cases || typeof cases !== "object") return "";
+  return Object.entries(cases as Record<string, string | string[]>)
+    .map(([k, v]) => `${k} = ${(Array.isArray(v) ? v : [v]).join(", ")}`)
+    .join("\n");
+}
+
+export function textToCases(text: string): { cases: Cases; errors: string[] } {
+  const cases: Cases = {};
+  const errors: string[] = [];
+  text.split("\n").forEach((line, i) => {
+    const l = line.trim();
+    if (!l || l.startsWith("#")) return;
+    const m = /^([a-z][a-z0-9_]*)\s*=\s*(.*)$/.exec(l);
+    if (!m) return errors.push(`Line ${i + 1}: write case = value, value… (the case in lowercase letters, digits and _).`);
+    if (["other", "error", "exhausted"].includes(m[1]!)) return errors.push(`Line ${i + 1}: “${m[1]}” is taken (other is what matches no case).`);
+    // Split on commas outside /patterns/.
+    const values = (m[2]!.match(/\/(?:[^/\\]|\\.)+\/[a-z]*|[^,]+/g) ?? []).map((v) => v.trim()).filter(Boolean);
+    if (!values.length) return errors.push(`Line ${i + 1}: ${m[1]} needs at least one value.`);
+    cases[m[1]!] = [...(cases[m[1]!] ?? []), ...values];
+  });
+  return { cases, errors };
+}

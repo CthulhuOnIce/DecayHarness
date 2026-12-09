@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { NoBackend } from "../src/backends/none";
 import { type Bundle, addressesOf, factsOf, namesOf } from "../src/core/bundle";
 import { applyHydration, expandTemplate, expandValues, handEditedFields, resolveFill } from "../src/core/hydrate";
-import { addressVariants, applyFilters, businessVariants, directoryAddress, guessShape, houseNumbers, matchName, parsePerson, personVariants } from "../src/core/names";
+import { addressVariants, applyFilters, businessVariants, directoryAddress, guessShape, houseNumbers, matchName, parsePerson, personVariants, shortForms } from "../src/core/names";
 import { applyVars } from "../src/core/vars";
 import { loadPipeline } from "../src/core/yamlio";
 import { fakeWeb } from "./fake-web";
@@ -199,4 +199,21 @@ test("the editor's text form for vars round-trips", async () => {
   });
   expect(textToVars(varsToText(block)).block).toEqual(block);
   expect(textToVars("not a line").errors).toHaveLength(1);
+});
+
+test("the shorter names a business went by, and only for a business", () => {
+  expect(shortForms("Sears, Roebuck & Co.")).toEqual(["Sears Roebuck", "Sears"]);
+  expect(shortForms("Palace Theater")).toEqual(["Palace"]);
+  expect(shortForms("First Methodist Episcopal Church of Gary")).toEqual(["First Methodist Episcopal Church", "First Methodist Episcopal"]);
+  expect(shortForms("Indiana Harbor Belt Railroad")).toEqual(["Indiana Harbor Belt", "Indiana Harbor"]); // never "Indiana" alone
+  expect(shortForms("John A. Smith")).toEqual([]);
+  expect(shortForms("900-910 Broadway")).toEqual([]);
+  expect(applyFilters(["Sears, Roebuck & Co.", "John A. Smith"], ["short"])).toEqual(["Sears Roebuck", "Sears"]);
+});
+
+test("address ranges: each number on its side of the street, one address without the town, and only the ranges", () => {
+  expect(applyFilters(["900-910 Broadway, Gary, IN"], ["expand"])).toEqual(["900 Broadway", "902 Broadway", "904 Broadway", "906 Broadway", "908 Broadway", "910 Broadway"]);
+  expect(applyFilters(["908-12 Bway"], ["expand"])).toEqual(["908 Broadway", "910 Broadway", "912 Broadway"]);
+  expect(applyFilters(["791 Broadway, Gary, IN"], ["expand"])).toEqual(["791 Broadway"]);
+  expect(applyFilters(["906 Bway", "908-12 Bway", "Gary Drug Co"], ["ranges"])).toEqual(["908-12 Bway"]);
 });

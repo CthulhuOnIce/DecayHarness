@@ -13,9 +13,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
 import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, namesOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
 import { composeArticle } from "../core/compose";
-import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
+import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, expandTemplate, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
 import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
-import { unique } from "../core/names";
+import { guessShape, unique } from "../core/names";
 import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
 import { addImages, allItemVars, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
@@ -32,6 +32,7 @@ import {
   type LoopStage,
   type LookupStage,
   type VarsStage,
+  type BranchStage,
   type Pipeline,
   expandVars,
   permissionRules,
@@ -1181,6 +1182,8 @@ export class Engine {
           return await this.runFillStage(run, p, stageId, stage, visit, l);
         case "vars":
           return await this.runVarsStage(run, p, stageId, stage, visit, l);
+        case "branch":
+          return await this.runBranchStage(run, p, stageId, stage, visit, l);
         case "compose":
           return await this.runComposeStage(run, p, stageId, stage, visit, l);
         default:
@@ -2015,7 +2018,9 @@ export class Engine {
         items: [...merged.values()].map((m) => ({ ...m, ...(typeof m.item.data?.score === "number" ? { score: m.item.data.score as number } : {}) })),
         about: {
           names: unique([subject?.name ?? "", ...listOf(base["page.names"]), ...listOf(base.names)].filter(Boolean)),
-          addresses: unique([subject?.address ?? "", ...listOf(base["page.addresses"]), ...listOf(base.addresses)].filter(Boolean)),
+          // The addresses it went by, and the places a research flow gathered (a parcel's range, a range a listing gave).
+          addresses: unique([subject?.address ?? "", ...listOf(base["page.addresses"]), ...listOf(base.addresses), ...listOf(base.places)].filter(Boolean)),
+          partials: listOf(base.short_names),
           // Your files are of the town already; everything else should name it.
           ...(() => {
             const city = listOf(base["region.city"])[0] || subject?.address?.split(",")[1]?.trim();
@@ -2069,11 +2074,51 @@ export class Engine {
     return outcome;
   }
 
+  /**
+   * A branch stage: the first case listing the value (the subject's kind, by
+   * default) is the outcome; `other` when none does. In a run of several
+   * subjects, the first subject decides.
+   */
+  private async runBranchStage(run: Run, p: Pipeline, stageId: string, stage: BranchStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const subject = subjectsOf(run)[0];
+    let page: BundlePage | undefined;
+    try {
+      page = this.articlePage(run, subject, 0).page;
+    } catch {}
+    const vars = this.stageVars(run, p, subject, page);
+    const value = expandTemplate(stage.value, (k) => vars[k]).trim();
+    const v = value.toLowerCase();
+    const hit = Object.entries(stage.cases).find(([, values]) =>
+      values.some((c) => {
+        const re = /^\/(.+)\/([a-z]*)$/.exec(c.trim());
+        if (re) {
+          try {
+            return new RegExp(re[1]!, re[2]!.includes("i") ? re[2] : `${re[2]}i`).test(value);
+          } catch {
+            return false;
+          }
+        }
+        return c.trim().toLowerCase() === v;
+      }),
+    );
+    const outcome = hit ? hit[0] : "other";
+    const who = subject?.name ?? run.title;
+    const body = value
+      ? `${who}: \`${stage.value}\` is “${value}” → **${outcome}**${hit ? "" : ` (no case lists “${value}”)`}.`
+      : `${who}: \`${stage.value}\` has no value → **other**.`;
+    this.emitActivity(run.id, stageId, null, "output", null, body);
+    this.log(run.id, { kind: "branch", stage: stageId, visit: visit.n, author: title, outcome, body });
+    return outcome;
+  }
+
   /** A vars stage: set run variables from templates. */
   private async runVarsStage(run: Run, p: Pipeline, stageId: string, stage: VarsStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
     const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const before = stage.if_new ? listOf(this.stageVars(run, p, subjects[0])[stage.if_new]) : [];
     const notes: string[] = [];
     for (const subject of subjects) {
       let page: BundlePage | undefined;
@@ -2085,9 +2130,15 @@ export class Engine {
       const who = subjects.length > 1 && subject ? `**${subject.name}**: ` : "";
       notes.push(`${who}${r.length ? r.join("; ") : "no change"}`);
     }
-    const empty = stage.if_empty ? !listOf(this.stageVars(run, p, subjects[0])[stage.if_empty]).length : false;
-    const outcome = empty ? "empty" : "done";
-    const body = notes.join("\n\n") + (empty ? `\n\n\`${stage.if_empty}\` is empty.` : "");
+    const after = this.stageVars(run, p, subjects[0]);
+    const empty = stage.if_empty ? !listOf(after[stage.if_empty]).length : false;
+    // `new`: the variable gained values this time round (an address range a listing turned up).
+    const gained = stage.if_new ? listOf(after[stage.if_new]).filter((v) => !before.some((b) => b.toLowerCase() === v.toLowerCase())) : [];
+    const outcome = empty ? "empty" : gained.length ? "new" : "done";
+    const body =
+      notes.join("\n\n") +
+      (empty ? `\n\n\`${stage.if_empty}\` is empty.` : "") +
+      (stage.if_new ? (gained.length ? `\n\n\`${stage.if_new}\` has ${gained.length} new: ${gained.slice(0, 8).map((g) => `“${g}”`).join(", ")}${gained.length > 8 ? "…" : ""}, so round again.` : `\n\nNothing new in \`${stage.if_new}\`.`) : "");
     this.emitActivity(run.id, stageId, null, "output", null, body);
     this.log(run.id, { kind: "vars", stage: stageId, visit: visit.n, author: title, outcome, body });
     return outcome;
@@ -2339,7 +2390,11 @@ export class Engine {
       "region.state": region?.split(",")[1]?.trim(),
       "subject.name": subject?.name ?? run.title,
       "subject.kind": subject?.kind,
+      // What its name looks like: person, business or address (for a branch when the kind isn't known).
+      "subject.shape": guessShape(subject?.name ?? run.title),
       "subject.address": subject?.address,
+      // "791 Broadway, Gary, IN" → Gary.
+      "subject.city": subject?.address?.split(",")[1]?.trim() || undefined,
       "subject.notes": subject?.notes,
       year: String(new Date().getFullYear()),
       today: new Date().toISOString().slice(0, 10),
@@ -2966,7 +3021,11 @@ export class Engine {
           ).values(),
         ]
       : [];
-    return buildDigest(hits, editions);
+    const vars = run.meta?.vars?.[""] ?? {};
+    const first = subjectsOf(run)[0];
+    const own = first ? (run.meta?.vars?.[this.varScopeKey(run, first)] ?? {}) : {};
+    const all = { ...vars, ...own };
+    return buildDigest(hits, editions, { flow: all.flow?.[0], vars: all, consulted: run.meta?.consulted });
   }
 
   /** RESEARCH.md: the digest, in the article folder. */
