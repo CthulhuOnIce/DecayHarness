@@ -6,12 +6,16 @@
    * file describes, with the page.
    */
   import { onMount } from "svelte";
-  import { type CorpusFile, type CorpusHit, type CorpusMeta, api } from "../lib/api";
+  import { type CorpusFile, type CorpusHit, type CorpusLink, type CorpusMeta, api } from "../lib/api";
   import { ago } from "../lib/format";
   import { attempt, toasts } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
 
   let files = $state<CorpusFile[] | null>(null);
+  let links = $state<CorpusLink[]>([]);
+  let linkPath = $state("");
+  let linkCollection = $state("");
+  let linking = $state(false);
   let stats = $state<{ files: number; units: number; collections: string[] } | null>(null);
   let picked = $state<File[]>([]);
   let collection = $state("");
@@ -25,9 +29,10 @@
 
   async function load() {
     try {
-      const r = await api.corpus();
+      const [r, l] = await Promise.all([api.corpus(), api.corpusLinks()]);
       files = r.files;
       stats = r.stats;
+      links = l.links;
     } catch (err) {
       toasts.error(err);
     }
@@ -58,6 +63,24 @@
     void load();
   }
 
+  async function link(e: SubmitEvent) {
+    e.preventDefault();
+    if (!linkPath.trim()) return;
+    linking = true;
+    const r = await attempt(() => api.linkCorpusFolder(linkPath.trim(), linkCollection.trim() || undefined));
+    linking = false;
+    if (!r) return;
+    linkPath = "";
+    linkCollection = "";
+    await load();
+    const n = (files ?? []).filter((f) => f.collection === r.collection);
+    toasts.show(n.length ? `Linked ${r.collection}: ${n.length} file${n.length === 1 ? "" : "s"}, ${n.reduce((x, f) => x + f.units, 0).toLocaleString()} rows.` : `Linked ${r.collection}, but it has no CSV or text files yet.`);
+  }
+  async function unlink(l: CorpusLink) {
+    if (!confirm(`Stop searching ${l.path}? Its files are left as they are.`)) return;
+    if (await attempt(() => api.unlinkCorpusFolder(l.path))) void load();
+  }
+
   async function saveMeta(e: SubmitEvent) {
     e.preventDefault();
     if (!editing) return;
@@ -83,10 +106,32 @@
 </script>
 
 <p class="muted small">
-  City directories, census transcriptions, OCR'd books, your own notes: CSV, TSV or text. The <code>corpus</code> lookup source (and agents' <code>decay_lookup</code>) searches them
+  City directories (PolkaDot's output, or your own transcriptions), census sheets, OCR'd books, notes: CSV, TSV or text. The <code>corpus</code> lookup source (and agents' <code>decay_lookup</code>) searches them
   by name and address, so “John A. Smith” finds “Smith Jno A” and “404 W 5th Avenue” finds “404 W 5th av”. Describe each file once (what it is, who published it, when): that
   document, with the page, is what gets cited. Files can also be dropped into <code>data/corpus/&lt;collection&gt;/</code> with a <code>.source.yaml</code> beside each.
 </p>
+
+<form class="card card-pad form" onsubmit={link}>
+  <div class="field">
+    <b>Link a folder</b>
+    <span class="hint">
+      A PolkaDot output folder (<code>polkadot process … -o gary1922/</code>), a folder of them, or any folder of CSVs, on the computer DecayHarness runs on. It's searched where it is:
+      every PolkaDot edition becomes a directory with its year, each listing with its crop, and new editions are picked up as they appear.
+    </span>
+  </div>
+  <div class="row wrap gap linkrow">
+    <input class="grow" type="text" bind:value={linkPath} placeholder="/home/me/directories or C:\Users\me\PolkaDot\gary1922" />
+    <input type="text" bind:value={linkCollection} placeholder="Collection (default: the folder's name)" />
+    <button class="btn primary" disabled={linking || !linkPath.trim()}>{#if linking}<span class="spinner"></span>{/if} Link</button>
+  </div>
+  {#if links.length}
+    <ul class="links">
+      {#each links as l (l.path)}
+        <li class="row gap"><Icon name="file" size={14} /><code class="grow">{l.path}</code><span class="small muted">{l.collection}</span><button type="button" class="btn sm ghost" onclick={() => unlink(l)}>Unlink</button></li>
+      {/each}
+    </ul>
+  {/if}
+</form>
 
 <form class="card card-pad form" onsubmit={upload}>
   <label class="field">
@@ -139,6 +184,7 @@
           <div class="row wrap"><b class="grow">{h.name ?? h.address ?? h.text.slice(0, 80)}</b><span class="badge" title={h.why}>{Math.round(h.score * 100)}%</span></div>
           <div class="small muted">{[h.file.meta.title, h.page ? `p. ${h.page}` : "", h.year].filter(Boolean).join(" · ")}</div>
           <div class="small mono">{h.text}</div>
+          {#if h.image}<a href={api.corpusAsset(h.file.id, h.image)} target="_blank" rel="noopener"><img class="crop" src={api.corpusAsset(h.file.id, h.image)} alt="" loading="lazy" /></a>{/if}
         </li>
       {/each}
     </ul>
@@ -158,7 +204,9 @@
           <Icon name="file" size={15} />
           <div class="grow">
             <b>{f.meta.title}</b>
-            {#if !f.described}<span class="badge" title="Say what document this is, so citations name it">not described</span>{/if}
+            {#if f.meta.polkadot}<span class="badge" title="A scanned directory parsed by PolkaDot">PolkaDot</span>{/if}
+            {#if f.linked}<span class="badge" title="Searched where it is">linked</span>{/if}
+            {#if !f.described}<span class="badge" title="Say what document this is, so citations name it">{f.meta.polkadot ? "title guessed" : "not described"}</span>{/if}
             <div class="small muted">
               {[f.collection, f.name, f.type === "table" ? `${f.units} rows` : `${f.units} ${f.meta.units ?? "passages"}`, kb(f.size), f.meta.publisher, f.meta.published, `indexed ${ago(f.indexed)}`].filter(Boolean).join(" · ")}
             </div>
@@ -167,7 +215,7 @@
             {/if}
           </div>
           <button class="btn sm ghost" onclick={() => (editing = { id: f.id, meta: { ...f.meta, columns: { ...(f.meta.columns ?? {}) } } })} title="Describe"><Icon name="edit" size={13} /></button>
-          <button class="btn sm ghost danger" onclick={() => remove(f)} title="Remove"><Icon name="trash" size={13} /></button>
+          {#if !f.linked}<button class="btn sm ghost danger" onclick={() => remove(f)} title="Remove"><Icon name="trash" size={13} /></button>{/if}
         </div>
         {#if editing?.id === f.id}
           <form class="form edit" onsubmit={saveMeta}>
@@ -185,7 +233,7 @@
                   <option value="auto">Mixed</option>
                 </select>
               </label>
-              {#if f.type === "table" && f.columns?.length && editing.meta.columns}
+              {#if f.type === "table" && !f.meta.polkadot && f.columns?.length && editing.meta.columns}
                 {#each ["name", "address", "year", "page", "note"] as role (role)}
                   <label class="field">{role[0]!.toUpperCase() + role.slice(1)} column
                     <select bind:value={editing.meta.columns[role as "name"]}>
@@ -252,6 +300,35 @@
     margin-top: 10px;
     border-top: 1px solid var(--border);
     padding-top: 10px;
+  }
+  .linkrow input.grow {
+    flex: 3;
+    min-width: 260px;
+    width: auto;
+  }
+  .linkrow input:not(.grow) {
+    flex: 1;
+    min-width: 180px;
+    width: auto;
+  }
+  .links {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+  }
+  .links code {
+    overflow-wrap: anywhere;
+  }
+  .crop {
+    display: block;
+    max-width: 480px;
+    max-height: 100px;
+    margin-top: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: #fff;
   }
   .mono {
     font-family: var(--mono, monospace);

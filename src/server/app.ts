@@ -320,7 +320,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
   });
 
   // The Research tab: what lookups found, and using it.
-  api.get("/runs/:id/research", (c) => c.json({ hits: engine.research(c.req.param("id")) }));
+  api.get("/runs/:id/research", (c) => c.json({ hits: engine.research(c.req.param("id")), digest: engine.researchDigest(c.req.param("id")) }));
   api.post("/runs/:id/research/:hit", async (c) => {
     const b = await c.req.json<{ action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }>();
     if (!["cite", "name", "address", "fact", "dismiss", "restore"].includes(b.action)) return c.json({ error: "action is cite, name, address, fact, dismiss or restore" }, 400);
@@ -573,8 +573,32 @@ export function createApp(engine: Engine, opts: AppOptions) {
     if (!b.name || typeof b.content !== "string") return c.json({ error: "give name and content" }, 400);
     return c.json(engine.corpus.add({ collection: b.collection, name: b.name, content: b.content, meta: b.meta as never }));
   });
+  // Folders searched where they are (PolkaDot output folders: a scanned directory each).
+  api.get("/corpus/links", (c) => c.json({ links: engine.corpus.links() }));
+  api.post("/corpus/links", async (c) => {
+    const b = await c.req.json<{ path?: string; collection?: string }>();
+    if (!b.path) return c.json({ error: "give the folder's path on this computer" }, 400);
+    try {
+      return c.json(engine.corpus.link(b.path, b.collection));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+  api.delete("/corpus/links", async (c) => c.json({ removed: engine.corpus.unlink(String((await c.req.json<{ path?: string }>()).path ?? "")) }));
+  // A file's pictures (PolkaDot's crop of a listing).
+  api.get("/corpus/:id/asset", (c) => {
+    const p = engine.corpus.asset(c.req.param("id"), c.req.query("path") ?? "");
+    if (!p) return c.json({ error: "no such picture" }, 404);
+    return new Response(Bun.file(p), { headers: { "cache-control": "private, max-age=86400" } });
+  });
   api.put("/corpus/:id", async (c) => c.json(engine.corpus.describe(c.req.param("id"), await c.req.json())));
-  api.delete("/corpus/:id", (c) => c.json({ removed: engine.corpus.remove(c.req.param("id")) }));
+  api.delete("/corpus/:id", (c) => {
+    try {
+      return c.json({ removed: engine.corpus.remove(c.req.param("id")) });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
   api.get("/corpus/search", (c) => {
     const q = c.req.query();
     const num = (v?: string) => (v && Number.isFinite(Number(v)) ? Number(v) : undefined);

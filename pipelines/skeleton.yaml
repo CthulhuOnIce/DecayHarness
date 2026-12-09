@@ -5,7 +5,10 @@
 # details and checks the bundle. Runs with --backend none: no OpenCode, no
 # model, no cost. The result is a correct, cited stub to import as is or to
 # hand to a writer later (Recover › Fresh run on another pipeline, or edit
-# it by hand).
+# it by hand). Your directories (Library › Your files) are searched for the
+# name and the address too; what they list waits in the Research tab, year
+# by year, for you to cite. For the full research around the skeleton, use
+# *Skeleton and research*.
 #
 # Every lookup's `save` takes the source's own reading of its results
 # (`auto`) and can add more with templates: ${title}, ${date}, ${year},
@@ -51,6 +54,22 @@ stages:
     source: wikidata
     args: { q: "${subject.name} ${region.city}" }
     save: { within: 300 }
+    on: { found: directories, empty: directories, error: directories }
+
+  directories:
+    type: lookup
+    title: Your directories, by name
+    source: corpus
+    args: { q: "${subject.name}", limit: 100 }
+    report: summary
+    on: { found: directory_address, empty: directory_address, error: directory_address }
+
+  directory_address:
+    type: lookup
+    title: Your directories, by address
+    source: corpus
+    args: { q: "${subject.address|page.addresses:first}", match: address, limit: 100 }
+    report: summary
     on: { found: photos, empty: photos, error: photos }
 
   photos:

@@ -5,7 +5,7 @@
    * variables (names, addresses, search terms…), which can be changed by hand.
    */
   import { onDestroy, onMount } from "svelte";
-  import { type ResearchHit, type RunVars, api } from "../lib/api";
+  import { type ResearchDigest, type ResearchHit, type RunVars, api } from "../lib/api";
   import { copyText } from "../lib/clipboard";
   import { ago } from "../lib/format";
   import { live } from "../lib/live.svelte";
@@ -15,6 +15,9 @@
   let { runId, onchanged }: { runId: string; onchanged?: () => void } = $props();
 
   let hits = $state<ResearchHit[] | null>(null);
+  let digest = $state<ResearchDigest | null>(null);
+  /** What to read first, or every result. */
+  let view = $state<"first" | "all">("first");
   let vars = $state<RunVars>({});
   let filter = $state("");
   let source = $state("");
@@ -30,6 +33,7 @@
     try {
       const [r, v] = await Promise.all([api.research(runId), api.vars(runId)]);
       hits = r.hits;
+      digest = r.digest;
       vars = v.vars;
     } catch (err) {
       toasts.error(err);
@@ -162,6 +166,66 @@
     </div>
   </details>
 
+  {#if hits?.length && digest}
+    <div class="row wrap gap views" role="tablist">
+      <button class="btn sm" class:primary={view === "first"} onclick={() => (view = "first")}>Read first</button>
+      <button class="btn sm" class:primary={view === "all"} onclick={() => (view = "all")}>Every result ({hits.length - dismissedCount})</button>
+    </div>
+  {/if}
+
+  {#if view === "first" && hits?.length && digest}
+    <p class="small muted">
+      What to consult, out of {digest.total} results: the directories year by year, and the results that name this subject or are at its address ({digest.rest} more under <i>Every result</i>).
+      Also in the article folder as RESEARCH.md.
+    </p>
+    {#if digest.timeline.length || digest.notListed.length}
+      <section class="card card-pad">
+        <h3>In the directories</h3>
+        {#if digest.timeline.length}
+          <table class="timeline">
+            <thead><tr><th>Year</th><th>Listing</th><th>Where</th><th></th></tr></thead>
+            <tbody>
+              {#each digest.timeline as t, i (i)}
+                {@const h = hits.find((x) => x.id === t.hit)}
+                <tr>
+                  <td class="year">{i === 0 || digest.timeline[i - 1]!.year !== t.year ? t.year : ""}</td>
+                  <td>
+                    <span class="mono">{t.listing}</span>
+                    <span class="badge" title="What it matched">{t.by === "both" ? "name + address" : t.by}</span>
+                    {#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}
+                  </td>
+                  <td class="small muted">{t.edition}{t.page ? `, p. ${t.page}` : ""}{t.section ? ` · ${t.section}` : ""}</td>
+                  <td class="acts">
+                    {#if h && !h.dismissed}
+                      <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
+                      <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+        {#if Object.keys(digest.more).length}
+          <p class="small muted">Also at the address: {Object.entries(digest.more).map(([y, n]) => `${n} more in ${y}`).join(", ")} (under <i>Every result</i>).</p>
+        {/if}
+        {#if digest.notListed.length}
+          <p class="small">Not listed (neither the name nor the address): {digest.notListed.map((e) => e.year).join(", ")}.</p>
+        {/if}
+      </section>
+    {/if}
+    {#if digest.first.length}
+      <h3 class="sec">Read first</h3>
+      <ul class="hits">{#each digest.first as h (h.id)}{@render hitCard(h)}{/each}</ul>
+    {/if}
+    {#if digest.place.length}
+      <h3 class="sec">At the place</h3>
+      <ul class="hits">{#each digest.place as h (h.id)}{@render hitCard(h)}{/each}</ul>
+    {/if}
+    {#if !digest.timeline.length && !digest.first.length && !digest.place.length}
+      <div class="card card-pad"><p class="muted">Nothing clearly names this subject or is at its address. Look through <button class="linklike" onclick={() => (view = "all")}>every result</button>.</p></div>
+    {/if}
+  {:else}
   <div class="row wrap gap filters">
     <input type="search" bind:value={filter} placeholder="Filter: a name, a word, a year" />
     <select bind:value={source}>
@@ -183,53 +247,59 @@
     <p class="small muted">{shown.length} of {hits.length - dismissedCount} results. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
     <ul class="hits">
       {#each shown as h (h.id)}
-        <li class="card hit" class:dismissed={h.dismissed}>
-          <div class="row wrap top">
-            <div class="grow">
-              <div class="title">
-                {#if h.item.url}<a href={h.item.url} target="_blank" rel="noopener">{h.item.title}</a>{:else}{h.item.title}{/if}
-              </div>
-              <div class="small muted">
-                {[h.item.date, h.sourceTitle, h.item.publisher, h.item.distance !== undefined ? `${h.item.distance} m away` : "", h.item.url && !h.item.cite ? host(h.item.url) : "", h.item.cite ? `cites ${h.item.cite.title}${h.item.cite.detail ? `, ${h.item.cite.detail}` : ""}` : ""].filter(Boolean).join(" · ")}
-              </div>
-            </div>
-            {#if h.score !== undefined}<span class="badge" title="How well it matches what was searched for">{Math.round(h.score * 100)}%</span>{/if}
-            {#if h.cited}<span class="badge succeeded" title="In the bundle's sources">cited</span>{/if}
-          </div>
-          {#if h.item.image}<a href={h.item.image} target="_blank" rel="noopener"><img class="thumb" src={h.item.image} alt="" loading="lazy" /></a>{/if}
-          {#if h.item.text}<p class="small text">{h.item.text.length > 500 ? `${h.item.text.slice(0, 499)}…` : h.item.text}</p>{/if}
-          <div class="small muted meta">
-            {#if h.subject}For <b>{h.subject}</b> · {/if}found by {h.stages.map((s) => s.title).join(", ")}{#if h.terms.length}{" "}for {#each h.terms.slice(0, 8) as t, i (i)}<span class="chip-v">{t}</span>{/each}{#if h.terms.length > 8} … {h.terms.length - 8} more{/if}{/if} · {ago(h.first)}
-            {#if h.used?.length}<div>Added: {h.used.join("; ")}</div>{/if}
-          </div>
-          {#if adding?.id === h.id}
-            <form class="row wrap gap add" onsubmit={add}>
-              {#if adding.action === "fact"}<input type="text" bind:value={adding.key} placeholder="Fact key: architect" />{/if}
-              <input class="grow" type="text" bind:value={adding.value} placeholder={adding.action === "address" ? "The address as printed" : adding.action === "name" ? "The name" : "Its value"} />
-              <input class="year" type="text" bind:value={adding.from} placeholder="From (year)" />
-              <button class="btn sm primary" disabled={busy === h.id || !adding.value.trim()}>Add as {adding.action}</button>
-              <button class="btn sm" type="button" onclick={() => (adding = null)}>Cancel</button>
-            </form>
-          {:else}
-            <div class="row wrap gap actions">
-              {#if !h.dismissed}
-                <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add its source to the bundle and copy the [cite:…] for the article"><Icon name="copy" size={13} /> Cite</button>
-                <button class="btn sm ghost" onclick={() => startAdding(h, "name")}>+ Name</button>
-                <button class="btn sm ghost" onclick={() => startAdding(h, "address")}>+ Address</button>
-                <button class="btn sm ghost" onclick={() => startAdding(h, "fact")}>+ Fact</button>
-                <span class="grow"></span>
-                <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not about this subject"><Icon name="x" size={13} /> Dismiss</button>
-              {:else}
-                <span class="grow small muted">Dismissed</span>
-                <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "restore")}>Restore</button>
-              {/if}
-            </div>
-          {/if}
-        </li>
+        {@render hitCard(h)}
       {/each}
     </ul>
   {/if}
+{/if}
 </div>
+
+{#snippet hitCard(h: ResearchHit)}
+<li class="card hit" class:dismissed={h.dismissed}>
+  <div class="row wrap top">
+    <div class="grow">
+      <div class="title">
+        {#if h.item.url}<a href={h.item.url} target="_blank" rel="noopener">{h.item.title}</a>{:else}{h.item.title}{/if}
+      </div>
+      <div class="small muted">
+        {[h.item.date, h.sourceTitle, h.item.publisher, h.item.distance !== undefined ? `${h.item.distance} m away` : "", h.item.url && !h.item.cite ? host(h.item.url) : "", h.item.cite ? `cites ${h.item.cite.title}${h.item.cite.detail ? `, ${h.item.cite.detail}` : ""}` : ""].filter(Boolean).join(" · ")}
+      </div>
+    </div>
+    {#if h.relevanceBy}<span class="badge succeeded" title={`It ${h.relevanceBy === "both" ? "names the subject, at its address" : h.relevanceBy === "name" ? "names the subject" : "is at the subject's address"}: ${h.relevanceWhy ?? ""}`}>{h.relevanceBy === "both" ? "name + address" : h.relevanceBy}</span>{/if}
+    {#if h.score !== undefined}<span class="badge" title="How well it matches what was searched for">{Math.round(h.score * 100)}%</span>{/if}
+    {#if h.cited}<span class="badge succeeded" title="In the bundle's sources">cited</span>{/if}
+  </div>
+  {#if h.item.image}<a href={h.item.image} target="_blank" rel="noopener"><img class="thumb" src={h.item.image} alt="" loading="lazy" /></a>{/if}
+  {#if h.item.text}<p class="small text">{h.item.text.length > 500 ? `${h.item.text.slice(0, 499)}…` : h.item.text}</p>{/if}
+  <div class="small muted meta">
+    {#if h.subject}For <b>{h.subject}</b> · {/if}found by {h.stages.map((s) => s.title).join(", ")}{#if h.terms.length}{" "}for {#each h.terms.slice(0, 8) as t, i (i)}<span class="chip-v">{t}</span>{/each}{#if h.terms.length > 8} … {h.terms.length - 8} more{/if}{/if} · {ago(h.first)}
+    {#if h.used?.length}<div>Added: {h.used.join("; ")}</div>{/if}
+  </div>
+  {#if adding?.id === h.id}
+    <form class="row wrap gap add" onsubmit={add}>
+      {#if adding.action === "fact"}<input type="text" bind:value={adding.key} placeholder="Fact key: architect" />{/if}
+      <input class="grow" type="text" bind:value={adding.value} placeholder={adding.action === "address" ? "The address as printed" : adding.action === "name" ? "The name" : "Its value"} />
+      <input class="year" type="text" bind:value={adding.from} placeholder="From (year)" />
+      <button class="btn sm primary" disabled={busy === h.id || !adding.value.trim()}>Add as {adding.action}</button>
+      <button class="btn sm" type="button" onclick={() => (adding = null)}>Cancel</button>
+    </form>
+  {:else}
+    <div class="row wrap gap actions">
+      {#if !h.dismissed}
+        <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add its source to the bundle and copy the [cite:…] for the article"><Icon name="copy" size={13} /> Cite</button>
+        <button class="btn sm ghost" onclick={() => startAdding(h, "name")}>+ Name</button>
+        <button class="btn sm ghost" onclick={() => startAdding(h, "address")}>+ Address</button>
+        <button class="btn sm ghost" onclick={() => startAdding(h, "fact")}>+ Fact</button>
+        <span class="grow"></span>
+        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not about this subject"><Icon name="x" size={13} /> Dismiss</button>
+      {:else}
+        <span class="grow small muted">Dismissed</span>
+        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "restore")}>Restore</button>
+      {/if}
+    </div>
+  {/if}
+</li>
+{/snippet}
 
 <style>
   .research {
@@ -327,6 +397,58 @@
   }
   .add input.year {
     width: 110px;
+  }
+  .views {
+    margin-top: 4px;
+  }
+  .sec {
+    margin: 8px 0 0;
+    font-size: 15px;
+  }
+  .timeline {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .timeline th {
+    text-align: left;
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    padding: 4px 6px;
+  }
+  .timeline td {
+    padding: 6px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .timeline .year {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .timeline .acts {
+    white-space: nowrap;
+    text-align: right;
+  }
+  .mono {
+    font-family: var(--mono, monospace);
+  }
+  .crop {
+    max-width: 420px;
+    max-height: 90px;
+    margin-top: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: #fff;
+  }
+  .linklike {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--accent);
+    cursor: pointer;
+    text-decoration: underline;
   }
   .add input.grow {
     min-width: 160px;

@@ -8,13 +8,20 @@
  * spelling (Jno → john, Bway → broadway), so a search finds every printed form,
  * and results are scored with names.ts: "John A. Smith" finds "Smith Jno A".
  *
+ * PolkaDot's output (a folder with document.json and entries.csv: one
+ * scanned city directory, every listing parsed, with a crop of each) is read
+ * as one edition: its entries and ads are indexed with their name, address,
+ * printed page and the directory's year, and each result shows the crop of
+ * the listing. Such folders can live under the corpus folder or anywhere,
+ * linked by path (`link`), so a PolkaDot run's output is used where it is.
+ *
  * Kept apart from the source library: a file is your working copy, not a
  * source; nothing goes into an article until a stage saves it or a person
  * cites it from the Research tab.
  */
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join, relative } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type ColumnMap, guessColumns, readTable } from "../core/delimited";
 import { type NameShape, canonicalTokens, guessShape, matchName, parseAddress, parsePerson } from "../core/names";
@@ -37,6 +44,14 @@ export interface CorpusMeta {
   names?: "person" | "business" | "auto";
   /** Text files: one unit per line or per paragraph (default: guessed). */
   units?: "lines" | "paragraphs";
+  /** Made by PolkaDot (a parsed scan of a directory): its rows have crops. */
+  polkadot?: boolean;
+}
+
+/** A folder outside the corpus folder that is searched where it is (a PolkaDot output folder, or a folder of them). */
+export interface CorpusLink {
+  path: string;
+  collection: string;
 }
 
 export interface CorpusFile {
@@ -53,6 +68,8 @@ export interface CorpusFile {
   described: boolean;
   columns?: string[];
   indexed: number;
+  /** In a linked folder (removing it means unlinking the folder). */
+  linked?: boolean;
 }
 
 export interface CorpusHit {
@@ -64,6 +81,8 @@ export interface CorpusHit {
   address?: string;
   text: string;
   row?: Record<string, string>;
+  /** A picture of the unit (PolkaDot's crop of the listing), its path in the file's folder. */
+  image?: string;
   score: number;
   why: string;
 }
@@ -90,6 +109,14 @@ CREATE INDEX IF NOT EXISTS corpus_units_file ON corpus_units(file_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS corpus_fts USING fts5(words, tokenize = 'unicode61');
 `;
 
+/** PolkaDot's tables worth searching (businesses.csv and business_index.csv repeat entries.csv). */
+const POLKADOT_TABLES = ["entries.csv", "ads.csv"];
+/** PolkaDot's columns kept with a row (not its pixel boxes and links). */
+const POLKADOT_KEEP = ["section", "kind", "name", "address", "business_address", "residence_address", "occupation", "employer", "phones", "category", "heading", "people", "page", "printed_page", "advertiser", "crop", "text"];
+/** Folders never worth walking into. */
+const SKIP_DIRS = new Set(["crops", "overlays", "_pages", "node_modules", ".git", "__pycache__", ".venv"]);
+const isPolkaDot = (dir: string) => existsSync(join(dir, "document.json")) && existsSync(join(dir, "entries.csv"));
+
 const PAGE_MARK = /^\s*(?:-{2,}\s*)?(?:\[\s*)?(?:page|p\.|pg\.?)\s*(\d+[a-z]?)\s*(?:\])?(?:\s*-{2,})?\s*$/i;
 
 const fileId = (path: string) => Bun.hash(path).toString(36);
@@ -102,7 +129,70 @@ export class Corpus {
     readonly dir: string,
   ) {
     db.exec(SCHEMA);
+    try {
+      db.exec("ALTER TABLE corpus_files ADD COLUMN abs TEXT");
+    } catch {}
     mkdirSync(dir, { recursive: true });
+  }
+
+  // ------------------------------------------------------------ linked folders
+
+  private get linksFile() {
+    return join(this.dir, "linked.json");
+  }
+
+  /** Folders searched where they are. */
+  links(): CorpusLink[] {
+    try {
+      const v = JSON.parse(readFileSync(this.linksFile, "utf8")) as CorpusLink[];
+      return Array.isArray(v) ? v.filter((l) => l && typeof l.path === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Search a folder where it is: a PolkaDot output folder, a folder of them, or any folder of CSV and text files. */
+  link(path: string, collection?: string): CorpusLink {
+    const abs = resolve(path);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`no folder ${abs}`);
+    const links = this.links().filter((l) => l.path !== abs);
+    // A linked folder is its own collection (its files' paths start with it).
+    const base = safeName(collection || basename(abs));
+    const taken = new Set([...links.map((l) => l.collection), ...(existsSync(this.dir) ? readdirSync(this.dir) : [])]);
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
+    const link = { path: abs, collection: name };
+    writeFileSync(this.linksFile, `${JSON.stringify([...links, link], null, 2)}\n`);
+    this.sync();
+    return link;
+  }
+
+  /** Stop searching a linked folder (its files are left as they are). */
+  unlink(path: string): boolean {
+    const abs = resolve(path);
+    const links = this.links();
+    if (!links.some((l) => l.path === abs)) return false;
+    writeFileSync(this.linksFile, `${JSON.stringify(links.filter((l) => l.path !== abs), null, 2)}\n`);
+    this.sync();
+    return true;
+  }
+
+  /** Where a file is on disk. */
+  private absPath(f: { path: string; abs?: string | null }): string {
+    return f.abs || join(this.dir, f.path);
+  }
+
+  /**
+   * A picture belonging to a file (PolkaDot's crop of a listing), by its path
+   * in the file's folder; null when there is none or the path leaves the folder.
+   */
+  asset(id: string, path: string): string | null {
+    const r = this.db.query("SELECT path, abs FROM corpus_files WHERE id = ?").get(id) as Row | null;
+    if (!r || !/\.(png|jpe?g|webp|gif)$/i.test(path) || isAbsolute(path)) return null;
+    const root = dirname(this.absPath(r as never));
+    const p = resolve(root, path);
+    if (!p.startsWith(root + sep) || !existsSync(p)) return null;
+    return p;
   }
 
   // ------------------------------------------------------------ files
@@ -136,15 +226,21 @@ export class Corpus {
   describe(id: string, meta: Partial<CorpusMeta>): CorpusFile {
     const f = this.get(id);
     if (!f) throw new Error(`no file ${id}`);
-    const path = join(this.dir, f.path);
-    writeFileSync(`${path}.source.json`, `${JSON.stringify(cleanMeta({ ...f.meta, ...meta }), null, 2)}\n`);
-    this.indexFile(path);
+    const r = this.db.query("SELECT path, abs FROM corpus_files WHERE id = ?").get(id) as Row;
+    const path = this.absPath(r as never);
+    // A PolkaDot edition is described once, for its entries and its ads.
+    const { columns: _c, units: _u, polkadot: _p, ...rest } = { ...f.meta, ...meta };
+    const sidecar = f.meta.polkadot ? join(dirname(path), "source.json") : `${path}.source.json`;
+    writeFileSync(sidecar, `${JSON.stringify(cleanMeta(f.meta.polkadot ? rest : { ...f.meta, ...meta }), null, 2)}\n`);
+    if (f.meta.polkadot) this.sync();
+    else this.indexFile(path, f.path, f.collection, !!f.linked);
     return this.get(id)!;
   }
 
   remove(id: string): boolean {
     const f = this.get(id);
     if (!f) return false;
+    if (f.linked) throw new Error(`${f.path} is in a linked folder: unlink the folder instead (its files are yours, and are left alone)`);
     const path = join(this.dir, f.path);
     for (const p of [path, ...sidecars(path)]) if (existsSync(p)) rmSync(p);
     this.drop(id);
@@ -154,20 +250,35 @@ export class Corpus {
   /** Bring the index in line with the folder: new and changed files indexed, removed ones dropped. */
   sync(): void {
     const seen = new Set<string>();
-    const walk = (dir: string) => {
-      if (!existsSync(dir)) return;
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const consider = (p: string, rel: string, collection: string, linked: boolean) => {
+      seen.add(fileId(rel));
+      const have = this.db.query("SELECT sig FROM corpus_files WHERE id = ?").get(fileId(rel)) as Row | null;
+      if (!have || have.sig !== signature(p)) this.indexFile(p, rel, collection, linked);
+    };
+    // rel: the path shown (and the id), "<collection>/…"; collection: the first folder.
+    const walk = (dir: string, rel: string, collection: string | null, linked: boolean, depth = 0) => {
+      if (!existsSync(dir) || depth > 6) return;
+      if (isPolkaDot(dir)) {
+        for (const t of POLKADOT_TABLES) if (existsSync(join(dir, t))) consider(join(dir, t), join(rel, t), collection ?? "files", linked);
+        return;
+      }
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
         const p = join(dir, e.name);
-        if (e.isDirectory()) walk(p);
-        else if (CORPUS_EXTENSIONS.includes(extname(e.name).toLowerCase()) && !/\.source\.(json|ya?ml)$/i.test(e.name)) {
-          const rel = relative(this.dir, p);
-          seen.add(fileId(rel));
-          const have = this.db.query("SELECT sig FROM corpus_files WHERE id = ?").get(fileId(rel)) as Row | null;
-          if (!have || have.sig !== signature(p)) this.indexFile(p);
+        if (e.isDirectory()) {
+          if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(p, join(rel, e.name), collection ?? e.name, linked, depth + 1);
+        } else if (CORPUS_EXTENSIONS.includes(extname(e.name).toLowerCase()) && !/\.source\.(json|ya?ml)$/i.test(e.name)) {
+          consider(p, join(rel, e.name), collection ?? "files", linked);
         }
       }
     };
-    walk(this.dir);
+    walk(this.dir, "", null, false);
+    for (const l of this.links()) walk(l.path, l.collection, l.collection, true);
     for (const r of this.db.query("SELECT id FROM corpus_files").all() as Row[]) if (!seen.has(r.id)) this.drop(r.id);
   }
 
@@ -179,16 +290,35 @@ export class Corpus {
     this.db.query("DELETE FROM corpus_files WHERE id = ?").run(id);
   }
 
-  private indexFile(path: string): void {
-    const rel = relative(this.dir, path);
+  private indexFile(path: string, rel = relative(this.dir, path), collection?: string, linked = false): void {
     const id = fileId(rel);
-    const collection = rel.includes("/") || rel.includes("\\") ? rel.split(/[\\/]/)[0]! : "files";
+    collection ??= rel.includes("/") || rel.includes("\\") ? rel.split(/[\\/]/)[0]! : "files";
     const text = readFileSync(path, "utf8");
-    const { meta, described } = readMeta(path);
+    const polka = POLKADOT_TABLES.includes(basename(path)) && isPolkaDot(dirname(path));
+    const { meta, described } = polka ? readPolkaDotMeta(dirname(path), basename(path)) : readMeta(path);
     const table = [".csv", ".tsv"].includes(extname(path).toLowerCase());
     const units: { page?: string; year?: string; name?: string; address?: string; text: string; row?: Record<string, string> }[] = [];
     let columns: string[] | undefined;
-    if (table) {
+    if (polka) {
+      const t = readTable(text);
+      columns = t.header;
+      meta.columns = { name: "name", address: "address", page: "printed_page", note: "occupation", kind: "kind" };
+      for (const r of t.records) {
+        if (!r.name && !r.address) continue;
+        const row: Record<string, string> = {};
+        for (const k of POLKADOT_KEEP) if (r[k] && r[k] !== "False" && r[k] !== "None") row[k] = r[k]!;
+        // The listing as printed, then what PolkaDot made of it.
+        const parsed = [r.section, r.occupation, r.employer && `employer ${r.employer}`, r.category && `category ${r.category}`, r.phones && `phone ${r.phones}`].filter(Boolean).join("; ");
+        units.push({
+          name: r.name || undefined,
+          address: r.address || r.business_address || r.residence_address || undefined,
+          year: yearOf(meta.published),
+          page: r.printed_page || (r.page ? `PDF ${r.page}` : undefined),
+          text: `${(r.text || [r.name, r.address].filter(Boolean).join(" ")).replace(/\s+/g, " ").trim()}${parsed ? ` [${parsed}]` : ""}`,
+          row,
+        });
+      }
+    } else if (table) {
       const t = readTable(text);
       columns = t.header;
       const cols = { ...guessColumns(t.header), ...meta.columns };
@@ -238,14 +368,14 @@ export class Corpus {
     this.db.transaction(() => {
       this.drop(id);
       this.db
-        .query("INSERT INTO corpus_files (id, collection, path, type, sig, size, meta, described, columns, units, indexed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, collection, rel, table ? "table" : "text", signature(path), st.size, JSON.stringify(meta), described ? 1 : 0, columns ? JSON.stringify(columns) : null, units.length, Date.now());
+        .query("INSERT INTO corpus_files (id, collection, path, type, sig, size, meta, described, columns, units, indexed, abs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, collection, rel, table ? "table" : "text", signature(path), st.size, JSON.stringify(meta), described ? 1 : 0, columns ? JSON.stringify(columns) : null, units.length, Date.now(), linked ? path : null);
       const ins = this.db.query("INSERT INTO corpus_units (file_id, n, page, year, name, address, text, row) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING rowid");
       const fts = this.db.query("INSERT INTO corpus_fts (rowid, words) VALUES (?, ?)");
       units.forEach((u, n) => {
         const r = ins.get(id, n, u.page ?? null, u.year ?? null, u.name ?? null, u.address ?? null, u.text, u.row ? JSON.stringify(u.row) : null) as Row;
         // The words in one spelling each, so any printed form finds it.
-        fts.run(r.rowid, canonicalTokens(u.text).join(" "));
+        fts.run(r.rowid, canonicalTokens([u.text, u.name, u.address].filter(Boolean).join(" ")).join(" "));
       });
     })();
   }
@@ -272,7 +402,7 @@ export class Corpus {
     const rows = this.db
       .query(
         `SELECT u.*, f.id AS fid FROM corpus_fts JOIN corpus_units u ON u.rowid = corpus_fts.rowid JOIN corpus_files f ON f.id = u.file_id
-         WHERE corpus_fts MATCH ? ${filters.length ? `AND ${filters.join(" AND ")}` : ""} ORDER BY bm25(corpus_fts) LIMIT 3000`,
+         WHERE corpus_fts MATCH ? ${filters.length ? `AND ${filters.join(" AND ")}` : ""} ORDER BY bm25(corpus_fts) LIMIT 20000`,
       )
       .all(fts, ...args) as Row[];
     const files = new Map<string, CorpusFile>();
@@ -294,6 +424,7 @@ export class Corpus {
         ...(r.address ? { address: r.address } : {}),
         text: r.text,
         ...(r.row ? { row: JSON.parse(r.row) } : {}),
+        ...(r.row && file.meta.polkadot && JSON.parse(r.row).crop ? { image: JSON.parse(r.row).crop as string } : {}),
         score: m.score,
         why: m.why,
       });
@@ -355,8 +486,49 @@ function toFile(r: Row): CorpusFile {
     described: !!r.described,
     ...(r.columns ? { columns: JSON.parse(r.columns) } : {}),
     indexed: r.indexed,
+    ...(r.abs ? { linked: true } : {}),
   };
 }
+
+/**
+ * What a PolkaDot folder is: its source.json/yaml if there is one, else what
+ * document.json says (the PDF's name, which usually has the title and year).
+ */
+function readPolkaDotMeta(dir: string, table: string): { meta: CorpusMeta; described: boolean } {
+  let guessed: Partial<CorpusMeta> = {};
+  try {
+    const doc = JSON.parse(readFileSync(join(dir, "document.json"), "utf8")) as { summary?: { source?: string }; config?: { profile?: string } };
+    const src = doc.summary?.source ? basename(String(doc.summary.source)).replace(/\.pdf$/i, "").replace(/[_]+/g, " ").replace(/\s*-?\s*images?$/i, "") : "";
+    const title = src || basename(dir).replace(/[_-]+/g, " ");
+    const year = yearOf(title) ?? yearOf(basename(dir));
+    const tel = /telephone|phone book/i.test(title) || String(doc.config?.profile ?? "").startsWith("telephone");
+    guessed = {
+      title: titleCaseLoose(title),
+      kind: "directory",
+      ...(year ? { published: year } : {}),
+      ...(/\bpolk/i.test(title) ? { publisher: "R. L. Polk & Co." } : {}),
+      ...(tel ? { notes: "A telephone directory." } : {}),
+    };
+  } catch {}
+  let described = false;
+  for (const p of [join(dir, "source.json"), join(dir, "source.yaml"), join(dir, "source.yml")]) {
+    if (!existsSync(p)) continue;
+    try {
+      const raw = readFileSync(p, "utf8");
+      const v = (p.endsWith(".json") ? JSON.parse(raw) : parseYaml(raw)) as Partial<CorpusMeta>;
+      if (v && typeof v === "object") {
+        guessed = { ...guessed, ...v };
+        described = true;
+      }
+    } catch {}
+    break;
+  }
+  const meta = cleanMeta({ title: basename(dir), ...guessed, names: "auto", polkadot: true } as Partial<CorpusMeta>);
+  if (table === "ads.csv") meta.notes = [meta.notes, "Advertisements."].filter(Boolean).join(" ");
+  return { meta, described };
+}
+
+const titleCaseLoose = (s: string) => (s === s.toLowerCase() ? s.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : s);
 
 const sidecars = (path: string) => [`${path}.source.json`, `${path}.source.yaml`, `${path}.source.yml`];
 
@@ -380,7 +552,8 @@ function cleanMeta(m: Partial<CorpusMeta>): CorpusMeta {
 
 /** What a file is on disk, its sidecar's included (a new or changed description reindexes it). */
 function signature(path: string): string {
-  return [path, ...sidecars(path)].map((p) => (existsSync(p) ? `${statSync(p).mtimeMs}:${statSync(p).size}` : "-")).join("|");
+  const folder = POLKADOT_TABLES.includes(basename(path)) ? ["document.json", "source.json", "source.yaml", "source.yml"].map((f) => join(dirname(path), f)) : [];
+  return [path, ...sidecars(path), ...folder].map((p) => (existsSync(p) ? `${statSync(p).mtimeMs}:${statSync(p).size}` : "-")).join("|");
 }
 
 const safeName = (s: string) => s.replace(/[^\w.\- ]+/g, "_").replace(/^\.+/, "").trim() || "files";

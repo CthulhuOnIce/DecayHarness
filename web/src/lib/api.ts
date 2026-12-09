@@ -56,11 +56,39 @@ export interface ResearchHit {
   terms: string[];
   item: { title: string; date?: string; url?: string; image?: string; license?: string; author?: string; publisher?: string; text?: string; kind?: string; distance?: number; data?: Record<string, unknown>; cite?: { title: string; detail?: string } };
   score?: number;
+  relevance?: number;
+  relevanceWhy?: string;
+  relevanceBy?: "name" | "address" | "both";
   first: number;
   last: number;
   dismissed?: boolean;
   cited?: string;
   used?: string[];
+}
+export interface CorpusLink {
+  path: string;
+  collection: string;
+}
+export interface TimelineRow {
+  year: string;
+  edition: string;
+  listing: string;
+  name?: string;
+  address?: string;
+  page?: string;
+  section?: string;
+  image?: string;
+  by: "name" | "address" | "both";
+  hit: string;
+}
+export interface ResearchDigest {
+  timeline: TimelineRow[];
+  more: Record<string, number>;
+  notListed: { title: string; year: string }[];
+  first: ResearchHit[];
+  place: ResearchHit[];
+  total: number;
+  rest: number;
 }
 export type RunVars = Record<string, Record<string, string[]>>;
 export interface CorpusMeta {
@@ -73,6 +101,7 @@ export interface CorpusMeta {
   columns?: Partial<Record<"name" | "address" | "year" | "page" | "note" | "kind", string>>;
   names?: "person" | "business" | "auto";
   units?: "lines" | "paragraphs";
+  polkadot?: boolean;
 }
 export interface CorpusFile {
   id: string;
@@ -86,6 +115,7 @@ export interface CorpusFile {
   described: boolean;
   columns?: string[];
   indexed: number;
+  linked?: boolean;
 }
 export interface CorpusHit {
   file: CorpusFile;
@@ -96,6 +126,7 @@ export interface CorpusHit {
   address?: string;
   text: string;
   row?: Record<string, string>;
+  image?: string;
   score: number;
   why: string;
 }
@@ -258,7 +289,7 @@ export const api = {
     return call<{ stats: CacheStats[]; entries: CacheEntry[] }>(`/cache?${p}`);
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
-  research: (id: string) => call<{ hits: ResearchHit[] }>(`/runs/${id}/research`),
+  research: (id: string) => call<{ hits: ResearchHit[]; digest: ResearchDigest }>(`/runs/${id}/research`),
   researchAction: (id: string, hit: string, b: { action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }) =>
     call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
   vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),
@@ -266,6 +297,10 @@ export const api = {
   corpus: () => call<{ files: CorpusFile[]; stats: { files: number; units: number; collections: string[] } }>("/corpus"),
   addCorpusFile: (b: { collection?: string; name: string; content: string; meta?: Partial<CorpusMeta> }) => call<CorpusFile>("/corpus", { method: "POST", json: b }),
   describeCorpusFile: (id: string, meta: Partial<CorpusMeta>) => call<CorpusFile>(`/corpus/${encodeURIComponent(id)}`, { method: "PUT", json: meta }),
+  corpusLinks: () => call<{ links: CorpusLink[] }>("/corpus/links"),
+  linkCorpusFolder: (path: string, collection?: string) => call<CorpusLink>("/corpus/links", { method: "POST", json: { path, collection } }),
+  unlinkCorpusFolder: (path: string) => call<{ removed: boolean }>("/corpus/links", { method: "DELETE", json: { path } }),
+  corpusAsset: (id: string, path: string) => `/api/corpus/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`,
   removeCorpusFile: (id: string) => call<{ removed: boolean }>(`/corpus/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchCorpus: (q: { q: string; collection?: string; match?: string; from?: number; to?: number; min_score?: number }) => {
     const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));

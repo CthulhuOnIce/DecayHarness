@@ -131,7 +131,8 @@ export const allmaps: SourceImpl = async (q, ctx) => {
   for (const m of wanted) {
     const info = m.manifest ? await manifestInfo(ctx, m.manifest) : {};
     const region = cropRegion(m.gcps, c, radius, m.width, m.height);
-    const crop = region ? `${m.service}/${region.join(",")}/!1200,1200/0/default.jpg` : undefined;
+    // At most 1200 px; never more than the region itself (IIIF servers refuse to scale up: HTTP 400).
+    const crop = region ? `${m.service}/${region.join(",")}/${region[2] > 1200 || region[3] > 1200 ? "!1200,1200" : `${region[2]},`}/0/default.jpg` : undefined;
     const viewer = `https://viewer.allmaps.org/?url=${enc(m.id)}`;
     items.push({
       title: info.title ?? `Map ${m.mapId.slice(0, 8)}${info.collection ? ` from ${info.collection}` : ""}${m.provider ? ` (${m.provider})` : ""}`,

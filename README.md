@@ -238,8 +238,8 @@ past the size limit; what's left is packed by street and place. The preview
 | **Group of articles** (`group`) | loop over the run's subjects (writer → page reviewer, one shared writer) → check → group reviewer |
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
-| **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
-| **Research pack (no AI)** (`research-pack`) | the subject's names and addresses as variables (every printed form) → parcel history by year and the survey add more → search terms → your files, Hoosier State Chronicles, Chronicling America and the Internet Archive, once per term → Allmaps, OpenHistoricalMap, aerials → *Go through the Research tab*. Writes nothing into the article |
+| **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page (and your directories searched by name and address, for the Research tab) → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
+| **Skeleton and research (no AI)** (`research-pack`) | the skeleton's sources save what they say (surveys, parcel, Wikidata) → every name and address the subject went by (parcel history by year adds old addresses) → your directories by name and by address, Hoosier State Chronicles, Chronicling America, the Internet Archive, once per term → Sanborn, Allmaps, OpenHistoricalMap, aerials, photographs → streets and district → compose the cited skeleton → check → *Read first, then finish it*: a person reads the digest (directories year by year, the results that name the subject or are at its address), cites what's right and approves |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
@@ -398,7 +398,24 @@ the ids in their instructions too.
 
 ### Your files
 
-Library › *Your files* takes CSV, TSV and text files, or drop them into
+**PolkaDot.** [PolkaDot](https://github.com/CthulhuOnIce/PolkaDot) turns a
+scanned city directory into CSVs (`polkadot process "Polk's Gary City
+Directory 1922.pdf" -o gary1922/`). Link its output folder, or a folder of
+them, in Library › *Your files* › *Link a folder* (or `link_corpus_folder`
+over MCP, `POST /api/corpus/links`): it's searched where it is, and every
+edition found under it (a folder with `document.json` and `entries.csv`) is
+indexed as one directory: its `entries.csv` (residents, firms, street-guide
+lines) and `ads.csv`, each row with its name, address, occupation, printed
+page and section, and the crop of the listing as its picture. The title,
+year and publisher come from the PDF's name (`Polk's Gary City Directory
+1922` → 1922, R. L. Polk & Co.); correct them once with *Describe* (written
+to `source.json` in the edition's folder). Editions added later are picked
+up as they appear; a 60,000-listing edition indexes in a couple of seconds,
+once. Both no-AI pipelines search every directory by the subject's name and
+its address, so a run's Research tab says what each edition lists, year by
+year, with the crop, and which editions don't list it at all.
+
+**Other files.** Library › *Your files* takes CSV, TSV and text files, or drop them into
 `<data>/corpus/<collection>/` (they're indexed when next searched). Describe
 each once, in the UI or a sidecar beside it (`polk-1925.csv.source.yaml`):
 
@@ -566,7 +583,25 @@ them as JSON in `DECAY_VARS`.
 
 Lookups put every result in the run's Research tab, once each however many
 search terms (and stages) found it, with the terms, the score and the source.
-Nothing there is in the article until a person uses it:
+Each result is also checked against the subject: does it name it (in any
+printed form), is it at its address, or both; a result that never names the
+subject's town (*Where the subjects are*, or the address's) counts for less,
+since every town had a Palace Theater.
+
+*Read first* (the tab's default, and `RESEARCH.md` in the article folder) is
+what to consult out of the hundreds of results:
+
+- **In the directories**: what each directory edition lists under the name
+  and at the address, year by year, with the page and the crop, and the
+  editions searched that list neither (a business missing from 1930 on
+  probably closed).
+- **Read first**: the few results of each source that name the subject or
+  are at its address, strongest first.
+- **At the place**: the best of the maps, the historic map, the parcel
+  history and the aerials.
+
+*Every result* has the rest. Nothing there is in the article until a person
+uses it:
 
 - **Cite** adds the result's source to the bundle (the document, for your
   files) and copies its `[cite:…]`.
@@ -607,8 +642,8 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
 | `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
 | `list_sources`, `lookup` | the sources DecayHarness queries itself (for a run, its subject and place, and its dossier) |
-| `run_vars`, `research` | a run's variables (read and set) and its Research tab (list, cite, add as name/address/fact, dismiss) |
-| `corpus_files`, `add_corpus_file` | your files: list, search, add a CSV or text file with what document it is |
+| `run_vars`, `research` | a run's variables (read and set) and its Research tab (list, what to read first with `digest`, cite, add as name/address/fact, dismiss) |
+| `corpus_files`, `add_corpus_file`, `link_corpus_folder` | your files: list, add a CSV or text file with what document it is, search a folder (PolkaDot's output) where it is |
 | `cache_stats`, `clear_cache`, `set_cache_ttl` | the cache |
 | `search_site`, `read_site_page`, `nearby` | the Decaynet site, read-only |
 
@@ -662,9 +697,9 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
 `GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`,
-`GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research`,
+`GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research` (the results and the digest),
 `POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
-`GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
+`GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET/POST/DELETE /api/corpus/links` (`path`, `collection`), `GET /api/corpus/:id/asset?path=…` (a listing's crop), `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 

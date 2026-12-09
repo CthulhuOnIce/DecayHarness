@@ -54,6 +54,7 @@ import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
 import { Corpus } from "./corpus";
+import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown } from "./digest";
 import { useCorpus } from "./sources";
 import { describeSources } from "../core/lookups";
 import { bodyToText } from "./text";
@@ -2012,6 +2013,15 @@ export class Engine {
         sourceTitle: results.at(-1)?.title ?? stage.source,
         subject: who || undefined,
         items: [...merged.values()].map((m) => ({ ...m, ...(typeof m.item.data?.score === "number" ? { score: m.item.data.score as number } : {}) })),
+        about: {
+          names: unique([subject?.name ?? "", ...listOf(base["page.names"]), ...listOf(base.names)].filter(Boolean)),
+          addresses: unique([subject?.address ?? "", ...listOf(base["page.addresses"]), ...listOf(base.addresses)].filter(Boolean)),
+          // Your files are of the town already; everything else should name it.
+          ...(() => {
+            const city = listOf(base["region.city"])[0] || subject?.address?.split(",")[1]?.trim();
+            return stage.source !== "corpus" && city && !/^\d/.test(city) ? { city } : {};
+          })(),
+        },
       });
       // What later stages can use: ${stage_id.title}, ${stage_id.data.architect}, ${stage_id.all.title}…
       const used = pickItems(items, stage.save ?? { pick: "best", within: 30 }, subject);
@@ -2048,6 +2058,10 @@ export class Engine {
       data: { source: stage.source, found, failed: failed.length, lookups: results.length, report, ms: results.reduce((n, r) => n + r.ms, 0) },
     });
     if (varNotes.length) this.log(run.id, { kind: "vars", stage: stageId, visit: visit.n, author: title, body: varNotes.join("\n\n") });
+    // What was consulted (so the digest can say which directories don't list the subject), and the digest.
+    const fresh = this.store.getRun(run.id) ?? run;
+    if (!fresh.meta?.consulted?.includes(stage.source)) this.setRun(run.id, { meta: { ...fresh.meta, consulted: [...(fresh.meta?.consulted ?? []), stage.source] } });
+    this.writeDigest(run.id);
     if (stage.save) {
       this.log(run.id, { kind: "fill", stage: stageId, visit: visit.n, author: title, outcome: changed ? "done" : "unchanged", body: saved.length ? saved.join("\n\n") : "Nothing found to write into the article." });
       if (changed && p.article.revisions) this.snapshotRevision(run, `${title}: saved what it found`, stageId, visit.n, true);
@@ -2934,6 +2948,37 @@ export class Engine {
   }
 
   /**
+   * What to read first of a run's research: the directories' timeline (and
+   * the editions that don't list the subject), the strongest few results of
+   * each source, what the place sources have.
+   */
+  researchDigest(runId: string): Digest {
+    const run = this.mustRun(runId);
+    const hits = run.workspace ? readResearch(run.workspace) : [];
+    // Editions only when the corpus was searched: "not listed" means looked and not found.
+    const editions = run.meta?.consulted?.includes("corpus")
+      ? [
+          ...new Map(
+            this.corpus
+              .list()
+              .filter((f) => f.meta.kind === "directory" && f.meta.published && !/^ads\.csv$/i.test(f.name))
+              .map((f) => [`${f.meta.published}|${f.meta.title}`, { title: f.meta.title, year: /\d{4}/.exec(f.meta.published!)?.[0] ?? f.meta.published! }]),
+          ).values(),
+        ]
+      : [];
+    return buildDigest(hits, editions);
+  }
+
+  /** RESEARCH.md: the digest, in the article folder. */
+  private writeDigest(runId: string): void {
+    const run = this.store.getRun(runId);
+    if (!run?.workspace || !existsSync(run.workspace)) return;
+    try {
+      writeFileSync(join(run.workspace, DIGEST_FILE), digestMarkdown(this.researchDigest(runId), run.title));
+    } catch {}
+  }
+
+  /**
    * A person uses (or puts aside) a research result: cite it (its source goes
    * into the bundle), add it as a name, an address or a fact of the page it was
    * found for (cited), or dismiss and restore it. Each change to the article
@@ -2946,6 +2991,7 @@ export class Engine {
     if (!hit) throw new Error(`no research result ${hitId}`);
     if (action === "dismiss" || action === "restore") {
       const h = updateResearch(run.workspace, hitId, (x) => (x.dismissed = action === "dismiss"));
+      this.writeDigest(runId);
       this.bus.emit({ type: "research", runId });
       return { hit: h, changes: [] };
     }
@@ -2976,7 +3022,8 @@ export class Engine {
       if (action !== "cite" && r.changes.length) x.used = unique([...(x.used ?? []), ...r.changes.filter((c) => !c.startsWith("source "))]);
     });
     if (r.changes.length) this.snapshotRevision(this.mustRun(runId), `From the Research tab: ${r.changes.join("; ")}`, "human", null);
-    this.bus.emit({ type: "research", runId });
+    this.writeDigest(runId);
+      this.bus.emit({ type: "research", runId });
     return { hit: done, changes: r.changes, ...(cite ? { cite } : {}) };
   }
 

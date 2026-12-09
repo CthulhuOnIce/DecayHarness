@@ -6,6 +6,7 @@
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { guessShape, matchName } from "../core/names";
 import type { FormattedItem } from "./sources";
 
 export const RESEARCH_FILE = "research.json";
@@ -23,6 +24,11 @@ export interface ResearchHit {
   item: FormattedItem;
   /** How well it matches what was searched for (0–1), when known. */
   score?: number;
+  /** How clearly it is about the subject: its names or addresses in the result (0–1), and which. */
+  relevance?: number;
+  relevanceWhy?: string;
+  /** Whether it names the subject, is at its address, or both. */
+  relevanceBy?: "name" | "address" | "both";
   first: number;
   last: number;
   dismissed?: boolean;
@@ -55,7 +61,15 @@ function write(workspace: string, hits: ResearchHit[]) {
 /** Add what a lookup found; a result already there gets the new stage and terms. Returns how many were new. */
 export function addResearch(
   workspace: string,
-  found: { stage: { id: string; title: string }; source: string; sourceTitle: string; subject?: string; items: { item: FormattedItem; terms: string[]; score?: number }[] },
+  found: {
+    stage: { id: string; title: string };
+    source: string;
+    sourceTitle: string;
+    subject?: string;
+    items: { item: FormattedItem; terms: string[]; score?: number }[];
+    /** What the subject is called and where it is, to score each result by. */
+    about?: { names: string[]; addresses: string[]; city?: string };
+  },
 ): number {
   if (!workspace || !existsSync(workspace)) return 0;
   const hits = readResearch(workspace);
@@ -65,7 +79,9 @@ export function addResearch(
   for (const { item, terms, score } of found.items) {
     const k = hitKey(found.source, item, found.subject);
     const have = byKey.get(k);
+    const rel = found.about ? relevance(item, found.about) : undefined;
     if (have) {
+      if (rel && rel.score > (have.relevance ?? -1)) Object.assign(have, { relevance: rel.score, relevanceWhy: rel.why, ...(rel.by ? { relevanceBy: rel.by } : {}) });
       if (!have.stages.some((s) => s.id === found.stage.id)) have.stages.push(found.stage);
       for (const t of terms) if (!have.terms.includes(t)) have.terms.push(t);
       if (score !== undefined) have.score = Math.max(have.score ?? 0, score);
@@ -81,6 +97,7 @@ export function addResearch(
       terms: [...terms],
       item,
       ...(score !== undefined ? { score } : {}),
+      ...(rel ? { relevance: rel.score, relevanceWhy: rel.why, ...(rel.by ? { relevanceBy: rel.by } : {}) } : {}),
       first: now,
       last: now,
     };
@@ -101,4 +118,34 @@ export function updateResearch(workspace: string, id: string, fn: (h: ResearchHi
   fn(hit);
   write(workspace, hits);
   return hit;
+}
+
+/**
+ * How clearly a result is about the subject: the best match of any of its
+ * names (in the form records print them) or addresses in the result's title
+ * and text. A name search finds every Palace Theater; this says which ones
+ * name this one, at this address.
+ */
+export function relevance(item: FormattedItem, about: { names: string[]; addresses: string[]; city?: string }): { score: number; why: string; by?: "name" | "address" | "both" } {
+  const text = [item.title, item.publisher, item.text, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n").slice(0, 20000);
+  const best = (qs: string[], shape: "address" | "auto") => {
+    let b = { score: 0, why: "" };
+    for (const q of qs.slice(0, 12)) {
+      if (!q.trim()) continue;
+      const m = matchName(q, text, shape === "auto" ? guessShape(q) : "address");
+      if (m.score > b.score) b = { score: m.score, why: m.why };
+    }
+    return b;
+  };
+  const n = best(about.names, "auto");
+  const a = best(about.addresses, "address");
+  // Every town had a Palace Theater and a 791 Broadway: a result from elsewhere (one that never names the
+  // town, when the town is known) counts for less. Your own files are of the town already (no city given).
+  if (about.city && !new RegExp(`\\b${about.city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) {
+    for (const m of [n, a]) if (m.score) (m.score *= 0.75), (m.why = `${m.why}, but not ${about.city}`);
+  }
+  const top = n.score >= a.score ? n : a;
+  const strong = (x: { score: number }) => x.score >= 0.85;
+  const by = strong(n) && strong(a) ? "both" : strong(n) ? "name" : strong(a) ? "address" : undefined;
+  return { score: Math.round(top.score * 100) / 100, why: by === "both" ? `${n.why} at ${a.why}` : top.why, ...(by ? { by } : {}) };
 }

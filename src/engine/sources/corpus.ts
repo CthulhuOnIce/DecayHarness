@@ -39,14 +39,18 @@ export const corpusSource: SourceImpl = async (q) => {
         date: h.year ?? doc.published,
         kind: doc.kind ?? "other",
         text: `${h.text}\n(${h.why}; score ${h.score}; from ${h.file.path})`,
-        ...(doc.url ? { url: doc.url } : {}),
+        // Not the document's URL: every row would be one result.
         ...(doc.publisher ? { publisher: doc.publisher } : {}),
+        ...(h.image ? { image: `/api/corpus/${h.file.id}/asset?path=${encodeURIComponent(h.image)}` } : {}),
         data: {
+          // The row's own columns, then what DecayHarness read from it (the printed page, not a PDF's).
+          ...(h.row ?? {}),
+          ...(h.row?.page && doc.polkadot ? { pdf_page: h.row.page } : {}),
+          ...(doc.url ? { document_url: doc.url } : {}),
           ...(h.name ? { name: h.name } : {}),
           ...(h.address ? { address: h.address } : {}),
           ...(h.year ? { year: h.year } : {}),
           ...(h.page ? { page: h.page } : {}),
-          ...(h.row ?? {}),
           score: h.score,
           why: h.why,
           file: h.file.path,

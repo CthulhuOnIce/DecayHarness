@@ -145,6 +145,8 @@ export interface RunMeta {
    * the page in never overwrite them.
    */
   handEdited?: Record<string, string[]>;
+  /** The sources lookup stages have consulted (for the research digest). */
+  consulted?: string[];
 }
 
 export type LogKind =

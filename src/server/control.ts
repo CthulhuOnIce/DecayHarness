@@ -7,6 +7,7 @@
  * Served at POST /mcp (same network policy and token as the UI), and over
  * stdio by `decayharness mcp`, which forwards to a running server.
  */
+import { digestMarkdown } from "../engine/digest";
 import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle, formatReport } from "../core/checks";
@@ -129,12 +130,14 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   {
     name: "research",
     description:
-      "What a run's lookups found (its Research tab): every result once, with the stages and search terms that found it. " +
+      "What a run's lookups found (its Research tab): every result once, with the stages and search terms that found it, and how clearly it names the subject or is at its address (relevance). " +
+      "With digest: true, what to read first instead (RESEARCH.md): the directories' timeline by year, the editions that don't list it, the strongest results of each source. " +
       "With `hit` and `action`, use one: cite (its source goes into the bundle; answers with the [cite:…] to use), name / address / fact (added to the page, cited), dismiss, restore.",
     inputSchema: obj(
       {
         run: S("Run id"),
         hit: S("A result's id (from the list)"),
+        digest: { type: "boolean", description: "What to read first, as Markdown" },
         action: { type: "string", enum: ["cite", "name", "address", "fact", "dismiss", "restore"] },
         value: S("The name, address or fact value (default: what the result says)"),
         key: S("A fact's key"),
@@ -224,6 +227,13 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
     description: "Your own files the `corpus` source searches (CSV and text, in collections), with what each was made from and how many rows or lines it has.",
     inputSchema: obj({}),
     annotations: RO,
+  },
+  {
+    name: "link_corpus_folder",
+    description:
+      "Search a folder on the server where it is: a PolkaDot output folder (a scanned city directory, every listing parsed, with crops), a folder of them, or any folder of CSV and text files. " +
+      "Every lookup of the `corpus` source then searches it. With remove: true, stop searching it.",
+    inputSchema: obj({ path: S("The folder's path on the server"), collection: S("A collection name for it (default: the folder's name)"), remove: { type: "boolean", description: "Unlink it instead" } }, ["path"]),
   },
   {
     name: "add_corpus_file",
@@ -448,8 +458,9 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
           const r = engine.researchAction(id, str(a.hit)!, a.action as "cite", { value: str(a.value) || undefined, key: str(a.key) || undefined, from: str(a.from) || undefined, until: str(a.until) || undefined });
           return [r.changes.length ? `Changed: ${r.changes.join("; ")}.` : "Nothing new in the article.", r.cite ? `Cite it as ${r.cite}.` : ""].filter(Boolean).join(" ");
         }
+        if (a.digest === true) return digestMarkdown(engine.researchDigest(id), engine.store.getRun(id)!.title);
         const hits = engine.research(id).filter((h) => a.include_dismissed || !h.dismissed);
-        return j(hits.map((h) => ({ id: h.id, source: h.source, subject: h.subject, terms: h.terms, title: h.item.title, date: h.item.date, url: h.item.url, text: h.item.text?.slice(0, 400), score: h.score, cited: h.cited, used: h.used, dismissed: h.dismissed })));
+        return j(hits.map((h) => ({ id: h.id, source: h.source, subject: h.subject, terms: h.terms, title: h.item.title, date: h.item.date, url: h.item.url, text: h.item.text?.slice(0, 400), score: h.score, relevance: h.relevance, matches: h.relevanceWhy, cited: h.cited, used: h.used, dismissed: h.dismissed })));
       }
       case "list_batches":
         return j(
@@ -555,6 +566,12 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         return engine.readSourceTool(str(a.id), Number(a.offset) || 0);
       case "corpus_files":
         return j({ ...engine.corpus.stats(), files: engine.corpus.list().map((f) => ({ id: f.id, collection: f.collection, path: f.path, type: f.type, units: f.units, described: f.described, meta: f.meta, columns: f.columns })) });
+      case "link_corpus_folder": {
+        if (a.remove === true) return engine.corpus.unlink(str(a.path)!) ? `No longer searching ${str(a.path)}.` : `${str(a.path)} wasn't linked.`;
+        const l = engine.corpus.link(str(a.path)!, str(a.collection) || undefined);
+        const files = engine.corpus.list().filter((f) => f.collection === l.collection);
+        return `Searching ${l.path} as ${l.collection}: ${files.map((f) => `${f.path} (${f.units} rows${f.meta.polkadot ? `, ${f.meta.title}` : ""})`).join("; ") || "no CSV or text files found yet"}.`;
+      }
       case "add_corpus_file": {
         const meta = Object.fromEntries(["title", "kind", "published", "url", "publisher", "names", "columns"].filter((k) => a[k] !== undefined && a[k] !== "").map((k) => [k, a[k]]));
         const f = engine.corpus.add({ collection: str(a.collection) || undefined, name: str(a.name)!, content: String(a.content ?? ""), meta: meta as never });

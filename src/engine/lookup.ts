@@ -166,7 +166,8 @@ export class Lookups {
       radius: num("radius"),
       from: num("from"),
       to: num("to"),
-      limit: Math.min(50, Math.max(1, num("limit") ?? 8)),
+      // Your files are local and cheap: a directory search across editions needs more than a page of results.
+      limit: info.id === "corpus" ? Math.min(200, Math.max(1, num("limit") ?? 50)) : Math.min(50, Math.max(1, num("limit") ?? 8)),
       args,
     };
     if (info.id === "geocode") {
