@@ -13,7 +13,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
 import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, namesOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
 import { composeArticle } from "../core/compose";
-import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, expandTemplate, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
+import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, expandTemplate, expandValues, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
 import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
 import { guessShape, unique } from "../core/names";
 import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
@@ -32,6 +32,7 @@ import {
   type LoopStage,
   type LookupStage,
   type VarsStage,
+  type AskStage,
   type BranchStage,
   type Pipeline,
   expandVars,
@@ -40,7 +41,7 @@ import {
   stagePermissions,
   startStage,
 } from "../core/schema";
-import type { Ask, Batch, BatchStyle, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Subject, Visit } from "../core/types";
+import type { Ask, AskForm, AskResponse, Batch, BatchStyle, Finding, LogEntry, LoopItem, LoopState, Run, ServerEvent, Subject, Visit } from "../core/types";
 import { loopBody, loopBriefStages, loopOf } from "../core/graph";
 import { STOPPED, TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
@@ -196,7 +197,7 @@ interface LiveRun {
   activeStage: string | null;
   activeSession: string | null;
   signal: Signal | null;
-  gate?: { askId: string; wait: Deferred<{ approve: boolean; comment: string }> };
+  gate?: { askId: string; wait: Deferred<{ approve: boolean; comment: string; response?: AskResponse }> };
   /** An agent stage paused on its own questions to the human. */
   question?: { stage: string; wait: Deferred<void> };
   /** Questions asked during the current visit. */
@@ -825,12 +826,25 @@ export class Engine {
     else if (l.activeSession) void this.backend.interrupt(l.activeSession);
   }
 
-  decideGate(askId: string, approve: boolean, comment: string): Ask {
+  /**
+   * A person decides a gate, or answers an `ask` stage (`response`: which
+   * button, what they typed, what they ticked; checked against the form).
+   */
+  decideGate(askId: string, approve: boolean, comment: string, response?: AskResponse): Ask {
     const ask = this.store.getAsk(askId);
     if (!ask || ask.kind !== "gate") throw new Error("no such gate");
     const l = this.live.get(ask.runId);
     if (!l?.gate || l.gate.askId !== askId) throw new Error("that gate is not waiting (is the run paused?)");
-    l.gate.wait.resolve({ approve, comment });
+    const form = ask.data?.form as AskForm | undefined;
+    if (form) {
+      const r: AskResponse = { ...response };
+      // Approve/reject from somewhere that knows only gates: the first button, or the last.
+      r.choice ??= approve || form.choices.length < 2 ? form.choices[0]!.id : form.choices.at(-1)!.id;
+      if (!form.choices.some((c) => c.id === r.choice)) throw new Error(`"${r.choice}" isn't one of the choices (${form.choices.map((c) => c.id).join(", ")})`);
+      if (form.input?.required && !(r.text ?? "").trim()) throw new Error(`${form.input.label ?? form.input.var} is needed`);
+      if (form.pick && r.picked && r.picked.length < form.pick.min) throw new Error(`tick at least ${form.pick.min}`);
+      l.gate.wait.resolve({ approve: true, comment, response: r });
+    } else l.gate.wait.resolve({ approve, comment });
     return this.store.getAsk(askId)!;
   }
 
@@ -1174,6 +1188,8 @@ export class Engine {
           return await this.runCheckStage(run, p, stageId, stage, visit, l);
         case "gate":
           return await this.runGate(run, stageId, stage, visit, l);
+        case "ask":
+          return await this.runAskStage(run, p, stageId, stage, visit, l);
         case "loop":
           return await this.runLoop(run, p, stageId, stage, l);
         case "lookup":
@@ -1479,6 +1495,76 @@ export class Engine {
       const tail = res.output.trimEnd().slice(-3000);
       l.handoff = { kind: "command", todos: [], summary: `\`${cmd}\` ${status}.${tail ? `\n\n\`\`\`\n${tail}\n\`\`\`` : ""}`, findings: [] };
     }
+    return outcome;
+  }
+
+  /**
+   * Ask a person: the prompt, a box to type into, a list to tick, a button
+   * for each way on. What they type and tick become run variables; the
+   * button is the outcome.
+   */
+  private async runAskStage(run: Run, p: Pipeline, stageId: string, stage: AskStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    const subject = subjectsOf(run)[0];
+    let page: BundlePage | undefined;
+    try {
+      page = this.articlePage(run, subject, 0).page;
+    } catch {}
+    const vars = this.stageVars(run, p, subject, page);
+    const look = (k: string) => vars[k];
+    const choices = stage.choices ? Object.entries(stage.choices).map(([id, label]) => ({ id, label })) : [{ id: "answered", label: "Continue" }];
+    const options = stage.pick ? unique((Array.isArray(stage.pick.from) ? stage.pick.from : [stage.pick.from]).flatMap((t) => expandValues(t, look)).filter(Boolean)) : [];
+    const form: AskForm = {
+      ...(stage.input
+        ? {
+            input: {
+              var: stage.input.var,
+              ...(stage.input.label ? { label: stage.input.label } : {}),
+              ...(stage.input.placeholder ? { placeholder: stage.input.placeholder } : {}),
+              value: stage.input.default ? expandValues(stage.input.default, look).join(stage.input.split === "lines" ? "\n" : " ") : "",
+              required: stage.input.required,
+              split: stage.input.split,
+            },
+          }
+        : {}),
+      ...(stage.pick ? { pick: { var: stage.pick.var, ...(stage.pick.label ? { label: stage.pick.label } : {}), options, ticked: stage.pick.ticked === "all" ? options : [], min: stage.pick.min } } : {}),
+      choices,
+    };
+    const body = expandTemplate(stage.prompt, look);
+    const ask =
+      this.store.openAsks(run.id, "gate").find((a) => a.stage === stageId) ??
+      this.store.addAsk({ id: newId(), runId: run.id, stage: stageId, kind: "gate", title, body, data: { visit: visit.n, form } });
+    this.bus.emit({ type: "ask", ask });
+    const wait = deferred<{ approve: boolean; comment: string; response?: AskResponse }>();
+    l.gate = { askId: ask.id, wait };
+    this.setRun(run.id, { status: "waiting" });
+    const onAbort = () => wait.resolve({ approve: false, comment: "__aborted__" });
+    l.abort.signal.addEventListener("abort", onAbort, { once: true });
+    const decision = await wait.promise;
+    l.abort.signal.removeEventListener("abort", onAbort);
+    l.gate = undefined;
+    if (decision.comment === "__aborted__") throw l.abort.signal.reason instanceof Stop ? l.abort.signal.reason : new Stop(l.stopReason ?? "pause");
+    const r = decision.response ?? {};
+    const outcome = l.signal?.forcedBy ? l.signal.outcome : (r.choice ?? choices[0]!.id);
+    const label = choices.find((c) => c.id === outcome)?.label ?? outcome;
+    // What they typed and ticked: run variables (as typed, never expanded as templates).
+    const set: Record<string, string[]> = {};
+    if (stage.input && r.text !== undefined) {
+      const text = r.text.trim();
+      set[stage.input.var] = stage.input.split === "lines" ? text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) : text ? [text] : [];
+    }
+    if (stage.pick && r.picked !== undefined) set[stage.pick.var] = r.picked.filter((x) => options.includes(x));
+    if (Object.keys(set).length) this.setRunVariables(run.id, this.varScopeKey(run, subject), set, "human");
+    const resolved = this.store.resolveAsk(ask.id, outcome);
+    if (resolved) this.bus.emit({ type: "ask", ask: resolved });
+    this.setRun(run.id, { status: "running" });
+    const said = [
+      stage.input && set[stage.input.var] ? `${stage.input.label ?? `\`${stage.input.var}\``}: ${set[stage.input.var]!.map((x) => `“${x}”`).join(", ") || "(nothing)"}` : "",
+      stage.pick && set[stage.pick.var] ? `Ticked ${set[stage.pick.var]!.length} of ${options.length}${set[stage.pick.var]!.length < options.length ? ` (left out ${options.filter((o) => !set[stage.pick!.var]!.includes(o)).map((x) => `“${x}”`).join(", ")})` : ""}.` : "",
+      decision.comment.trim(),
+    ].filter(Boolean);
+    this.log(run.id, { kind: "gate", stage: stageId, visit: visit.n, author: "human", outcome, body: [`**${label}**.`, ...said].join("\n\n") });
+    if (decision.comment.trim()) l.handoff = { kind: "human", todos: [], summary: decision.comment.trim(), findings: [] };
     return outcome;
   }
 

@@ -201,7 +201,21 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   },
   { name: "waiting", description: "Everything waiting on a person: agents' questions (with suggested answers), approval gates, permission requests.", inputSchema: obj({}), annotations: RO },
   { name: "answer", description: "Answer an agent's question (its ask id from `waiting`). The agent continues with it.", inputSchema: obj({ ask: S("Ask id"), answer: S("The answer") }, ["ask", "answer"]) },
-  { name: "decide", description: "Approve or send back at an approval gate (its ask id from `waiting`).", inputSchema: obj({ ask: S("Ask id"), approve: B("true: approve; false: send it back"), comment: S("Shown to the agents; when sending back, what to fix") }, ["ask", "approve"]) },
+  {
+    name: "decide",
+    description: "Approve or send back at an approval gate, or answer a stage that asks a person (its ask id and form from `waiting`: pick a choice, type text, tick values).",
+    inputSchema: obj(
+      {
+        ask: S("Ask id"),
+        approve: B("A gate: true approves, false sends it back. An ask: the first choice, or the last (give `choice` instead)"),
+        comment: S("Shown to the agents; when sending back, what to fix"),
+        choice: S("An ask's choice: one of its form's choices (default: the first)"),
+        text: S("An ask's box: what to type (one value a line)"),
+        picked: { type: "array", items: { type: "string" }, description: "An ask's list: the values to tick (of its form's pick.options)" },
+      },
+      ["ask"],
+    ),
+  },
   { name: "comment", description: "Post a comment to a run's conversation; every agent sees it on its next turn.", inputSchema: obj({ run: S("Run id"), text: S("The comment (markdown)") }, ["run", "text"]) },
   {
     name: "check_bundle",
@@ -533,16 +547,21 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         const out = [];
         for (const r of engine.store.listRuns(1000)) {
           if (TERMINAL.includes(r.status)) continue;
-          for (const x of engine.store.openAsks(r.id)) out.push({ ask: x.id, kind: x.kind, run: r.id, article: r.title, stage: x.stage, question: x.body, context: x.data?.context ?? undefined, options: x.data?.options ?? undefined });
+          for (const x of engine.store.openAsks(r.id))
+            out.push({ ask: x.id, kind: x.kind, run: r.id, article: r.title, stage: x.stage, question: x.body, context: x.data?.context ?? undefined, options: x.data?.options ?? undefined, form: x.data?.form ?? undefined });
         }
         return out.length ? j(out) : "Nothing is waiting on you.";
       }
       case "answer":
         engine.answerQuestion(str(a.ask), str(a.answer));
         return "Answered; the agent continues.";
-      case "decide":
-        engine.decideGate(str(a.ask), a.approve === true, str(a.comment));
-        return a.approve === true ? "Approved." : "Sent back.";
+      case "decide": {
+        const form = engine.store.getAsk(str(a.ask))?.data?.form;
+        if (!form && typeof a.approve !== "boolean") throw new Error("a gate needs approve: true or false");
+        const response = a.choice !== undefined || a.text !== undefined || a.picked !== undefined ? { ...(a.choice !== undefined ? { choice: str(a.choice) } : {}), ...(a.text !== undefined ? { text: str(a.text) } : {}), ...(Array.isArray(a.picked) ? { picked: (a.picked as unknown[]).map(String) } : {}) } : undefined;
+        const ask = engine.decideGate(str(a.ask), a.approve !== false, str(a.comment), response);
+        return ask.data?.form ? "Answered; the run continues." : a.approve === true ? "Approved." : "Sent back.";
+      }
       case "comment":
         engine.comment(run(a.run).id, str(a.text));
         return "Posted.";

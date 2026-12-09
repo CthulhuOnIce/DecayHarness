@@ -350,6 +350,55 @@ export const BranchStage = z.object({
 });
 
 /**
+ * Asks a person, and waits: a question with a box to type into (saved to a
+ * variable), a list to tick (the ticked values saved to a variable), and a
+ * button for each way on. Like a gate, with answers. A search box:
+ *   prompt: What are you looking for?
+ *   input: { var: query, default: "${query}", required: true }
+ *   choices: { search: Search, done: Finish }
+ */
+export const AskStage = z.object({
+  type: z.literal("ask"),
+  ...StageBase,
+  /** The question (a template: `${names}`…). */
+  prompt: z.string().default("Continue?"),
+  /** A box to type into; its lines (or the whole text) become a variable. */
+  input: z
+    .object({
+      var: z.string().regex(VAR_NAME, "a variable name is letters, digits and _"),
+      label: z.string().optional(),
+      placeholder: z.string().optional(),
+      /** What's in the box to start with (a template: `${query}` puts the last answer back). */
+      default: z.string().optional(),
+      /** lines: each non-empty line a value; whole: the text as one value. */
+      split: z.enum(["lines", "whole"]).default("lines"),
+      required: z.boolean().default(false),
+    })
+    .strict()
+    .optional(),
+  /** A list to tick: several can be chosen. */
+  pick: z
+    .object({
+      var: z.string().regex(VAR_NAME, "a variable name is letters, digits and _"),
+      /** The values offered (a template giving a list: `${search_terms}`, or a list). */
+      from: z.union([z.string(), z.array(z.string())]),
+      label: z.string().optional(),
+      /** Ticked to start with: all (default) or none. */
+      ticked: z.enum(["all", "none"]).default("all"),
+      /** At least this many ticked to go on. */
+      min: z.number().int().nonnegative().default(0),
+    })
+    .strict()
+    .optional(),
+  /** A button for each way on: outcome → its label. Without, one button and the outcome `answered`. */
+  choices: z
+    .record(z.string().regex(CASE_NAME, "a choice's name is lowercase letters, digits and _"), z.string())
+    .refine((c) => Object.keys(c).length > 0, "give at least one choice, or leave choices out")
+    .refine((c) => !("exhausted" in c) && !("error" in c), "exhausted and error are taken")
+    .optional(),
+});
+
+/**
  * Writes a skeleton article from the page's details, with no agent: a lead,
  * the lifespan, the condition timeline, other names, facts and links, each
  * sentence cited. Outcomes: written, unchanged, error.
@@ -375,7 +424,7 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, VarsStage, BranchStage, ComposeStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, AskStage, LoopStage, LookupStage, FillStage, VarsStage, BranchStage, ComposeStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
@@ -386,6 +435,7 @@ export type LookupStage = z.infer<typeof LookupStage>;
 export type FillStage = z.infer<typeof FillStage>;
 export type VarsStage = z.infer<typeof VarsStage>;
 export type BranchStage = z.infer<typeof BranchStage>;
+export type AskStage = z.infer<typeof AskStage>;
 export type ComposeStage = z.infer<typeof ComposeStage>;
 export type EndStage = z.infer<typeof EndStage>;
 export type StageType = Stage["type"];
@@ -475,6 +525,8 @@ export function stageOutcomes(stage: Stage): string[] {
       return ["done", ...(stage.if_empty ? ["empty"] : []), ...(stage.if_new ? ["new"] : []), ...UNIVERSAL_OUTCOMES];
     case "branch":
       return [...Object.keys(stage.cases), "other", ...UNIVERSAL_OUTCOMES];
+    case "ask":
+      return [...(stage.choices ? Object.keys(stage.choices) : ["answered"]), "exhausted"];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL_OUTCOMES];
     case "end":

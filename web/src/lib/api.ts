@@ -4,6 +4,7 @@ import type { Diagnostic } from "$core/graph";
 import type {
   Activity,
   Ask,
+  AskResponse,
   Batch,
   BatchDetail,
   BatchStyle,
@@ -332,7 +333,7 @@ export const api = {
     call<BulkResult>("/runs/bulk", { method: "POST", json: { ids, action, ...opts } }),
   comment: (id: string, body: string) => call(`/runs/${id}/comment`, { method: "POST", json: { body } }),
   force: (id: string, outcome: string, comment: string) => call(`/runs/${id}/force`, { method: "POST", json: { outcome, comment } }),
-  gate: (askId: string, approve: boolean, comment: string) => call<Ask>(`/asks/${askId}/gate`, { method: "POST", json: { approve, comment } }),
+  gate: (askId: string, approve: boolean, comment: string, response?: AskResponse) => call<Ask>(`/asks/${askId}/gate`, { method: "POST", json: { approve, comment, ...(response ? { response } : {}) } }),
   answer: (askId: string, answer: string) => call<Ask>(`/asks/${askId}/answer`, { method: "POST", json: { answer } }),
   permission: (askId: string, allow: boolean) => call<Ask>(`/asks/${askId}/permission`, { method: "POST", json: { allow } }),
 };

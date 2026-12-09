@@ -31,7 +31,7 @@
       check: "checked the bundle",
       verdict: "reviewed",
       command: "ran a command",
-      gate: e.outcome === "pass" ? "approved" : "requested changes",
+      gate: e.outcome === "pass" ? "approved" : e.outcome === "fail" ? "requested changes" : "answered",
       comment: e.data?.forced ? "forced an outcome" : "commented",
       plan: e.visit && e.visit > 1 ? "revised the plan" : "proposed a plan",
       research: "answered the question",

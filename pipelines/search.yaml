@@ -1,0 +1,103 @@
+# Search, no AI: your directories, the newspapers and the archives as a
+# search engine. It asks what to look for (a person, a business or an
+# address, one a line), works out every way it may have been printed (Smith
+# Jno A for John A. Smith, Bway for Broadway, Sears for Sears, Roebuck &
+# Co.), lets you untick the forms you don't want, searches, and asks again.
+#
+# The results gather in the run's Research tab, every search's together:
+# *Read first* has what names what you searched for or is at its address,
+# *Every result* the rest, each with the terms that found it. Cite one, or
+# add it to a page, from there. The run's title is only a label.
+name: "Search (no AI)"
+description: Asks what to look for, searches your directories, the newspapers and the archives for every way it may have been printed, and asks again.
+
+limits: { max_steps: 500 }
+
+stages:
+  query:
+    type: ask
+    title: What to look for
+    prompt: |
+      What are you looking for? A person, a business or an address, one a line.
+      Every way each may have been printed is searched.
+    input:
+      var: query
+      label: Search for
+      placeholder: "John A. Smith\n900 Broadway"
+      default: "${query}"
+      required: true
+    choices: { search: Search }
+    on: { search: forms }
+
+  forms:
+    type: vars
+    title: Every way it may be printed
+    each: run
+    set:
+      names: "${query}"
+      search_terms: { set: ["${query:variants}", "${query:short}"], max: 40 }
+    on: { done: choose, error: choose }
+
+  choose:
+    type: ask
+    title: Which forms
+    prompt: "These are the ways it may have been printed. Untick any you don't want searched."
+    pick: { var: search_terms, from: "${search_terms}", label: Search for, min: 1 }
+    choices: { search: Search these, back: Change the search }
+    on: { search: quoted, back: query }
+
+  quoted:
+    type: vars
+    title: As exact phrases
+    each: run
+    set:
+      phrases: "${search_terms:quote}"
+    on: { done: directories, error: directories }
+
+  directories:
+    type: lookup
+    title: Your directories
+    source: corpus
+    for_each: { var: search_terms, max: 40 }
+    args: { q: "${term}", limit: 100 }
+    report: summary
+    on: { found: chronicles, empty: chronicles, error: chronicles }
+
+  chronicles:
+    type: lookup
+    title: Hoosier State Chronicles
+    source: hoosier_chronicles
+    for_each: { var: phrases, max: 12 }
+    args: { q: "${term}" }
+    report: summary
+    on: { found: newspapers, empty: newspapers, error: newspapers }
+
+  newspapers:
+    type: lookup
+    title: Chronicling America
+    source: loc_newspapers
+    for_each: { var: phrases, max: 12 }
+    args: { q: "${term}", state: Indiana }
+    report: summary
+    on: { found: archive, empty: archive, error: archive }
+
+  archive:
+    type: lookup
+    title: Internet Archive
+    source: internet_archive
+    for_each: { var: phrases, max: 8 }
+    args: { q: "${term} ${region.city}" }
+    report: summary
+    on: { found: results, empty: results, error: results }
+
+  results:
+    type: ask
+    title: Results
+    prompt: |
+      The results for ${query} are in the Research tab: *Read first* has what
+      names it or is at its address, *Every result* the rest, with the search
+      terms that found each. Search for something else, or finish?
+    choices: { again: New search, done: Finish }
+    on: { again: query, done: done }
+
+  done: { type: end, title: Done searching, status: success }

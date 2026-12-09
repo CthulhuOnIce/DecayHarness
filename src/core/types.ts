@@ -263,6 +263,22 @@ export interface Ask {
   answer: string | null;
 }
 
+/** What an `ask` stage shows a person (an Ask's `data.form`). */
+export interface AskForm {
+  input?: { var: string; label?: string; placeholder?: string; value: string; required: boolean; split: "lines" | "whole" };
+  pick?: { var: string; label?: string; options: string[]; ticked: string[]; min: number };
+  /** The buttons, in order; the first is the main one. */
+  choices: { id: string; label: string }[];
+}
+
+/** A person's answer to an `ask` stage. */
+export interface AskResponse {
+  /** Which button (default: the first). */
+  choice?: string;
+  text?: string;
+  picked?: string[];
+}
+
 /** A run as listed. */
 export type RunListItem = Run & { pipelineStatus?: PipelineStatus };
 

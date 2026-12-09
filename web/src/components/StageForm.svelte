@@ -4,7 +4,7 @@
   import { COMMON_PARAMS, SOURCE_CATALOG, sourceInfo } from "$core/lookups";
   import { type GPipeline, type GStage, loopBodyOf, outcomeColor, primary } from "../lib/graph-model";
   import { textToVars, varsToText } from "../lib/vars-text";
-  import { casesToText, textToCases } from "../lib/cases-text";
+  import { casesToText, choicesToText, textToCases, textToChoices } from "../lib/cases-text";
   import FillEditor from "./FillEditor.svelte";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
@@ -65,6 +65,13 @@
   /** A vars block's text, and what's wrong with it. */
   let varsErrors = $state<Record<string, string[]>>({});
   let caseErrors = $state<string[]>([]);
+  let choiceErrors = $state<string[]>([]);
+  /** Set one field of an ask's input or pick (dropping the block when its variable is cleared). */
+  function setAskPart(part: "input" | "pick", k: string, v: unknown) {
+    const next: Record<string, unknown> = { ...(r[part] ?? {}), [k]: v };
+    for (const [key, val] of Object.entries(next)) if (val === undefined || val === "") delete next[key];
+    onfield(part, next.var ? next : undefined);
+  }
   function setVarsField(field: string, text: string) {
     const { block, errors } = textToVars(text);
     varsErrors = { ...varsErrors, [field]: errors };
@@ -86,6 +93,12 @@
     if (t !== "lookup" && t !== "command" && t !== "vars" && "vars" in r) onfield("vars", undefined);
     if (t !== "vars") for (const f of ["if_empty", "if_new"]) if (f in r) onfield(f, undefined);
     if (t !== "branch") for (const f of ["value", "cases"]) if (f in r) onfield(f, undefined);
+    if (t !== "ask") for (const f of ["input", "pick", "choices"]) if (f in r) onfield(f, undefined);
+    if (t === "ask" && !r.input && !r.choices) {
+      onfield("prompt", "What are you looking for?");
+      onfield("input", { var: "query", default: "${query}", required: true });
+      onfield("choices", { search: "Search", done: "Finish" });
+    }
     if (t === "branch" && !r.cases) onfield("cases", { person: ["person"], organization: ["organization", "business"], building: ["building", "site", "space", "parcel", "address"] });
     if (t !== stage.type && (t === "vars" || stage.type === "vars") && "set" in r) onfield("set", undefined);
     if (t === "vars") onfield("set", { names: "${subject.name:variants}", search_terms: "${names}" });
@@ -141,6 +154,7 @@
         <option value="branch">Branch (by kind)</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
+        <option value="ask">Ask a person</option>
         <option value="loop">Loop (one item at a time)</option>
         <option value="end">End</option>
       </select>
@@ -659,6 +673,44 @@
     <label class="field">
       Prompt for the human
       <textarea rows="3" value={r.prompt ?? ""} onchange={(e) => onfield("prompt", e.currentTarget.value || undefined)}></textarea>
+    </label>
+  {:else if stage.type === "ask"}
+    <p class="small muted loop-help">
+      Waits for a person, like a gate, and asks: a box to type into (its lines become a variable), a list to tick (the ticked values become a variable), and a button for each way on. With it the
+      lookups work like a search engine: ask what to look for, search, show the results, ask again.
+    </p>
+    <label class="field">Question <span class="hint">a template: ${"{names}"}, ${"{query}"}…</span>
+      <textarea rows="2" value={r.prompt ?? ""} onchange={(e) => onfield("prompt", e.currentTarget.value || undefined)}></textarea>
+    </label>
+    <div class="grid2">
+      <label class="field">Box: into variable <span class="hint">empty: no box</span>
+        <input type="text" class="code" value={r.input?.var ?? ""} placeholder="query" onchange={(e) => setAskPart("input", "var", e.currentTarget.value.trim())} />
+      </label>
+      <label class="field">Box: label
+        <input type="text" value={r.input?.label ?? ""} placeholder="Names or addresses, one a line" onchange={(e) => setAskPart("input", "label", e.currentTarget.value.trim())} />
+      </label>
+      <label class="field">Box: starts with <span class="hint">${"{query}"} puts the last answer back</span>
+        <input type="text" class="code" value={r.input?.default ?? ""} placeholder={"${query}"} onchange={(e) => setAskPart("input", "default", e.currentTarget.value)} />
+      </label>
+      <label class="check over">
+        <input type="checkbox" checked={r.input?.required === true} disabled={!r.input?.var} onchange={(e) => setAskPart("input", "required", e.currentTarget.checked || undefined)} />
+        Must be filled in
+      </label>
+      <label class="field">Ticks: into variable <span class="hint">empty: no list</span>
+        <input type="text" class="code" value={r.pick?.var ?? ""} placeholder="search_terms" onchange={(e) => { setAskPart("pick", "var", e.currentTarget.value.trim()); if (e.currentTarget.value.trim() && !r.pick?.from) setAskPart("pick", "from", `\${${e.currentTarget.value.trim()}}`); }} />
+      </label>
+      <label class="field">Ticks: from <span class="hint">a template giving the values</span>
+        <input type="text" class="code" value={typeof r.pick?.from === "string" ? r.pick.from : Array.isArray(r.pick?.from) ? r.pick.from.join(", ") : ""} placeholder={"${search_terms}"} disabled={!r.pick?.var} onchange={(e) => setAskPart("pick", "from", e.currentTarget.value.trim())} />
+      </label>
+    </div>
+    <label class="field">
+      Buttons <span class="hint">one a line: route = label; the first is the main one. None: one button, route <b>answered</b>.</span>
+      <textarea class="code" rows="3" value={choicesToText(r.choices)} placeholder={"search = Search\ndone = Finish"} onchange={(e) => {
+        const { choices, errors } = textToChoices(e.currentTarget.value);
+        choiceErrors = errors;
+        onfield("choices", Object.keys(choices).length ? choices : undefined);
+      }}></textarea>
+      {#each choiceErrors as err}<span class="hint err">{err}</span>{/each}
     </label>
   {/if}
 

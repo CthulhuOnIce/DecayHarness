@@ -412,7 +412,7 @@
       <button class="jump" onclick={jumpToAsk}>
         <Icon name={openAsks[0].kind === "gate" ? "gate" : openAsks[0].kind === "question" ? "question" : "warn"} size={16} />
         <span class="grow ellipsis">
-          {openAsks[0].kind === "gate" ? "Waiting for your approval" : openAsks[0].kind === "question" ? "An agent is asking you something" : "An agent needs permission"}{openAsks.length > 1 ? ` (+${openAsks.length - 1} more)` : ""}
+          {openAsks[0].data?.form ? "Waiting for your answer" : openAsks[0].kind === "gate" ? "Waiting for your approval" : openAsks[0].kind === "question" ? "An agent is asking you something" : "An agent needs permission"}{openAsks.length > 1 ? ` (+${openAsks.length - 1} more)` : ""}
         </span>
         <span class="go">Answer ↓</span>
       </button>

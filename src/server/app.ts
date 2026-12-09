@@ -10,7 +10,7 @@ import { groupItems } from "../core/grouping";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle } from "../core/checks";
 import { CheckRulesSchema } from "../core/schema";
-import { type RunListItem, STOPPED, TERMINAL } from "../core/types";
+import { type AskResponse, type RunListItem, STOPPED, TERMINAL } from "../core/types";
 import { loadPipeline } from "../core/yamlio";
 import { BULK_ACTIONS, type BatchItem, type BulkAction, type Engine } from "../engine/engine";
 import { slugify } from "../engine/article";
@@ -412,8 +412,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
   });
 
   api.post("/asks/:id/gate", async (c) => {
-    const { approve, comment } = await c.req.json<{ approve: boolean; comment?: string }>();
-    return c.json(engine.decideGate(c.req.param("id"), !!approve, comment ?? ""));
+    const { approve, comment, response } = await c.req.json<{ approve: boolean; comment?: string; response?: AskResponse }>();
+    return c.json(engine.decideGate(c.req.param("id"), !!approve, comment ?? "", response));
   });
   api.post("/asks/:id/answer", async (c) => {
     const { answer } = await c.req.json<{ answer: string }>();

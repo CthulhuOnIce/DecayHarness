@@ -240,6 +240,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **Research question** (`research`) | researcher → done |
 | **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page (and your directories searched by name and address, for the Research tab) → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
 | **Research (no AI): people, organizations, buildings** (`research-pack`) | a branch on what the subject is (its kind, or what its name looks like). **Person**: every printed form of the name in your directories. **Organization**: its names, then the shorter ones it was listed under ("Sears" for Sears, Roebuck & Co.), then everyone at the addresses its listings give. **Building** (and anything else): the surveys, the parcel and its history, Wikidata, then who was listed at each address: a range (900-910 Broadway, or the parcel's) is searched number by number on its side of the street, and a listing that gives another range (908-12 Bway) adds its numbers and goes round again → everyone: Hoosier State Chronicles, Chronicling America, the Internet Archive → buildings and organizations: Sanborn, Allmaps, OpenHistoricalMap, aerials, photographs, streets and district → compose the cited skeleton → check → *Read first, then finish it*: a person reads the digest (tenants by year, where a person lived and worked, or an organization's listings and locations; the results that name the subject or are at its address; what was searched), cites what's right and approves |
+| **Search (no AI)** (`search`) | your sources as a search engine: asks what to look for (a person, a business or an address, one a line) → every way it may have been printed, with tick-boxes to leave some out → your directories, Hoosier State Chronicles, Chronicling America, the Internet Archive → the results in the Research tab → *New search* (the last one back in the box) or *Finish* |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
@@ -306,6 +307,37 @@ stages:
     role: researcher          # answers a question (its brief, from the planner) with decay_answer
     on: { answered: write }
 ```
+
+### Asking a person
+
+An `ask` stage waits for a person, like a gate, and asks them something: a
+box to type into (its lines become a variable), a list to tick (several can
+be chosen; the ticked values become a variable), and a button for each way
+on. It turns the lookups into a search engine:
+
+```yaml
+  query:
+    type: ask
+    prompt: What are you looking for? One a line.    # a template: ${names}, ${query}…
+    input: { var: query, default: "${query}", required: true }   # the last answer back in the box
+    choices: { search: Search }
+    on: { search: forms }
+
+  choose:
+    type: ask
+    prompt: Untick any you don't want searched.
+    pick: { var: search_terms, from: "${search_terms}", min: 1 }   # ticked: all (default) or none
+    choices: { search: Search these, back: Change the search }     # route = button; the first is the main one
+    on: { search: directories, back: query }
+```
+
+The outcomes are the choices (`answered`, with one *Continue* button, when
+there are none). `input` takes `label`, `placeholder` and `split: whole` (the
+text as one value instead of a value a line). The run page shows the
+question with its box, list and buttons (Ctrl+Enter presses the main one);
+over MCP, `waiting` lists it with its form and `decide` answers it
+(`choice`, `text`, `picked`). The answer is logged in the conversation, and
+what was typed is kept as typed (a `${…}` in it isn't expanded).
 
 ### Branches
 
@@ -694,7 +726,7 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 | `edit_article` | change a page's name, summary, lifespan, status or timelines by hand |
 | `run_action`, `batch_action` | start, start now, pause, interrupt, resume, cancel, retry (from where it stopped or the start), re-run, optionally on another model; start, cancel, retry, re-run or delete a batch's failed runs |
 | `switch_model`, `delete_articles`, `collect_articles` | put runs on another model; delete runs (by id, or every failed/cancelled one); gather runs into a new batch |
-| `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it |
+| `waiting`, `answer`, `decide`, `comment` | everything waiting on a person, and answering it (`decide` also answers an `ask` stage: `choice`, `text`, `picked`) |
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
 | `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
 | `list_sources`, `lookup` | the sources DecayHarness queries itself (for a run, its subject and place, and its dossier) |
