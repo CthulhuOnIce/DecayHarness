@@ -39,7 +39,8 @@
  ],
  "research-pack.yaml": [
   "7c98fde1c365d49a0d67a3c5aee2ed45",
-  "a99e71718385bf937213b0ebb8142f96"
+  "a99e71718385bf937213b0ebb8142f96",
+  "a9e9e3c61ef5e5f9f13e4affe242138f"
  ],
  "research.yaml": [
   "1c0a35040d64b55e684b93630ba3bc39",
@@ -48,6 +49,7 @@
  ],
  "skeleton.yaml": [
   "4397c6edcad1eeb6838cd40b51a9cc83",
+  "537a2732796a327e5cbd990e5ad82058",
   "7abf9e5c75a4bbecd55d70f11eff9dd7"
  ]
 }
