@@ -19,7 +19,7 @@ test("the bundled research pack builds terms, searches every source, and stops a
     pipelineId: "p",
     title: "Palace Theater",
     issue: "",
-    subjects: [{ name: "Palace Theater", kind: "building", address: "791 Broadway, Gary, IN", lat: 41.6, lon: -87.34 }],
+    subjects: [{ name: "Palace Theater", kind: "building", address: "791 Broadway, Gary, IN" }],
   });
   const waiting = await until(engine, run.id, "waiting", "failed", "succeeded");
   expect(waiting.status).toBe("waiting");
