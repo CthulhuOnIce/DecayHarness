@@ -7,7 +7,7 @@ import { type Bundle, conditionsOf, factsOf, namesOf, addressesOf, articleOf } f
 import { composeArticle, datePhrase } from "../src/core/compose";
 import { applyHydration, expandTemplate, flatVars, namesSubject, resolveFill } from "../src/core/hydrate";
 import { loadPipeline } from "../src/core/yamlio";
-import { addImages, atAddress, autoHydration, pickItems, sameAddress, withVocabulary } from "../src/engine/hydrate";
+import { addImages, atAddress, atPoint, autoHydration, pickItems, sameAddress, withVocabulary } from "../src/engine/hydrate";
 import { DEFAULT_VOCABULARY } from "../src/core/vocabulary";
 import { PALACE, fakeWeb } from "./fake-web";
 import { setup, until } from "./helpers";
@@ -88,6 +88,8 @@ describe("filling in a page", () => {
     expect(pickItems(parcels, { pick: "best", within: 30 }, subject)[0]!.data!.address).toBe("900-04 BROADWAY");
     expect(atAddress(parcels, [subject.address])["at.data.address"]).toEqual(["900-04 BROADWAY", "906-10 BROADWAY"]);
     expect(atAddress(parcels, ["1200 Broadway"])["at.data.address"]).toBeUndefined();
+    // The parcel the point falls on is kept as well: it's where the address was placed.
+    expect(atPoint(parcels)["here.data.address"]).toEqual(["916 BROADWAY"]);
   });
 
   test("a source's own reading, limited to the site's vocabulary; photographs once each", () => {

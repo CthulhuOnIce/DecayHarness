@@ -44,10 +44,23 @@ export function sameAddress(candidate: string, address: string): boolean {
   return !!a && matchName(a, candidate, "address").score >= 1;
 }
 
+const prefixed = (items: FormattedItem[], prefix: string): Record<string, string[]> =>
+  Object.fromEntries(Object.entries(allItemVars(items)).map(([k, v]) => [`${prefix}.${k.slice(4)}`, v]));
+
 /** Every result at one of these addresses (a parcel covering part of a range: there may be several), as `at.…` variables. */
 export function atAddress(items: FormattedItem[], addresses: string[]): Record<string, string[]> {
-  const at = items.filter((it) => addresses.some((a) => sameAddress(String(it.data?.address ?? it.title), a)));
-  return Object.fromEntries(Object.entries(allItemVars(at)).map(([k, v]) => [`at.${k.slice(4)}`, v]));
+  return prefixed(
+    items.filter((it) => addresses.some((a) => sameAddress(String(it.data?.address ?? it.title), a))),
+    "at",
+  );
+}
+
+/** Every result the subject's point is in (the parcel it falls on, which may be another than the one its address names), as `here.…`. */
+export function atPoint(items: FormattedItem[]): Record<string, string[]> {
+  return prefixed(
+    items.filter((it) => it.distance === 0),
+    "here",
+  );
 }
 
 /** A result as a bundle source. */

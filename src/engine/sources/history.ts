@@ -239,10 +239,12 @@ export const indianaParcelHistory: SourceImpl = async (q, ctx) => {
         const parcel = firstOf(a, "permanent_identifier", "parcel_id", "PARCEL_ID");
         const city = firstOf(a, "prop_city", "property_address_city", "dlgf_prop_address_city", "esri_poname");
         const cls = firstOf(a, "dlgf_prop_class_code", "property_class_code", "prop_ccode", "class_code_2", "class_code_general");
+        // The record's own address (the feature), so two parcels' records of a year stay two results.
+        const oid = firstOf(a, "objectid", "OBJECTID", "FID", "fid");
         items.push({
           title: `${s.year === "Current" ? "Current" : s.year}: ${address ?? "no address in this year's layer"}${parcel ? ` (parcel ${parcel})` : ""}`,
           date: year,
-          url: layer,
+          url: oid ? `${layer}/${oid}` : parcel ? `${layer}#parcel-${parcel}` : layer,
           kind: "public_record",
           publisher: "Indiana Geographic Information Office: statewide parcel boundaries (data harvest)",
           text: [address && `Address: ${address}${city ? `, ${city}` : ""}`, parcel && `Parcel ${parcel}`, cls && `Property class ${cls}`, `From the ${s.year === "Current" ? "current" : s.year} statewide parcel layer.`].filter(Boolean).join(". "),

@@ -146,20 +146,32 @@ stages:
     source: lake_county_parcels
     save: {}
     report: summary
+    # Both: the parcels its address names (each covering part of a range), and the one its point falls on.
     vars:
-      places: { add: "${at.data.address|best.data.address}", max: 6 }
+      places: { add: ["${at.data.address|best.data.address}", "${here.data.address}"], max: 8 }
     on: { found: parcels, empty: parcels, error: parcels }
 
   parcels:
     type: lookup
     title: Parcel history (IGIO, by year)
     source: indiana_parcel_history
-    # At the parcel that covers the address (when one does), not wherever the address geocoded to.
+    # At the parcel that covers the address (when one does).
     args: { lat: "${parcel.data.lat}", lon: "${parcel.data.lon}" }
     report: summary
     vars:
       places: { add: "${all.data.address}", max: 12 }
       addresses: { add: "${all.data.address:address_variants}", max: 16 }
+    on: { found: parcels_here, empty: parcels_here, error: parcels_here }
+
+  parcels_here:
+    type: lookup
+    title: Parcel history where the point falls
+    source: indiana_parcel_history
+    # At the subject's point: the same parcel (its records merge) or the one next to it, kept too.
+    report: summary
+    vars:
+      places: { add: "${all.data.address}", max: 16 }
+      addresses: { add: "${all.data.address:address_variants}", max: 20 }
     on: { found: wikidata, empty: wikidata, error: wikidata }
 
   wikidata:
