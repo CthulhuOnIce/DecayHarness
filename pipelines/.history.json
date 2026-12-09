@@ -37,9 +37,15 @@
   "b8f6eee01c03a56c80451378dcdd3ac0",
   "f316c7a8828b65ed55e312a9bef7821a"
  ],
+ "research-pack.yaml": [
+  "a99e71718385bf937213b0ebb8142f96"
+ ],
  "research.yaml": [
   "1c0a35040d64b55e684b93630ba3bc39",
   "6c720e607593b0f7113fe96c9d560898",
   "b767c359bc6565daa3c41d148d1fc869"
+ ],
+ "skeleton.yaml": [
+  "4397c6edcad1eeb6838cd40b51a9cc83"
  ]
 }
