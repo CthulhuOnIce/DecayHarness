@@ -586,7 +586,7 @@ can be changed there), never in the article.
   survey:
     type: lookup
     source: shaard
-    vars:                       # after a lookup: ${best.…}, ${all.…} (every result's), ${count}
+    vars:                       # after a lookup: ${best.…}, ${all.…} (every result's), ${at.…} (those at the address), ${count}
       names: { add: "${best.title:bare}" }
 
   files:

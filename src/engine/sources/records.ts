@@ -4,6 +4,7 @@
  * parcels, and the US Census geocoder.
  */
 import { metersBetween } from "../../core/geo";
+import { houseNumbers, parseAddress } from "../../core/names";
 import type { LookupItem, SourceImpl } from "./types";
 import { arcgisQuery, clip, distFrom, enc, isoDate, likeName, needPlace, needText } from "./util";
 
@@ -100,6 +101,33 @@ export function inRange(n: number, s: string): boolean {
   return n >= lo && n <= hi;
 }
 
+/** A parcel's centre (by area, so the closing point and uneven vertices don't pull it), as [lon, lat]. */
+export function polygonCentre(g: unknown): [number, number] | undefined {
+  const ring = (g as { rings?: number[][][] })?.rings?.[0];
+  if (!ring?.length) return undefined;
+  // Relative to the first vertex: products of raw longitudes (-87.3…) lose the digits that matter.
+  const [ox, oy] = ring[0]! as [number, number];
+  let a = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i]![0]! - ox;
+    const yi = ring[i]![1]! - oy;
+    const xj = ring[j]![0]! - ox;
+    const yj = ring[j]![1]! - oy;
+    const f = xj * yi - xi * yj;
+    a += f;
+    cx += (xj + xi) * f;
+    cy += (yj + yi) * f;
+  }
+  if (Math.abs(a) < 1e-15) {
+    // Degenerate: the average of the distinct vertices.
+    const pts = ring.filter((p, i) => i < ring.length - 1 || p[0] !== ring[0]![0] || p[1] !== ring[0]![1]);
+    return [pts.reduce((n, p) => n + p[0]!, 0) / pts.length, pts.reduce((n, p) => n + p[1]!, 0) / pts.length];
+  }
+  return [ox + cx / (3 * a), oy + cy / (3 * a)];
+}
+
 /** Metres from a point to a parcel's centre (0 when it's inside). */
 function polygonDistance(p: [number, number], g: unknown): number {
   const rings = (g as { rings?: number[][][] })?.rings;
@@ -125,13 +153,15 @@ export const lakeCountyParcels: SourceImpl = async (q, ctx) => {
   // A footprint's centre is inside its parcel; an address point is often on the street, so look a little around it.
   const distance = q.radius && q.radius > 0 ? Math.min(200, q.radius) : q.bbox ? undefined : 30;
   const features = await arcgisQuery(ctx, PARCELS_LAYER, { center: c, distance, limit: 30 });
-  const number = /^\s*(\d+)/.exec(q.args.address ?? q.q ?? "")?.[1];
+  // A parcel covering any number of the address (each of a range's, on its side of the street) comes first.
+  const numbers = houseNumbers(parseAddress(q.args.address ?? q.q ?? "")?.number ?? "");
   const scored = features
-    .map((f) => ({ f, d: polygonDistance(c, f.geometry), match: !!number && inRange(Number(number), String(f.attributes.LocstreetNumber ?? "")) }))
+    .map((f) => ({ f, d: polygonDistance(c, f.geometry), match: numbers.some((n) => inRange(n, String(f.attributes.LocstreetNumber ?? ""))) }))
     .sort((a, b) => Number(b.match) - Number(a.match) || a.d - b.d);
   const items: LookupItem[] = scored.slice(0, q.radius ? q.limit : 3).map(({ f, d }) => {
     const a = f.attributes;
     const address = a.Situs_Add?.trim() || [a.LocstreetNumber, a.LocstreetName].filter(Boolean).join(" ");
+    const centre = polygonCentre(f.geometry);
     return {
       title: `Lake County parcel ${a.PARCELID}${address ? `, ${address}` : ""}`,
       url: a.AssessorLink || undefined,
@@ -148,7 +178,8 @@ export const lakeCountyParcels: SourceImpl = async (q, ctx) => {
         .filter(Boolean)
         .join("\n"),
       distance: Number.isFinite(d) ? Math.round(d) : undefined,
-      data: { parcel: a.PARCELID, address, propertyClass: a.mpropertyclass },
+      // Its centre: where to look up this parcel in other layers (its history), not the geocoded point next door.
+      data: { parcel: a.PARCELID, address, propertyClass: a.mpropertyclass, ...(centre ? { lat: Number(centre[1].toFixed(7)), lon: Number(centre[0].toFixed(7)) } : {}) },
     };
   });
   return { query: `parcels at ${c[1].toFixed(5)}, ${c[0].toFixed(5)}`, items };

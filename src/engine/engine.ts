@@ -17,7 +17,7 @@ import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration
 import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
 import { guessShape, unique } from "../core/names";
 import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
-import { addImages, allItemVars, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
+import { addImages, allItemVars, atAddress, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
 import { parseImageDoc } from "../core/imagedoc";
@@ -2032,9 +2032,11 @@ export class Engine {
       const used = pickItems(items, stage.save ?? { pick: "best", within: 30 }, subject);
       const best = itemVars(used[0] ?? items[0]!);
       const all = allItemVars(items);
-      this.saveValues(run.id, subject, stageId, { ...best, ...all, count: String(items.length) });
+      // ${at.…}: every result at the subject's address or one of the run's places (each parcel covering part of a range).
+      const at = atAddress(items, unique([subject?.address ?? "", ...listOf(base.places)].filter(Boolean)));
+      this.saveValues(run.id, subject, stageId, { ...best, ...all, ...at, count: String(items.length) });
       if (stage.vars) {
-        const r = this.applyRunVars(run, p, subject, stage.vars, (k) => (k in best ? best[k] : k in all ? all[k] : k === "count" ? String(items.length) : base[k]));
+        const r = this.applyRunVars(run, p, subject, stage.vars, (k) => (k in best ? best[k] : k in all ? all[k] : k in at ? at[k] : k.startsWith("at.") ? [] : k === "count" ? String(items.length) : base[k]));
         if (r.length) varNotes.push(`${who ? `**${who}**: ` : ""}${r.join("; ")}`);
       }
       if (!stage.save) continue;

@@ -11,7 +11,7 @@ import type { Subject } from "../core/types";
 import type { LookupSave } from "../core/schema";
 import type { FormattedItem } from "./sources";
 import { type Vocabulary, lookup } from "../core/vocabulary";
-import { inRange } from "./sources/records";
+import { matchName } from "../core/names";
 
 /** Sources whose results are photographs that may go in images.md (aerials may not; Street View's terms forbid it). */
 const PHOTO_SOURCES = new Set(["commons", "flickr", "loc"]);
@@ -33,12 +33,21 @@ export function pickItems(items: FormattedItem[], save: Pick<LookupSave, "pick" 
   return near ? [near] : [];
 }
 
-/** "791 Broadway" and "765-95 BROADWAY" are the same place; "784 Broadway" isn't. */
+/**
+ * The same place: "791 Broadway" is on the parcel "765-95 BROADWAY", and the
+ * parcel "900-14 BROADWAY" covers "900-910 Broadway" (either may be a range;
+ * numbers on the same side of the street; Bway is Broadway). "784 Broadway"
+ * and "916 BROADWAY" are neighbours.
+ */
 export function sameAddress(candidate: string, address: string): boolean {
-  const a = /^\s*(\d+)\s+(?:[NSEW]\.?\s+)?([A-Za-z0-9]+)/.exec(address);
-  if (!a) return false;
-  const c = /(\d+(?:\s*-\s*\d+)?)\s+(?:[NSEW]\.?\s+)?([A-Za-z0-9]+)/.exec(candidate);
-  return !!c && c[2]!.toLowerCase() === a[2]!.toLowerCase() && inRange(Number(a[1]), c[1]!.replace(/\s+/g, ""));
+  const a = address.split(",")[0]!.trim();
+  return !!a && matchName(a, candidate, "address").score >= 1;
+}
+
+/** Every result at one of these addresses (a parcel covering part of a range: there may be several), as `at.…` variables. */
+export function atAddress(items: FormattedItem[], addresses: string[]): Record<string, string[]> {
+  const at = items.filter((it) => addresses.some((a) => sameAddress(String(it.data?.address ?? it.title), a)));
+  return Object.fromEntries(Object.entries(allItemVars(at)).map(([k, v]) => [`at.${k.slice(4)}`, v]));
 }
 
 /** A result as a bundle source. */

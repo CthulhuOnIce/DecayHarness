@@ -147,13 +147,15 @@ stages:
     save: {}
     report: summary
     vars:
-      places: { add: "${best.data.address}", max: 6 }
+      places: { add: "${at.data.address|best.data.address}", max: 6 }
     on: { found: parcels, empty: parcels, error: parcels }
 
   parcels:
     type: lookup
     title: Parcel history (IGIO, by year)
     source: indiana_parcel_history
+    # At the parcel that covers the address (when one does), not wherever the address geocoded to.
+    args: { lat: "${parcel.data.lat}", lon: "${parcel.data.lon}" }
     report: summary
     vars:
       places: { add: "${all.data.address}", max: 12 }

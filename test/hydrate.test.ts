@@ -7,7 +7,7 @@ import { type Bundle, conditionsOf, factsOf, namesOf, addressesOf, articleOf } f
 import { composeArticle, datePhrase } from "../src/core/compose";
 import { applyHydration, expandTemplate, flatVars, namesSubject, resolveFill } from "../src/core/hydrate";
 import { loadPipeline } from "../src/core/yamlio";
-import { addImages, autoHydration, pickItems, sameAddress, withVocabulary } from "../src/engine/hydrate";
+import { addImages, atAddress, autoHydration, pickItems, sameAddress, withVocabulary } from "../src/engine/hydrate";
 import { DEFAULT_VOCABULARY } from "../src/core/vocabulary";
 import { PALACE, fakeWeb } from "./fake-web";
 import { setup, until } from "./helpers";
@@ -70,6 +70,24 @@ describe("filling in a page", () => {
     expect(pickItems([{ title: "800 Broadway", distance: 5 }], { pick: "best", within: 3 }, { name: "Nowhere" })).toEqual([]);
     expect(sameAddress("765-95 BROADWAY", "791 Broadway")).toBe(true);
     expect(sameAddress("784 BROADWAY", "791 Broadway")).toBe(false);
+  });
+
+  test("a parcel covering part of an address range is the subject's; the one next door isn't, however near", () => {
+    expect(sameAddress("900-14 BROADWAY", "900-910 Broadway, Gary, IN")).toBe(true);
+    expect(sameAddress("906-10 Bway", "900-910 Broadway")).toBe(true);
+    expect(sameAddress("916 BROADWAY", "900-910 Broadway")).toBe(false);
+    expect(sameAddress("903 BROADWAY", "900-910 Broadway")).toBe(false); // across the street
+    expect(sameAddress("902 W 5TH AVE", "900-910 Broadway")).toBe(false);
+    expect(sameAddress("791 Bway", "765-95 Broadway")).toBe(true);
+    const parcels = [
+      { title: "Lake County parcel 2, 916 BROADWAY", data: { address: "916 BROADWAY" }, distance: 0 },
+      { title: "Lake County parcel 1, 900-04 BROADWAY", data: { address: "900-04 BROADWAY" }, distance: 20 },
+      { title: "Lake County parcel 3, 906-10 BROADWAY", data: { address: "906-10 BROADWAY" }, distance: 25 },
+    ];
+    const subject = { name: "900-910 Broadway", address: "900-910 Broadway, Gary, IN" };
+    expect(pickItems(parcels, { pick: "best", within: 30 }, subject)[0]!.data!.address).toBe("900-04 BROADWAY");
+    expect(atAddress(parcels, [subject.address])["at.data.address"]).toEqual(["900-04 BROADWAY", "906-10 BROADWAY"]);
+    expect(atAddress(parcels, ["1200 Broadway"])["at.data.address"]).toBeUndefined();
   });
 
   test("a source's own reading, limited to the site's vocabulary; photographs once each", () => {

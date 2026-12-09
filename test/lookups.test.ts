@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MockBackend } from "../src/backends/mock";
 import { loadPipeline } from "../src/core/yamlio";
-import { inRange } from "../src/engine/sources/records";
+import { inRange, polygonCentre } from "../src/engine/sources/records";
 import { resolveSource } from "../src/core/lookups";
 import { createApp } from "../src/server/app";
 import { GOOGLE_KEY, PALACE, fakeWeb } from "./fake-web";
@@ -57,6 +57,11 @@ describe("the sources", () => {
     const parcels = await run("lake_county_parcels", { address: "791 Broadway" });
     expect(parcels.items[0]!.title).toBe("Lake County parcel 45-08-03-351-007.000-004, 765-95 BROADWAY");
     expect(parcels.items[0]!.text).not.toContain("Someone LLC");
+    // Its centre, to look it up in other layers: inside it, not at the geocoded point.
+    expect(parcels.items[0]!.data).toMatchObject({ lat: PALACE.lat, lon: Number((PALACE.lon + 0.0004).toFixed(7)) });
+    expect(polygonCentre({ rings: [[[0, 0], [4, 0], [4, 2], [0, 2], [0, 0]]] })).toEqual([2, 1]);
+    // A range: the parcel covering any of its numbers (on its side) first.
+    expect((await run("lake_county_parcels", { ...PALACE, address: "781-93 Broadway" })).items[0]!.title).toContain("765-95 BROADWAY");
     expect((await run("lake_county_parcels", { ...PALACE, owners: "true" })).items.some((i) => i.text?.includes("Deeded owner"))).toBe(true);
     expect([inRange(791, "765-95"), inRange(791, "765-795"), inRange(801, "765-95"), inRange(784, "784")]).toEqual([true, true, false, true]);
 
