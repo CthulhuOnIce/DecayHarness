@@ -45,6 +45,12 @@ test("PolkaDot output folders are searched where they are, as directory editions
   expect(listing.url).toBeUndefined();
   expect(new Set(r.items.map((i) => i.title)).size).toBe(r.items.length);
 
+  // The Internet Archive's file names make a title too.
+  const { polkadotEdition } = await import("./polkadot-fixture");
+  polkadotEdition(dir, "ia1958", "calumet-district-directory-1958-images_202301_text.pdf", [{ id: "x", page: 1, printed: "1", section: "telephone", kind: "person", name: "Hagen Glenn W", address: "3111 W 45th av", text: "Hagen Glenn W 3111W45thAv Gary" }]);
+  const ia = engine.corpus.list().find((f) => f.path === "gary-directories/ia1958/entries.csv")!;
+  expect(ia.meta).toMatchObject({ title: "Calumet District Directory 1958", published: "1958" });
+
   expect(engine.corpus.unlink(dir)).toBe(true);
   expect(engine.corpus.list()).toHaveLength(0);
 });

@@ -498,7 +498,11 @@ function readPolkaDotMeta(dir: string, table: string): { meta: CorpusMeta; descr
   let guessed: Partial<CorpusMeta> = {};
   try {
     const doc = JSON.parse(readFileSync(join(dir, "document.json"), "utf8")) as { summary?: { source?: string }; config?: { profile?: string } };
-    const src = doc.summary?.source ? basename(String(doc.summary.source)).replace(/\.pdf$/i, "").replace(/[_]+/g, " ").replace(/\s*-?\s*images?$/i, "") : "";
+    // "Polk's Gary City Directory 1922.pdf"; the Internet Archive's "gary-city-directory-1922-images_text.pdf".
+    let src = doc.summary?.source ? basename(String(doc.summary.source)).replace(/\.pdf$/i, "").replace(/_text$/i, "") : "";
+    if (src && !/\s/.test(src)) src = src.replace(/-+/g, " ");
+    src = src.replace(/_+/g, " ");
+    src = src.replace(/\s*-?\s*images?(\s+\d+)?$/i, "").trim();
     const title = src || basename(dir).replace(/[_-]+/g, " ");
     const year = yearOf(title) ?? yearOf(basename(dir));
     const tel = /telephone|phone book/i.test(title) || String(doc.config?.profile ?? "").startsWith("telephone");
