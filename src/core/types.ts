@@ -129,11 +129,22 @@ export interface RunMeta {
    * What stages saved for later templates (${stage_id.field}), by subject
    * (its name, lower-cased; "" for the run) then by stage.
    */
-  values?: Record<string, Record<string, Record<string, string>>>;
+  values?: Record<string, Record<string, Record<string, string | string[]>>>;
   /** Sources of each page's lifespan (pages can't cite their own from/until), by page name, lower-cased. */
   provenance?: Record<string, { from?: string; until?: string }>;
   /** The article body a compose stage last wrote, per page (a hash), so it can tell whether anyone changed it since. */
   composed?: Record<string, string>;
+  /**
+   * Run variables (vars stages, a stage's `vars`, or set by hand), by scope:
+   * "" for the run, a subject's name (lower-cased) for one subject of several.
+   */
+  vars?: Record<string, Record<string, string[]>>;
+  /**
+   * Page fields a person set by hand (Edit details, an edit of the bundle), by
+   * page name lower-cased: "summary", "from", "fact:architect"… Stages that fill
+   * the page in never overwrite them.
+   */
+  handEdited?: Record<string, string[]>;
 }
 
 export type LogKind =
@@ -161,6 +172,7 @@ export type LogKind =
   | "fill"
   /** A skeleton article a compose stage wrote. */
   | "compose"
+  | "vars"
   | "system";
 
 export interface Finding {
@@ -388,4 +400,6 @@ export type ServerEvent =
   | { type: "revision"; revision: RevisionSummary }
   | { type: "batch"; batch: Batch }
   | { type: "batch-deleted"; id: string }
-  | { type: "run-deleted"; id: string };
+  | { type: "run-deleted"; id: string }
+  | { type: "vars"; runId: string }
+  | { type: "research"; runId: string };

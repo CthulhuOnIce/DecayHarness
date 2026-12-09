@@ -7,6 +7,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { asBundle, pageName, shapesOf } from "../core/bundle";
+import { type VarValue, expandTemplate } from "../core/hydrate";
 import { type BBox, type Pos, bboxOf, centerOf } from "../core/geo";
 import { SOURCE_CATALOG, type SourceInfo, describeSources, resolveSource, sourceInfo } from "../core/lookups";
 import type { Place } from "../core/place";
@@ -94,7 +95,8 @@ export class Lookups {
       const items: FormattedItem[] = res.items;
       if (info.citable !== false)
         for (const it of items) {
-          if (!it.url) continue;
+          // A transcription isn't a source (what it was made from is): it stays out of the library.
+          if (!it.url || it.cite) continue;
           try {
             const saved = this.deps.library.upsert(
               { title: it.title, url: it.url, kind: it.kind, published: it.date, author: it.author, publisher: it.publisher, notes: [it.license, it.image && it.image !== it.url ? `Image: ${it.image}` : ""].filter(Boolean).join(". ") || undefined, text: it.text },
@@ -248,8 +250,12 @@ function describe(q: LookupQuery): string {
   return [q.q ? `"${q.q}"` : null, q.center ? `at ${q.center[1].toFixed(5)}, ${q.center[0].toFixed(5)}` : null].filter(Boolean).join(" ");
 }
 
-/** ${subject.name}, ${subject.address}, ${subject.kind}, ${run.title}, ${region} and pipeline vars in a lookup stage's args. */
-export function expandArgs(args: Record<string, string | number | boolean>, vars: Record<string, string | undefined>): Record<string, unknown> {
+/**
+ * ${subject.name}, ${subject.address}, ${subject.kind}, ${run.title}, ${region},
+ * pipeline and run variables, a for_each value, filters (${term:quote}) in a
+ * lookup stage's args.
+ */
+export function expandArgs(args: Record<string, string | number | boolean>, vars: Record<string, VarValue>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
     if (typeof v !== "string") {
@@ -257,8 +263,7 @@ export function expandArgs(args: Record<string, string | number | boolean>, vars
       continue;
     }
     // Unknown or empty variables become nothing; an argument left empty is dropped (the source's default applies).
-    const s = v
-      .replace(/\$\{([A-Za-z_][\w.]*)\}/g, (_m, name: string) => vars[name] ?? "")
+    const s = expandTemplate(v, (name) => vars[name])
       .replace(/""/g, "")
       .replace(/\s+/g, " ")
       .trim();

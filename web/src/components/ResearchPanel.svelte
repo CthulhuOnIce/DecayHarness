@@ -1,0 +1,334 @@
+<script lang="ts">
+  /**
+   * The Research tab: what lookups found for this article, once each, kept out
+   * of the article and the conversation until a person uses it; and the run's
+   * variables (names, addresses, search terms…), which can be changed by hand.
+   */
+  import { onDestroy, onMount } from "svelte";
+  import { type ResearchHit, type RunVars, api } from "../lib/api";
+  import { copyText } from "../lib/clipboard";
+  import { ago } from "../lib/format";
+  import { live } from "../lib/live.svelte";
+  import { attempt, toasts } from "../lib/toast.svelte";
+  import Icon from "./Icon.svelte";
+
+  let { runId, onchanged }: { runId: string; onchanged?: () => void } = $props();
+
+  let hits = $state<ResearchHit[] | null>(null);
+  let vars = $state<RunVars>({});
+  let filter = $state("");
+  let source = $state("");
+  let showDismissed = $state(false);
+  let busy = $state<string | null>(null);
+  /** A hit being added to the page as a name, address or fact. */
+  let adding = $state<{ id: string; action: "name" | "address" | "fact"; value: string; key: string; from: string } | null>(null);
+  /** Variables being edited: scope → name → text (a value a line). */
+  let drafts = $state<Record<string, Record<string, string>>>({});
+  let newVar = $state({ name: "", values: "" });
+
+  async function load() {
+    try {
+      const [r, v] = await Promise.all([api.research(runId), api.vars(runId)]);
+      hits = r.hits;
+      vars = v.vars;
+    } catch (err) {
+      toasts.error(err);
+    }
+  }
+  onMount(load);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const off = live.subscribe((e) => {
+    const mine = ((e.type === "research" || e.type === "vars") && e.runId === runId) || (e.type === "log" && e.entry.runId === runId && (e.entry.kind === "lookup" || e.entry.kind === "vars"));
+    if (!mine) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(load, 300);
+  });
+  onDestroy(() => {
+    off();
+    if (timer) clearTimeout(timer);
+  });
+
+  const sources = $derived([...new Map((hits ?? []).map((h) => [h.source, h.sourceTitle])).entries()]);
+  const shown = $derived(
+    (hits ?? [])
+      .filter((h) => showDismissed || !h.dismissed)
+      .filter((h) => !source || h.source === source)
+      .filter((h) => {
+        if (!filter.trim()) return true;
+        const t = `${h.item.title} ${h.item.text ?? ""} ${h.terms.join(" ")} ${h.subject ?? ""}`.toLowerCase();
+        return filter.toLowerCase().split(/\s+/).every((w) => t.includes(w));
+      })
+      .sort((a, b) => Number(!!a.dismissed) - Number(!!b.dismissed) || (b.score ?? 0) - (a.score ?? 0) || a.first - b.first),
+  );
+  const dismissedCount = $derived((hits ?? []).filter((h) => h.dismissed).length);
+
+  async function act(h: ResearchHit, action: "cite" | "dismiss" | "restore") {
+    busy = h.id;
+    const r = await attempt(() => api.researchAction(runId, h.id, { action }));
+    busy = null;
+    if (!r) return;
+    if (action === "cite" && r.cite) {
+      await copyText(r.cite).catch(() => {});
+      toasts.show(`${r.changes.length ? "Added to the sources. " : "Already a source. "}Copied ${r.cite}`);
+      onchanged?.();
+    }
+    void load();
+  }
+  function startAdding(h: ResearchHit, action: "name" | "address" | "fact") {
+    const d = h.item.data ?? {};
+    const value = action === "name" ? String(d.name ?? h.item.title) : action === "address" ? String(d.address ?? "") : "";
+    adding = { id: h.id, action, value, key: "", from: String(d.year ?? (h.item.date ?? "").slice(0, 4)) };
+  }
+  async function add(e: SubmitEvent) {
+    e.preventDefault();
+    if (!adding) return;
+    const a = adding;
+    busy = a.id;
+    const r = await attempt(() => api.researchAction(runId, a.id, { action: a.action, value: a.value.trim(), key: a.key.trim() || undefined, from: a.from.trim() || undefined }));
+    busy = null;
+    if (!r) return;
+    toasts.show(r.changes.length ? `Saved as a new revision: ${r.changes.join("; ")}.` : "The page already had it.");
+    adding = null;
+    onchanged?.();
+    void load();
+  }
+
+  function editVar(scope: string, name: string) {
+    drafts = { ...drafts, [scope]: { ...drafts[scope], [name]: (vars[scope]?.[name] ?? []).join("\n") } };
+  }
+  async function saveVar(scope: string, name: string, remove = false) {
+    const text = drafts[scope]?.[name] ?? "";
+    const values = text.split("\n").map((x) => x.trim()).filter(Boolean);
+    const r = await attempt(() => api.setVars(runId, scope, { [name]: remove ? null : values }));
+    if (!r) return;
+    vars = r.vars;
+    const { [name]: _, ...rest } = drafts[scope] ?? {};
+    drafts = { ...drafts, [scope]: rest };
+  }
+  async function addVar(e: SubmitEvent) {
+    e.preventDefault();
+    const name = newVar.name.trim();
+    if (!/^[A-Za-z_]\w*$/.test(name)) return toasts.show("A variable's name is letters, digits and _.");
+    const r = await attempt(() => api.setVars(runId, "", { [name]: newVar.values.split("\n").map((x) => x.trim()).filter(Boolean) }));
+    if (r) {
+      vars = r.vars;
+      newVar = { name: "", values: "" };
+    }
+  }
+  const varCount = $derived(Object.values(vars).reduce((n, s) => n + Object.keys(s).length, 0));
+  const host = (u?: string) => (u ? u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] : "");
+</script>
+
+<div class="research">
+  <details class="card vars" open={varCount > 0 && varCount <= 8}>
+    <summary class="row"><b class="grow">Variables</b><span class="small muted">{varCount ? `${varCount} set` : "none yet"}</span></summary>
+    <div class="vars-body">
+      <p class="small muted">
+        What this run's stages built up (<code>vars</code> stages, a stage's <code>vars</code>): later stages read them as <code>${"{name}"}</code>, or run once per value with
+        <code>for_each</code>. Change them here and retry or re-run a stage to use them. They're never written into the article.
+      </p>
+      {#each Object.entries(vars) as [scope, list] (scope)}
+        {#if scope}<h4 class="small">For {scope}</h4>{/if}
+        <ul class="var-list">
+          {#each Object.entries(list) as [name, values] (name)}
+            <li>
+              <div class="row wrap">
+                <code class="grow">{name}</code>
+                <span class="small muted">{values.length} value{values.length === 1 ? "" : "s"}</span>
+                {#if drafts[scope]?.[name] === undefined}
+                  <button class="btn sm ghost" onclick={() => editVar(scope, name)} title="Edit"><Icon name="edit" size={13} /></button>
+                {/if}
+              </div>
+              {#if drafts[scope]?.[name] !== undefined}
+                <textarea rows={Math.min(10, Math.max(3, values.length + 1))} bind:value={drafts[scope]![name]} placeholder="One value a line"></textarea>
+                <div class="row gap">
+                  <button class="btn sm primary" onclick={() => saveVar(scope, name)}>Save</button>
+                  <button class="btn sm" onclick={() => (drafts = { ...drafts, [scope]: Object.fromEntries(Object.entries(drafts[scope] ?? {}).filter(([k]) => k !== name)) })}>Cancel</button>
+                  <span class="grow"></span>
+                  <button class="btn sm ghost danger" onclick={() => saveVar(scope, name, true)}><Icon name="trash" size={13} /> Remove</button>
+                </div>
+              {:else}
+                <div class="values small">{#each values.slice(0, 30) as v, i (i)}<span class="chip-v">{v}</span>{/each}{#if values.length > 30}<span class="muted">… {values.length - 30} more</span>{/if}</div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/each}
+      <form class="new-var" onsubmit={addVar}>
+        <input type="text" bind:value={newVar.name} placeholder="New variable: extra_names" />
+        <textarea rows="2" bind:value={newVar.values} placeholder="Its values, one a line"></textarea>
+        <button class="btn sm" disabled={!newVar.name.trim()}><Icon name="plus" size={13} /> Add</button>
+      </form>
+    </div>
+  </details>
+
+  <div class="row wrap gap filters">
+    <input type="search" bind:value={filter} placeholder="Filter: a name, a word, a year" />
+    <select bind:value={source}>
+      <option value="">Every source</option>
+      {#each sources as [id, title] (id)}<option value={id}>{title}</option>{/each}
+    </select>
+    {#if dismissedCount}<label class="small"><input type="checkbox" bind:checked={showDismissed} /> Dismissed ({dismissedCount})</label>{/if}
+  </div>
+
+  {#if hits === null}
+    <div class="empty"><div class="spinner" style="margin:auto"></div></div>
+  {:else if !hits.length}
+    <div class="card card-pad">
+      <p class="muted">Nothing looked up yet. Lookup stages (and agents' <code>decay_lookup</code>) put what they find here, one entry a result however many search terms found it.</p>
+    </div>
+  {:else if !shown.length}
+    <div class="card card-pad"><p class="muted">Nothing matches.</p></div>
+  {:else}
+    <p class="small muted">{shown.length} of {hits.length - dismissedCount} results. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
+    <ul class="hits">
+      {#each shown as h (h.id)}
+        <li class="card hit" class:dismissed={h.dismissed}>
+          <div class="row wrap top">
+            <div class="grow">
+              <div class="title">
+                {#if h.item.url}<a href={h.item.url} target="_blank" rel="noopener">{h.item.title}</a>{:else}{h.item.title}{/if}
+              </div>
+              <div class="small muted">
+                {[h.item.date, h.sourceTitle, h.item.publisher, h.item.distance !== undefined ? `${h.item.distance} m away` : "", h.item.url && !h.item.cite ? host(h.item.url) : "", h.item.cite ? `cites ${h.item.cite.title}${h.item.cite.detail ? `, ${h.item.cite.detail}` : ""}` : ""].filter(Boolean).join(" · ")}
+              </div>
+            </div>
+            {#if h.score !== undefined}<span class="badge" title="How well it matches what was searched for">{Math.round(h.score * 100)}%</span>{/if}
+            {#if h.cited}<span class="badge succeeded" title="In the bundle's sources">cited</span>{/if}
+          </div>
+          {#if h.item.image}<a href={h.item.image} target="_blank" rel="noopener"><img class="thumb" src={h.item.image} alt="" loading="lazy" /></a>{/if}
+          {#if h.item.text}<p class="small text">{h.item.text.length > 500 ? `${h.item.text.slice(0, 499)}…` : h.item.text}</p>{/if}
+          <div class="small muted meta">
+            {#if h.subject}For <b>{h.subject}</b> · {/if}found by {h.stages.map((s) => s.title).join(", ")}{#if h.terms.length}{" "}for {#each h.terms.slice(0, 8) as t, i (i)}<span class="chip-v">{t}</span>{/each}{#if h.terms.length > 8} … {h.terms.length - 8} more{/if}{/if} · {ago(h.first)}
+            {#if h.used?.length}<div>Added: {h.used.join("; ")}</div>{/if}
+          </div>
+          {#if adding?.id === h.id}
+            <form class="row wrap gap add" onsubmit={add}>
+              {#if adding.action === "fact"}<input type="text" bind:value={adding.key} placeholder="Fact key: architect" />{/if}
+              <input class="grow" type="text" bind:value={adding.value} placeholder={adding.action === "address" ? "The address as printed" : adding.action === "name" ? "The name" : "Its value"} />
+              <input class="year" type="text" bind:value={adding.from} placeholder="From (year)" />
+              <button class="btn sm primary" disabled={busy === h.id || !adding.value.trim()}>Add as {adding.action}</button>
+              <button class="btn sm" type="button" onclick={() => (adding = null)}>Cancel</button>
+            </form>
+          {:else}
+            <div class="row wrap gap actions">
+              {#if !h.dismissed}
+                <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add its source to the bundle and copy the [cite:…] for the article"><Icon name="copy" size={13} /> Cite</button>
+                <button class="btn sm ghost" onclick={() => startAdding(h, "name")}>+ Name</button>
+                <button class="btn sm ghost" onclick={() => startAdding(h, "address")}>+ Address</button>
+                <button class="btn sm ghost" onclick={() => startAdding(h, "fact")}>+ Fact</button>
+                <span class="grow"></span>
+                <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not about this subject"><Icon name="x" size={13} /> Dismiss</button>
+              {:else}
+                <span class="grow small muted">Dismissed</span>
+                <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "restore")}>Restore</button>
+              {/if}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</div>
+
+<style>
+  .research {
+    display: grid;
+    gap: 10px;
+  }
+  .gap {
+    gap: 8px;
+  }
+  .vars summary {
+    padding: 10px 14px;
+    cursor: pointer;
+  }
+  .vars-body {
+    padding: 0 14px 12px;
+  }
+  .var-list {
+    list-style: none;
+    margin: 0 0 8px;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .var-list textarea,
+  .new-var textarea {
+    width: 100%;
+    font-family: var(--mono, monospace);
+    font-size: 13px;
+    margin: 4px 0;
+  }
+  .values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .chip-v {
+    display: inline-block;
+    padding: 1px 6px;
+    margin: 1px 2px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2, transparent);
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .new-var {
+    display: grid;
+    gap: 4px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  .filters input[type="search"] {
+    flex: 1;
+    min-width: 180px;
+  }
+  .filters select {
+    width: auto;
+  }
+  .hits {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .hit {
+    padding: 10px 14px;
+    display: grid;
+    gap: 6px;
+  }
+  .hit.dismissed {
+    opacity: 0.55;
+  }
+  .top {
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .title {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .text {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .thumb {
+    max-width: 260px;
+    max-height: 180px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+  }
+  .add input.year {
+    width: 110px;
+  }
+  .add input.grow {
+    min-width: 160px;
+  }
+</style>

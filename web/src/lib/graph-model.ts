@@ -3,7 +3,7 @@
  * the graph still renders while the file has schema errors.
  */
 
-export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "lookup" | "fill" | "compose" | "end";
+export type StageType = "agent" | "command" | "check" | "gate" | "loop" | "lookup" | "fill" | "compose" | "vars" | "end";
 
 export interface GStage {
   id: string;
@@ -60,6 +60,8 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
       return ["done", "unchanged", ...UNIVERSAL];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL];
+    case "vars":
+      return ["done", ...(raw.if_empty ? ["empty"] : []), ...UNIVERSAL];
     default:
       return [];
   }
@@ -98,7 +100,7 @@ export function toGraph(js: unknown): GPipeline {
       loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : raw.items === "subjects" ? "subjects" : "plan") : undefined,
       context: typeof raw.context === "string" ? raw.context : undefined,
       model: typeof raw.model === "string" ? raw.model : undefined,
-      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? `${String(raw.source ?? "")}${raw.save ? " · saves" : ""}` : type === "fill" ? (raw.place ? "fields · place" : "fields") : type === "compose" ? "skeleton" : undefined,
+      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? `${String(raw.source ?? "")}${raw.for_each ? ` · each ${typeof raw.for_each === "string" ? raw.for_each : String(raw.for_each.var ?? "")}` : ""}${raw.save ? " · saves" : ""}` : type === "vars" ? Object.keys(raw.set ?? {}).join(", ") || "variables" : type === "fill" ? (raw.place ? "fields · place" : "fields") : type === "compose" ? "skeleton" : undefined,
       status: typeof raw.status === "string" ? raw.status : undefined,
       on,
       outcomes: outs,
@@ -268,6 +270,11 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     label: "Fill in details (no agent)",
     base: "fill",
     stage: { type: "fill", title: "Fill in", set: { kind: "${subject.kind}" }, addresses: ["${subject.address}"] },
+  },
+  vars: {
+    label: "Set variables (no agent)",
+    base: "terms",
+    stage: { type: "vars", title: "Search terms", set: { names: "${subject.name:variants}", search_terms: "${names}" } },
   },
   compose: { label: "Compose skeleton (no agent)", base: "compose", stage: { type: "compose", title: "Skeleton article" } },
   check: { label: "Bundle check", base: "check", stage: { type: "check", title: "Bundle check", rules: { min_words: 300 }, max_visits: 6 } },

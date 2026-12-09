@@ -11,10 +11,13 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
-import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
+import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, namesOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
 import { composeArticle } from "../core/compose";
-import { type Hydration, type Row, applyHydration, emptyHydration, flatVars, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
-import { addImages, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
+import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
+import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
+import { unique } from "../core/names";
+import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
+import { addImages, allItemVars, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
 import { parseImageDoc } from "../core/imagedoc";
@@ -28,6 +31,7 @@ import {
   type GateStage,
   type LoopStage,
   type LookupStage,
+  type VarsStage,
   type Pipeline,
   expandVars,
   permissionRules,
@@ -49,6 +53,8 @@ import { SettingsStore } from "./settings";
 import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
+import { Corpus } from "./corpus";
+import { useCorpus } from "./sources";
 import { describeSources } from "../core/lookups";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
@@ -220,6 +226,8 @@ export class Engine {
   readonly cache: HttpCache;
   /** Every source any article cited, preloaded or fetched, searchable. */
   readonly library: Library;
+  /** Your own files to search (CSV and text), in <data>/corpus. */
+  readonly corpus: Corpus;
   /** The sources DecayHarness looks things up in (aerial photos, records, newspapers…). */
   readonly lookups: Lookups;
   private siteFetch: typeof fetch;
@@ -232,6 +240,8 @@ export class Engine {
     this.http = opts.fetch ?? fetch;
     this.cache = new HttpCache(this.store.db, () => this.http, () => this.settings.get().cacheTtlHours ?? {});
     this.library = new Library(this.store.db);
+    this.corpus = new Corpus(this.store.db, join(this.opts.dataDir, "corpus"));
+    useCorpus(this.corpus);
     this.siteFetch = this.cache.fetcher("site");
     this.lookups = new Lookups({
       cache: this.cache,
@@ -1168,6 +1178,8 @@ export class Engine {
           return await this.runLookupStage(run, p, stageId, stage, visit, l);
         case "fill":
           return await this.runFillStage(run, p, stageId, stage, visit, l);
+        case "vars":
+          return await this.runVarsStage(run, p, stageId, stage, visit, l);
         case "compose":
           return await this.runComposeStage(run, p, stageId, stage, visit, l);
         default:
@@ -1395,6 +1407,8 @@ export class Engine {
       images: join(run.workspace, IMAGES_FILE),
       visit: String(visit.n),
       ...(lc ? { item: lc.item.text, item_n: String(lc.item.n), items_total: String(lc.state.items.length) } : {}),
+      // Run variables, a list's values joined with "; " (DECAY_VARS has them as JSON).
+      ...Object.fromEntries(Object.entries(run.meta?.vars?.[""] ?? {}).map(([k, v]) => [k, v.join("; ")])),
     };
     const cmd = Array.isArray(stage.run) ? stage.run.map((a) => expandVars(a, vars)).join(" ") : expandVars(stage.run, vars);
     this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}`, `$ ${cmd}`);
@@ -1415,6 +1429,7 @@ export class Engine {
         DECAY_VISIT: String(visit.n),
         DECAY_BUNDLE: join(run.workspace, BUNDLE_FILE),
         DECAY_IMAGES: join(run.workspace, IMAGES_FILE),
+        DECAY_VARS: JSON.stringify(this.mustRun(run.id).meta?.vars?.[""] ?? {}),
       },
       signal: l.abort.signal,
       onOutput: (chunk) => {
@@ -1449,6 +1464,12 @@ export class Engine {
         this.log(run.id, { kind: "system", stage: stageId, visit: visit.n, outcome: "error", body: problem });
         return "error";
       }
+    }
+    if (outcome === "pass" && stage.vars) {
+      const ov = commandOutputVars(res.output, stage.save?.parse ?? "json", stage.save?.match);
+      const base = this.stageVars(run, p, subjectsOf(run)[0]);
+      const changes = this.applyRunVars(run, p, undefined, stage.vars, (k) => (k in ov ? ov[k] : base[k]));
+      if (changes.length) this.log(run.id, { kind: "vars", stage: stageId, visit: visit.n, author: title, body: changes.join("; ") });
     }
     if (outcome === "fail") {
       const tail = res.output.trimEnd().slice(-3000);
@@ -1926,54 +1947,107 @@ export class Engine {
   }
 
   /**
-   * A lookup stage: the source, for each subject (or once), with no agent.
+   * A lookup stage: the source, for each subject (or once), with no agent;
+   * with `for_each`, once per value of a run variable as well.
    * found: something came back; empty: nothing did; error: every lookup failed.
-   * With `save`, what it found about the subject is also written into the article.
+   * Results go to the Research tab and DOSSIER.md; the conversation gets them
+   * in full (report: full, for agents) or a line (report: summary).
+   * With `save`, what it found about the subject is also written into the
+   * article; with `vars`, into run variables.
    */
   private async runLookupStage(run: Run, p: Pipeline, stageId: string, stage: LookupStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
     const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const report = stage.report ?? (Object.values(p.stages).some((s) => s.type === "agent") ? "full" : "summary");
     const results: LookupOutcome[] = [];
+    const sections: string[] = [];
+    const summary: string[] = [];
     const saved: string[] = [];
+    const varNotes: string[] = [];
     let changed = false;
     for (let i = 0; i < subjects.length; i++) {
       const subject = subjects[i];
-      const vars = this.stageVars(run, p, subject);
-      const args = expandArgs(stage.args, vars);
-      this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}${subjects.length > 1 ? ` · ${subject?.name}` : ""}`, `Looking up ${JSON.stringify(args)} in ${stage.source}`);
-      const res = await this.lookups.run(stage.source, args, run, { subject, subjectIndex: i });
-      results.push(res);
-      this.emitActivity(run.id, stageId, null, "output", null, `${res.markdown}\n\n(${(res.ms / 1000).toFixed(1)} s)`);
-      if (!res.items.length) continue;
-      this.lookups.dossier(run, `${title}${subjects.length > 1 && subject ? ` · ${subject.name}` : ""}`, res.markdown);
-      // What later stages can use: ${stage_id.title}, ${stage_id.data.architect}…
-      const used = pickItems(res.items, stage.save ?? { pick: "best", within: 30 }, subject);
-      this.saveValues(run.id, subject, stageId, { ...itemVars(used[0] ?? res.items[0]!), count: String(res.items.length) });
+      const who = subjects.length > 1 && subject ? subject.name : "";
+      const base = this.stageVars(run, p, subject);
+      const fe = stage.for_each;
+      const terms: (string | undefined)[] = fe ? listOf(base[fe.var]).slice(0, fe.max) : [undefined];
+      if (fe && !terms.length) {
+        summary.push(`${who ? `**${who}**: ` : ""}\`${fe.var}\` has no values, so nothing was looked up.`);
+        continue;
+      }
+      // Results by what they are, with the terms that found them: one entry however many terms found it.
+      const merged = new Map<string, { item: FormattedItem; terms: string[] }>();
+      let subjectFailed = 0;
+      for (const term of terms) {
+        const vars = term === undefined ? base : { ...base, [fe!.as]: term };
+        const args = expandArgs(stage.args, vars);
+        this.emitActivity(run.id, stageId, null, "prompt", `Round ${visit.n}${who ? ` · ${who}` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(args)} in ${stage.source}`);
+        const res = await this.lookups.run(stage.source, args, run, { subject, subjectIndex: i });
+        results.push(res);
+        if (res.error) subjectFailed++;
+        this.emitActivity(run.id, stageId, null, "output", null, `${res.markdown}\n\n(${(res.ms / 1000).toFixed(1)} s)`);
+        sections.push((who ? `### ${who}${term ? ` · ${term}` : ""}\n\n` : term ? `### ${term}\n\n` : "") + res.markdown);
+        for (const it of res.items) {
+          const k = (it.url ?? `${it.title}|${(it.text ?? "").slice(0, 80)}`).toLowerCase();
+          const have = merged.get(k);
+          if (have) {
+            if (term && !have.terms.includes(term)) have.terms.push(term);
+          } else merged.set(k, { item: it, terms: term ? [term] : [] });
+        }
+        if (res.items.length) this.lookups.dossier(run, [title, who, term].filter(Boolean).join(" · "), res.markdown);
+      }
+      const items = [...merged.values()].map((m) => m.item);
+      const failedNote = subjectFailed ? ` (${subjectFailed} of ${terms.length} failed: ${results.at(-1)?.error ?? "see the Research tab"})` : "";
+      summary.push(
+        `${who ? `**${who}**: ` : ""}${items.length ? `${items.length} result${items.length === 1 ? "" : "s"}` : "nothing found"}` +
+          (fe ? ` for ${terms.length} value${terms.length === 1 ? "" : "s"} of \`${fe.var}\`` : "") +
+          (items.length ? `: ${items.slice(0, 3).map((it) => `“${clipText(it.title, 70)}”`).join(", ")}${items.length > 3 ? "…" : ""}` : "") +
+          failedNote,
+      );
+      if (!items.length) continue;
+      addResearch(run.workspace, {
+        stage: { id: stageId, title },
+        source: stage.source,
+        sourceTitle: results.at(-1)?.title ?? stage.source,
+        subject: who || undefined,
+        items: [...merged.values()].map((m) => ({ ...m, ...(typeof m.item.data?.score === "number" ? { score: m.item.data.score as number } : {}) })),
+      });
+      // What later stages can use: ${stage_id.title}, ${stage_id.data.architect}, ${stage_id.all.title}…
+      const used = pickItems(items, stage.save ?? { pick: "best", within: 30 }, subject);
+      const best = itemVars(used[0] ?? items[0]!);
+      const all = allItemVars(items);
+      this.saveValues(run.id, subject, stageId, { ...best, ...all, count: String(items.length) });
+      if (stage.vars) {
+        const r = this.applyRunVars(run, p, subject, stage.vars, (k) => (k in best ? best[k] : k in all ? all[k] : k === "count" ? String(items.length) : base[k]));
+        if (r.length) varNotes.push(`${who ? `**${who}**: ` : ""}${r.join("; ")}`);
+      }
       if (!stage.save) continue;
       try {
-        const r = await this.saveLookup(run, p, stage, subject, i, res.items, used, vars);
+        const r = await this.saveLookup(run, p, stage, subject, i, items, used, base);
         if (r.changed) changed = true;
-        if (r.note) saved.push(subjects.length > 1 && subject ? `**${subject.name}**: ${r.note}` : r.note);
+        if (r.note) saved.push(who ? `**${who}**: ${r.note}` : r.note);
       } catch (err) {
-        saved.push(`${subject ? `**${subject.name}**: ` : ""}couldn't save: ${(err as Error).message}`);
+        saved.push(`${who ? `**${who}**: ` : ""}couldn't save: ${(err as Error).message}`);
       }
     }
     const found = results.reduce((n, r) => n + r.items.length, 0);
     const failed = results.filter((r) => r.error);
-    const outcome = found ? "found" : failed.length === results.length ? "error" : "empty";
-    const body = results
-      .map((r, i) => (subjects.length > 1 ? `### ${subjects[i]?.name}\n\n` : "") + r.markdown)
-      .join("\n\n---\n\n");
+    const outcome = found ? "found" : results.length && failed.length === results.length ? "error" : "empty";
+    const body =
+      report === "full"
+        ? truncateMiddle(sections.join("\n\n---\n\n"), 24_000) + (found ? `\n\n(In ${DOSSIER_FILE} and the Research tab, with everything else looked up for this article.)` : "")
+        : `${summary.join("\n\n")}${found ? "\n\n(The results are in the Research tab and DOSSIER.md.)" : ""}`;
     this.log(run.id, {
       kind: "lookup",
       stage: stageId,
       visit: visit.n,
       author: title,
       outcome,
-      body: truncateMiddle(body, 24_000) + (found ? `\n\n(In ${DOSSIER_FILE}, with everything else looked up for this article.)` : ""),
-      data: { source: stage.source, found, failed: failed.length, ms: results.reduce((n, r) => n + r.ms, 0) },
+      body,
+      data: { source: stage.source, found, failed: failed.length, lookups: results.length, report, ms: results.reduce((n, r) => n + r.ms, 0) },
     });
+    if (varNotes.length) this.log(run.id, { kind: "vars", stage: stageId, visit: visit.n, author: title, body: varNotes.join("\n\n") });
     if (stage.save) {
       this.log(run.id, { kind: "fill", stage: stageId, visit: visit.n, author: title, outcome: changed ? "done" : "unchanged", body: saved.length ? saved.join("\n\n") : "Nothing found to write into the article." });
       if (changed && p.article.revisions) this.snapshotRevision(run, `${title}: saved what it found`, stageId, visit.n, true);
@@ -1981,8 +2055,81 @@ export class Engine {
     return outcome;
   }
 
+  /** A vars stage: set run variables from templates. */
+  private async runVarsStage(run: Run, p: Pipeline, stageId: string, stage: VarsStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const notes: string[] = [];
+    for (const subject of subjects) {
+      let page: BundlePage | undefined;
+      try {
+        page = this.articlePage(run, subject, subjectsOf(run).indexOf(subject!)).page;
+      } catch {}
+      const vars = this.stageVars(run, p, subject, page);
+      const r = this.applyRunVars(run, p, subject, stage.set, (k) => vars[k]);
+      const who = subjects.length > 1 && subject ? `**${subject.name}**: ` : "";
+      notes.push(`${who}${r.length ? r.join("; ") : "no change"}`);
+    }
+    const empty = stage.if_empty ? !listOf(this.stageVars(run, p, subjects[0])[stage.if_empty]).length : false;
+    const outcome = empty ? "empty" : "done";
+    const body = notes.join("\n\n") + (empty ? `\n\n\`${stage.if_empty}\` is empty.` : "");
+    this.emitActivity(run.id, stageId, null, "output", null, body);
+    this.log(run.id, { kind: "vars", stage: stageId, visit: visit.n, author: title, outcome, body });
+    return outcome;
+  }
+
+  /** Apply a vars block in a subject's scope (the run's, in a run of one subject); returns what changed. */
+  private applyRunVars(run: Run, p: Pipeline, subject: Subject | undefined, block: VarsBlock, vars: VarLookup): string[] {
+    const key = this.varScopeKey(run, subject);
+    const meta = this.mustRun(run.id).meta ?? {};
+    const scope = meta.vars?.[key] ?? {};
+    const r = applyVars(scope, block, vars);
+    if (r.changes.length) {
+      const m = this.mustRun(run.id).meta ?? {};
+      this.setRun(run.id, { meta: { ...m, vars: { ...m.vars, [key]: r.scope } } });
+      this.bus.emit({ type: "vars", runId: run.id });
+    }
+    return r.changes;
+  }
+
+  /** Where a subject's variables live: the run's scope, or its own in a run of several subjects. */
+  private varScopeKey(run: Run, subject: Subject | undefined): string {
+    return subject && subjectsOf(run).length > 1 ? subjectKey(subject) : "";
+  }
+
+  /** A run's variables, by scope (for the Variables panel). */
+  runVariables(runId: string): Record<string, Record<string, string[]>> {
+    return this.mustRun(runId).meta?.vars ?? {};
+  }
+
+  /** Set or remove variables by hand: `null` removes one. */
+  setRunVariables(runId: string, scope: string, values: Record<string, string[] | null>, author = "human"): Record<string, Record<string, string[]>> {
+    const run = this.mustRun(runId);
+    const meta = run.meta ?? {};
+    const cur = { ...meta.vars?.[scope] };
+    const changes: string[] = [];
+    for (const [k, v] of Object.entries(values)) {
+      if (!VAR_NAME.test(k)) throw new Error(`"${k}" isn't a variable name (letters, digits and _)`);
+      if (v === null) {
+        if (k in cur) changes.push(`\`${k}\` removed`);
+        delete cur[k];
+        continue;
+      }
+      const list = unique(v.map(String)).slice(0, 1000);
+      if (list.join("\n") !== (cur[k] ?? []).join("\n")) changes.push(`\`${k}\` (${list.length}): ${list.slice(0, 6).map((x) => JSON.stringify(x)).join(", ")}${list.length > 6 ? "…" : ""}`);
+      cur[k] = list;
+    }
+    if (!changes.length) return meta.vars ?? {};
+    const vars = { ...meta.vars, [scope]: cur };
+    this.setRun(runId, { meta: { ...meta, vars } });
+    this.log(runId, { kind: "vars", author, body: `${scope ? `**${scope}**: ` : ""}${changes.join("; ")}` });
+    this.bus.emit({ type: "vars", runId });
+    return vars;
+  }
+
   /** A lookup's results written into a subject's page (and its photographs into images.md). */
-  private async saveLookup(run: Run, p: Pipeline, stage: LookupStage, subject: Subject | undefined, i: number, items: FormattedItem[], used: FormattedItem[], vars: Record<string, string | undefined>): Promise<{ changed: boolean; note: string }> {
+  private async saveLookup(run: Run, p: Pipeline, stage: LookupStage, subject: Subject | undefined, i: number, items: FormattedItem[], used: FormattedItem[], vars: Record<string, VarValue>): Promise<{ changed: boolean; note: string }> {
     const save = stage.save!;
     const notes: string[] = [];
     let changed = false;
@@ -1996,7 +2143,10 @@ export class Engine {
       // "765-95 Broadway" (a parcel's range) is the "791 Broadway" the page already has.
       const have = addressesOf(page).map((a) => String(a.raw ?? "")).filter(Boolean);
       h.addresses = h.addresses.filter((r) => !have.some((a) => sameAddress(String(r.raw), a) || sameAddress(a, String(r.raw))));
-      if (save.cite) h.source = itemSource(item);
+      if (save.cite) {
+        h.source = itemSource(item);
+        if (item.cite?.detail) h.sourceDetail = item.cite.detail;
+      }
       const r = this.hydrate(run, subject, i, h, save.overwrite);
       if (r.changes.length) {
         changed = true;
@@ -2150,15 +2300,24 @@ export class Engine {
    * (${stage_id.field}, the subject's own over the run's), the page's fields
    * (${page.name}…), pipeline vars, the run, the region and the subject.
    */
-  private stageVars(run: Run, p: Pipeline, subject: Subject | undefined, page?: BundlePage): Record<string, string | undefined> {
+  private stageVars(run: Run, p: Pipeline, subject: Subject | undefined, page?: BundlePage): Record<string, VarValue> {
     const region = this.settings.get().region;
-    const values = this.mustRun(run.id).meta?.values ?? {};
-    const out: Record<string, string | undefined> = {};
+    const meta = this.mustRun(run.id).meta ?? {};
+    const values = meta.values ?? {};
+    const out: Record<string, VarValue> = {};
     for (const scope of ["", subjectKey(subject)]) for (const [st, fields] of Object.entries(values[scope] ?? {})) for (const [k, v] of Object.entries(fields)) out[`${st}.${k}`] = v;
-    if (page) Object.assign(out, flatVars({ page: { name: pageName(page), kind: page.kind, from: page.from, until: page.until, summary: page.summary } }));
+    if (page)
+      Object.assign(out, flatVars({ page: { name: pageName(page), kind: page.kind, from: page.from, until: page.until, summary: page.summary } }), {
+        // Every name and address the page has, as lists: ${page.names:variants}.
+        "page.names": unique([pageName(page), ...namesOf(page).map((n) => String(n.name ?? ""))].filter((x) => x && x !== "(unnamed page)")),
+        "page.addresses": unique(addressesOf(page).map((a) => String(a.raw ?? "")).filter(Boolean)),
+      });
+    // Run variables: the run's, then the subject's own (in a run of several).
+    const runVars: Record<string, string[]> = { ...meta.vars?.[""], ...(subject ? meta.vars?.[this.varScopeKey(run, subject)] : {}) };
     return {
       ...out,
       ...p.vars,
+      ...runVars,
       "run.title": run.title,
       region,
       // "Gary, Indiana" → Gary, Indiana.
@@ -2174,10 +2333,11 @@ export class Engine {
   }
 
   /** Keep a stage's values for later templates (per subject; a run-wide stage's for every subject). */
-  private saveValues(runId: string, subject: Subject | undefined, stageId: string, vals: Record<string, string>) {
+  private saveValues(runId: string, subject: Subject | undefined, stageId: string, vals: Record<string, string | string[]>) {
     const meta = this.mustRun(runId).meta ?? {};
-    const kept: Record<string, string> = {};
-    for (const [k, v] of Object.entries(vals).slice(0, 300)) kept[k] = v.length > 4000 ? v.slice(0, 4000) : v;
+    const kept: Record<string, string | string[]> = {};
+    const trim = (v: string) => (v.length > 4000 ? v.slice(0, 4000) : v);
+    for (const [k, v] of Object.entries(vals).slice(0, 400)) kept[k] = Array.isArray(v) ? v.slice(0, 200).map(trim) : trim(v);
     const key = subjectKey(subject);
     this.setRun(runId, { meta: { ...meta, values: { ...meta.values, [key]: { ...meta.values?.[key], [stageId]: kept } } } });
   }
@@ -2197,11 +2357,12 @@ export class Engine {
   }
 
   /** Merge details into a subject's page and write the bundle; remembers where the page's dates came from. */
-  private hydrate(run: Run, subject: Subject | undefined, i: number, h: Hydration, overwrite: boolean): { changes: string[] } {
+  private hydrate(run: Run, subject: Subject | undefined, i: number, h: Hydration, overwrite: boolean, addSource = false): { changes: string[]; sourceKey?: string } {
     if (!run.workspace) throw new Error("the run has no article folder");
     const { bundle, index } = this.articlePage(run, subject, i);
-    const r = applyHydration(bundle, index, h, { overwrite });
-    if (!r.changes.length) return { changes: [] };
+    const protect = this.mustRun(run.id).meta?.handEdited?.[pageName(bundle.pages[index]!).toLowerCase()];
+    const r = applyHydration(bundle, index, h, { overwrite, protect, addSource });
+    if (!r.changes.length) return { changes: [], sourceKey: r.sourceKey };
     writeFileSync(join(run.workspace, BUNDLE_FILE), `${JSON.stringify(r.bundle, null, 2)}\n`);
     if (r.sourceKey && (r.changes.some((c) => c.startsWith("from:")) || r.changes.some((c) => c.startsWith("until:")))) {
       const key = pageName(r.bundle.pages[index]!).toLowerCase();
@@ -2211,7 +2372,7 @@ export class Engine {
       if (r.changes.some((c) => c.startsWith("until:"))) prov.until = r.sourceKey;
       this.setRun(run.id, { meta: { ...meta, provenance: { ...meta.provenance, [key]: prov } } });
     }
-    return { changes: r.changes };
+    return { changes: r.changes, sourceKey: r.sourceKey };
   }
 
   private async runCheckStage(run: Run, p: Pipeline, stageId: string, stage: CheckStage, visit: Visit, l: LiveRun): Promise<string> {
@@ -2756,11 +2917,75 @@ export class Engine {
     if (files.bundle !== undefined) {
       const parsed = parseBundleText(files.bundle);
       if (!parsed.bundle) throw new Error(`the bundle is ${parsed.error}`);
+      // What the person changed by hand: stages that fill the page in leave it alone from now on.
+      const before = parseBundleText(readArticle(run.workspace).bundle).bundle;
+      if (before) this.markHandEdited(runId, handEditedFields(before, parsed.bundle));
       writeFileSync(join(run.workspace, BUNDLE_FILE), files.bundle.endsWith("\n") ? files.bundle : files.bundle + "\n");
     }
     if (files.images !== undefined) writeFileSync(join(run.workspace, IMAGES_FILE), files.images.trim() ? files.images.trim() + "\n" : "");
     this.snapshotRevision(run, note?.trim() || "Edited by hand", "human", null);
     return this.mustRun(runId);
+  }
+
+  /** What lookups found for a run (the Research tab). */
+  research(runId: string): ResearchHit[] {
+    const run = this.mustRun(runId);
+    return run.workspace ? readResearch(run.workspace) : [];
+  }
+
+  /**
+   * A person uses (or puts aside) a research result: cite it (its source goes
+   * into the bundle), add it as a name, an address or a fact of the page it was
+   * found for (cited), or dismiss and restore it. Each change to the article
+   * is a revision.
+   */
+  researchAction(runId: string, hitId: string, action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore", opts: { value?: string; key?: string; from?: string; until?: string } = {}): { hit: ResearchHit; changes: string[]; cite?: string } {
+    const run = this.mustRun(runId);
+    if (!run.workspace) throw new Error("the run has no article folder");
+    const hit = readResearch(run.workspace).find((h) => h.id === hitId);
+    if (!hit) throw new Error(`no research result ${hitId}`);
+    if (action === "dismiss" || action === "restore") {
+      const h = updateResearch(run.workspace, hitId, (x) => (x.dismissed = action === "dismiss"));
+      this.bus.emit({ type: "research", runId });
+      return { hit: h, changes: [] };
+    }
+    const subjects = subjectsOf(run);
+    const si = Math.max(0, hit.subject ? subjects.findIndex((x) => x.name.toLowerCase() === hit.subject!.toLowerCase()) : 0);
+    const subject = subjects[si];
+    const d = (hit.item.data ?? {}) as Record<string, unknown>;
+    const h = emptyHydration();
+    h.source = itemSource(hit.item);
+    if (hit.item.cite?.detail) h.sourceDetail = hit.item.cite.detail;
+    const when = { ...(opts.from ? { from: opts.from } : {}), ...(opts.until ? { until: opts.until } : {}) };
+    if (action === "name") {
+      const name = (opts.value ?? String(d.name ?? hit.item.title)).trim();
+      if (!name) throw new Error("no name to add");
+      h.names.push({ name, ...when });
+    } else if (action === "address") {
+      const raw = (opts.value ?? String(d.address ?? "")).trim();
+      if (!raw) throw new Error("this result has no address; give one");
+      h.addresses.push({ raw, ...when });
+    } else if (action === "fact") {
+      if (!opts.key || !opts.value) throw new Error("a fact needs a key and a value");
+      h.facts.push({ key: opts.key, value: opts.value, ...when });
+    }
+    const r = this.hydrate(run, subject, si, h, false, true);
+    const cite = r.sourceKey ? `[cite:${r.sourceKey}${hit.item.cite?.detail ? `|${hit.item.cite.detail}` : ""}]` : undefined;
+    const done = updateResearch(run.workspace, hitId, (x) => {
+      if (r.sourceKey) x.cited = r.sourceKey;
+      if (action !== "cite" && r.changes.length) x.used = unique([...(x.used ?? []), ...r.changes.filter((c) => !c.startsWith("source "))]);
+    });
+    if (r.changes.length) this.snapshotRevision(this.mustRun(runId), `From the Research tab: ${r.changes.join("; ")}`, "human", null);
+    this.bus.emit({ type: "research", runId });
+    return { hit: done, changes: r.changes, ...(cite ? { cite } : {}) };
+  }
+
+  private markHandEdited(runId: string, edited: Record<string, string[]>) {
+    if (!Object.keys(edited).length) return;
+    const meta = this.mustRun(runId).meta ?? {};
+    const hand = { ...meta.handEdited };
+    for (const [page, fields] of Object.entries(edited)) hand[page] = unique([...(hand[page] ?? []), ...fields]);
+    this.setRun(runId, { meta: { ...meta, handEdited: hand } });
   }
 
   /**
@@ -3111,6 +3336,9 @@ function itemLimit(loop: LoopStage, run: Run): number {
 
 /** Where a subject's saved values are kept: its name, lower-cased ("" for the run). */
 const subjectKey = (s: Subject | undefined) => (s ? s.name.trim().toLowerCase() : "");
+/** A variable's values as a list. */
+const listOf = (v: VarValue): string[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]).map(String).filter((x) => x.trim() !== "");
+const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** A short hash of an article body (to tell whether anyone changed what a compose stage wrote). */
 const hashText = (s: string) => Bun.hash(s.trim()).toString(36);
@@ -3143,3 +3371,29 @@ export function newId(): string {
 }
 
 export { formatFindings };
+
+/** A command's output as template values: ${output}; with json, ${json.…}; with lines, ${line.N}; with match, ${match.N}. JSON is tried whatever `parse` says, when the output is JSON. */
+function commandOutputVars(output: string, parse: "text" | "json" | "lines", match?: string): Record<string, VarValue> {
+  const text = output.trim();
+  const ov: Record<string, VarValue> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
+  const lines = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  ov.lines = lines.slice(0, 1000);
+  lines.forEach((line, n) => (ov[`line.${n + 1}`] = line));
+  try {
+    const j = JSON.parse(text) as unknown;
+    Object.assign(ov, flatVars({ json: j }));
+    // A JSON list of strings, or an object's lists, as lists: ${json} / ${json.names}.
+    if (Array.isArray(j)) ov.json = j.filter((x) => typeof x !== "object").map(String);
+    else if (j && typeof j === "object") for (const [k, v] of Object.entries(j as Record<string, unknown>)) if (Array.isArray(v)) ov[`json.${k}`] = v.filter((x) => typeof x !== "object").map(String);
+  } catch {
+    if (parse === "json") ov.json = undefined;
+  }
+  if (match) {
+    try {
+      const all = [...text.matchAll(new RegExp(match, "gm"))];
+      all[0]?.forEach((g, n) => g !== undefined && (ov[`match.${n}`] = g));
+      ov.matches = all.map((m) => m[1] ?? m[0]);
+    } catch {}
+  }
+  return ov;
+}

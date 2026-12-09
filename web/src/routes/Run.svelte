@@ -11,6 +11,7 @@
   import type { ApplyOptions, PageForm } from "$core/edit";
   import Icon from "../components/Icon.svelte";
   import QueuedEditor from "../components/QueuedEditor.svelte";
+  import ResearchPanel from "../components/ResearchPanel.svelte";
   import RecoverPanel, { type RecoverMode } from "../components/RecoverPanel.svelte";
   import type { LiveInfo } from "../components/StageNode.svelte";
   import Timeline from "../components/Timeline.svelte";
@@ -26,8 +27,8 @@
 
   let { id, initialTab }: { id: string; initialTab?: string } = $props();
 
-  type Tab = "conversation" | "article" | "bundle" | "answer" | "agents" | "graph";
-  const TABS: Tab[] = ["conversation", "article", "bundle", "answer", "agents", "graph"];
+  type Tab = "conversation" | "article" | "research" | "bundle" | "answer" | "agents" | "graph";
+  const TABS: Tab[] = ["conversation", "article", "research", "bundle", "answer", "agents", "graph"];
   let d = $state<RunDetail | null>(null);
   let notFound = $state(false);
   const startTab = untrack(() => initialTab);
@@ -428,7 +429,7 @@
           class:idle={!li?.visits && !li?.current}
           onclick={() => {
             focus = sid;
-            setTab(s.type === "agent" || s.type === "command" || s.type === "check" || s.type === "lookup" || s.type === "fill" || s.type === "compose" ? "agents" : "graph");
+            setTab(s.type === "agent" || s.type === "command" || s.type === "check" || s.type === "lookup" || s.type === "fill" || s.type === "compose" || s.type === "vars" ? "agents" : "graph");
           }}
           title="{s.title}: {li?.visits ?? 0} runs{li?.last ? `, last ${li.last}` : ''}"
         >
@@ -446,6 +447,9 @@
         <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Article</button>
       {/if}
       <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision").length}</span></button>
+      {#if !question}
+        <button role="tab" aria-selected={tab === "research"} onclick={() => setTab("research")}>Research</button>
+      {/if}
       {#if !question}
         <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle{#if d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}</button>
       {/if}
@@ -583,6 +587,8 @@
             <p class="small muted">The answer and its sources are in the <a href="/library?q={encodeURIComponent(run.title)}">library</a>, where every later article's agents can find them. <a href="/new?pipeline={encodeURIComponent(run.pipelineId)}">Ask another question</a>.</p>
           {/if}
         </div>
+      {:else if tab === "research"}
+        <ResearchPanel runId={id} onchanged={() => (articleStale = true)} />
       {:else if tab === "bundle"}
         <BundleTab {run} {files} revisions={d.revisions} bind:rev onsaved={load} />
       {/if}

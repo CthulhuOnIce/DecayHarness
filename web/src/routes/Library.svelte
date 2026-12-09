@@ -1,6 +1,7 @@
 <script lang="ts">
   /** The source library (search, read, preload) and the cache (what's kept, for how long, clear it). */
   import { onMount, untrack } from "svelte";
+  import CorpusPanel from "../components/CorpusPanel.svelte";
   import Icon from "../components/Icon.svelte";
   import { type CacheEntry, type CacheStats, type LibraryHit, type LibraryStats, api } from "../lib/api";
   import { ago } from "../lib/format";
@@ -27,7 +28,7 @@
   let entries = $state<CacheEntry[]>([]);
   let ttlSite = $state<number | null>(6);
   let ttlWeb = $state<number | null>(720);
-  let tab = $state<"library" | "preload" | "cache">("library");
+  let tab = $state<"library" | "files" | "preload" | "cache">("library");
 
   async function search() {
     try {
@@ -129,6 +130,7 @@
 
   <div class="tabs" role="tablist">
     <button role="tab" aria-selected={tab === "library"} onclick={() => (tab = "library")}>Sources</button>
+    <button role="tab" aria-selected={tab === "files"} onclick={() => (tab = "files")}>Your files</button>
     <button role="tab" aria-selected={tab === "preload"} onclick={() => (tab = "preload")}>Preload</button>
     <button role="tab" aria-selected={tab === "cache"} onclick={() => (tab = "cache")}>Cache</button>
   </div>
@@ -187,6 +189,8 @@
         {/each}
       </ul>
     {/if}
+  {:else if tab === "files"}
+    <CorpusPanel />
   {:else if tab === "preload"}
     <form class="card card-pad form" onsubmit={preload}>
       <label class="field">

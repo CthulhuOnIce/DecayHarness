@@ -115,6 +115,18 @@ export function fakeWeb() {
       });
     if (h === "archive.org") return json({ response: { numFound: 1, docs: [{ identifier: "polksgarycitydir1925", title: "Polk's Gary City Directory", year: "1925", mediatype: "texts", creator: "R.L. Polk & Co." }] } });
     if (h === "gisdata.in.gov") {
+      // The statewide parcel layers, a year each: no address before 2019, then the range.
+      if (p === "/server/rest/services/Hosted")
+        return json({ services: ["Hosted/Parcels_Boundaries_of_Indiana_2013", "Hosted/Parcel_Boundaries_of_Indiana_2018", "Hosted/Parcel_Boundaries_2019", "Hosted/Parcel_Boundaries_of_Indiana_Current", "Hosted/Parcels_Dissolved", "Hosted/IDNR_Historic_Structures"].map((name) => ({ name, type: "FeatureServer" })) });
+      const layer = /\/Hosted\/(Parcels?_Boundaries(?:_of_Indiana)?_(\d{4}|Current))\/FeatureServer(\/\d+)?(\/query)?$/.exec(p);
+      if (layer) {
+        if (!layer[4]) return json({ layers: [{ id: 3 }] });
+        const year = layer[2]!;
+        const a: Record<string, unknown> = { permanent_identifier: "45-08-03-351-007.000-004", parcel_id: "450803351007000004", assessment_year: year === "Current" ? 2025 : Number(year), class_code_2: "640" };
+        if (year === "2019") Object.assign(a, { prop_add: "765-95 BROADWAY", prop_city: "GARY" });
+        if (year === "Current") Object.assign(a, { prop_add: "791 BROADWAY", prop_city: "GARY", dlgf_prop_class_code: "499" });
+        return json({ features: [{ attributes: a }] });
+      }
       if (p.includes("Indiana_CompositeLocator"))
         return json({
           candidates: /791 Broadway/i.test(sp.get("SingleLine") ?? "")
@@ -154,6 +166,50 @@ export function fakeWeb() {
           },
         ],
       });
+    }
+    if (h === "annotations.allmaps.org")
+      return json({
+        items: [
+          {
+            id: "https://annotations.allmaps.org/maps/aaaa1111bbbb2222",
+            target: { source: { id: "https://iiif.example.org/sanborn/sheet12", width: 4000, height: 5000, partOf: [{ type: "Canvas", partOf: [{ id: "https://iiif.example.org/sanborn/manifest.json", type: "Manifest" }] }], provider: [{ label: { none: ["Library of Congress"] } }] } },
+            body: {
+              features: [
+                { properties: { resourceCoords: [0, 0] }, geometry: { coordinates: [PALACE.lon - 0.002, PALACE.lat + 0.002] } },
+                { properties: { resourceCoords: [4000, 0] }, geometry: { coordinates: [PALACE.lon + 0.002, PALACE.lat + 0.002] } },
+                { properties: { resourceCoords: [0, 5000] }, geometry: { coordinates: [PALACE.lon - 0.002, PALACE.lat - 0.002] } },
+                { properties: { resourceCoords: [4000, 5000] }, geometry: { coordinates: [PALACE.lon + 0.002, PALACE.lat - 0.002] } },
+              ],
+            },
+          },
+          {
+            id: "https://annotations.allmaps.org/maps/ffff",
+            target: { source: { id: "https://iiif.example.org/world", width: 100, height: 100 } },
+            body: { features: [[-170, 80, 0, 0], [170, 80, 100, 0], [-170, -80, 0, 100]].map(([x, y, a, b]) => ({ properties: { resourceCoords: [a, b] }, geometry: { coordinates: [x, y] } })) },
+          },
+        ],
+      });
+    if (h === "iiif.example.org" && p.endsWith("manifest.json"))
+      return json({ label: { en: ["Insurance maps of Gary, Lake County, Indiana. Sheet 12"] }, metadata: [{ label: { en: ["Date"] }, value: { en: ["1925"] } }], homepage: [{ id: "https://www.loc.gov/item/sanborn02383_005/" }], rights: "http://rightsstatements.org/vocab/NoC-US/1.0/" });
+    if (h === "overpass-api.openhistoricalmap.org")
+      return json({
+        elements: [
+          { type: "way", id: 1, center: { lat: PALACE.lat + 0.00003, lon: PALACE.lon }, tags: { amenity: "theatre", building: "yes", name: "Palace Theater", start_date: "1925", end_date: "2009" } },
+          { type: "way", id: 2, center: { lat: PALACE.lat, lon: PALACE.lon + 0.0004 }, tags: { highway: "primary" } },
+          { type: "way", id: 3, center: { lat: PALACE.lat - 0.0003, lon: PALACE.lon }, tags: { building: "yes", end_date: "2013" } },
+        ],
+      });
+    if (h === "newspapers.library.in.gov") {
+      if (sp.get("txq")?.includes("blocked")) return new Response("<html><title>Just a moment...</title></html>", { status: 403 });
+      return new Response(
+        `<html><body><p>Results 1 - 2 of 2 matching articles</p>
+        <div class="result"><a href="/?a=d&amp;d=GPT19250512-01.1.3&amp;e=-------en-20">Palace Theater Opens Tonight</a> <span>Gary Post-Tribune, 12 May 1925</span>
+        <div class="snippet">The new <b>Palace</b> <b>Theater</b> on Broadway opens its doors tonight to the public.</div></div>
+        <div class="result"><a href="/?a=d&amp;d=GPT19721101-01.1.7&amp;e=-------en-20">Palace Closes</a> <div class="snippet">The <b>Palace</b> closed its doors.</div></div>
+        <a href="/?a=d&amp;d=GPT19721101-01.1.7&amp;e=-------en-20">Palace Closes</a>
+        </body></html>`,
+        { headers: { "content-type": "text/html" } },
+      );
     }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;

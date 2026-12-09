@@ -7,7 +7,7 @@
  */
 import { type BundlePage, addressesOf, conditionsOf, factsOf, linksOf, namesOf, pageName } from "./bundle";
 import { tryDate } from "./fuzzydate";
-import { expandTemplate } from "./hydrate";
+import { type VarLookup, expandTemplate } from "./hydrate";
 import { DEFAULT_VOCABULARY, KIND_VERBS, type Vocabulary, lookup } from "./vocabulary";
 
 export const DEFAULT_COMPOSE_TEMPLATE = "${lead} ${lifespan} ${names}\n\n## History\n\n${history}\n\n## Details\n\n${details} ${connections}";
@@ -23,7 +23,7 @@ export interface ComposeOptions {
   provenance?: { from?: string; until?: string };
   /** Markdown with `${part}` placeholders (COMPOSE_PARTS) and any other variables. */
   template?: string;
-  vars?: (name: string) => string | undefined;
+  vars?: VarLookup;
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

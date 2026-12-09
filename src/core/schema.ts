@@ -6,6 +6,7 @@ import { z } from "zod";
 import { PRESERVABLE, SEVERITIES } from "./checks";
 import { SOURCE_CATALOG } from "./lookups";
 import { FILL_FIELDS } from "./hydrate";
+import { VAR_NAME, VarsBlock } from "./vars";
 
 export const STAGE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 export const OUTCOME_ID = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -162,6 +163,8 @@ export const CommandStage = z.object({
   output_limit: z.number().int().positive().default(12000),
   /** Save its output into the article: a fact, a field, rows. */
   save: CommandSave.optional(),
+  /** Set run variables from its output: ${output}, ${json.…}, ${line.N}, ${match.N}. */
+  vars: VarsBlock.optional(),
 });
 
 /** Built-in checks of the bundle: the site's vocabulary, citations, dates, research rules. */
@@ -243,6 +246,19 @@ export const LoopStage = z.object({
   variant: z.string().optional(),
 });
 
+/** Run a stage once per value of a run variable. `search_terms` is short for `{ var: search_terms }`. */
+export const ForEach = z.union([
+  z.string().regex(VAR_NAME).transform((v) => ({ var: v, as: "term", max: 25 })),
+  z.object({
+    var: z.string().regex(VAR_NAME),
+    /** The value's name in templates (default `term`). */
+    as: z.string().regex(VAR_NAME).default("term"),
+    /** At most this many values (default 25). */
+    max: z.number().int().positive().max(200).default(25),
+  }),
+]);
+export type ForEach = z.infer<typeof ForEach>;
+
 /**
  * Looks something up in one of DecayHarness's sources, with no agent: what it
  * finds goes into DOSSIER.md, the conversation and the source library, for
@@ -256,8 +272,24 @@ export const LookupStage = z.object({
   args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
   /** subject: once per subject of the run (several for a group); run: once. */
   each: z.enum(["subject", "run"]).default("subject"),
+  /**
+   * Run once per value of a run variable (`search_terms`), the value as
+   * `${term}` (or `as`). Results found by several values are listed once.
+   */
+  for_each: ForEach.optional(),
   /** Write what it finds into the article (fields, timelines, sources, photographs), not just the dossier. */
   save: LookupSave.optional(),
+  /**
+   * Set run variables from what it found: `${title}` and `${data.…}` are the
+   * best result's, `${all.title}`, `${all.data.…}` every result's (a list).
+   */
+  vars: VarsBlock.optional(),
+  /**
+   * What goes into the conversation: summary (a line; the results go to the
+   * Research tab and DOSSIER.md) or full (the results themselves, for agents
+   * that read the conversation). Default: full when the pipeline has agents.
+   */
+  report: z.enum(["summary", "full"]).optional(),
 });
 
 /**
@@ -273,6 +305,22 @@ export const FillStage = z.object({
   place: z.boolean().default(false),
   /** subject: each subject's page; run: the first page only. */
   each: z.enum(["subject", "run"]).default("subject"),
+});
+
+/**
+ * Sets run variables, with no agent: build lists of names, addresses and
+ * search terms from what earlier stages found, for later stages to use as
+ * ${name} or to run once per value (for_each). Outcomes: done; empty when
+ * `if_empty` names a variable that has no values afterwards; error.
+ */
+export const VarsStage = z.object({
+  type: z.literal("vars"),
+  ...StageBase,
+  set: VarsBlock,
+  /** subject: for each subject (their own values, in a run of several); run: once. */
+  each: z.enum(["subject", "run"]).default("subject"),
+  /** Route `empty` when this variable has no values afterwards (for the first subject). */
+  if_empty: z.string().regex(VAR_NAME).optional(),
 });
 
 /**
@@ -301,7 +349,7 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, ComposeStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, LoopStage, LookupStage, FillStage, VarsStage, ComposeStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
@@ -310,6 +358,7 @@ export type GateStage = z.infer<typeof GateStage>;
 export type LoopStage = z.infer<typeof LoopStage>;
 export type LookupStage = z.infer<typeof LookupStage>;
 export type FillStage = z.infer<typeof FillStage>;
+export type VarsStage = z.infer<typeof VarsStage>;
 export type ComposeStage = z.infer<typeof ComposeStage>;
 export type EndStage = z.infer<typeof EndStage>;
 export type StageType = Stage["type"];
@@ -395,6 +444,8 @@ export function stageOutcomes(stage: Stage): string[] {
       return ["found", "empty", ...UNIVERSAL_OUTCOMES];
     case "fill":
       return ["done", "unchanged", ...UNIVERSAL_OUTCOMES];
+    case "vars":
+      return ["done", ...(stage.if_empty ? ["empty"] : []), ...UNIVERSAL_OUTCOMES];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL_OUTCOMES];
     case "end":

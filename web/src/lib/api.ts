@@ -46,6 +46,60 @@ export interface LibrarySource {
   updated: number;
   uses: number;
 }
+/** A lookup's result kept for a run (the Research tab). */
+export interface ResearchHit {
+  id: string;
+  stages: { id: string; title: string }[];
+  source: string;
+  sourceTitle: string;
+  subject?: string;
+  terms: string[];
+  item: { title: string; date?: string; url?: string; image?: string; license?: string; author?: string; publisher?: string; text?: string; kind?: string; distance?: number; data?: Record<string, unknown>; cite?: { title: string; detail?: string } };
+  score?: number;
+  first: number;
+  last: number;
+  dismissed?: boolean;
+  cited?: string;
+  used?: string[];
+}
+export type RunVars = Record<string, Record<string, string[]>>;
+export interface CorpusMeta {
+  title: string;
+  kind?: string;
+  publisher?: string;
+  published?: string;
+  url?: string;
+  notes?: string;
+  columns?: Partial<Record<"name" | "address" | "year" | "page" | "note" | "kind", string>>;
+  names?: "person" | "business" | "auto";
+  units?: "lines" | "paragraphs";
+}
+export interface CorpusFile {
+  id: string;
+  collection: string;
+  path: string;
+  name: string;
+  type: "table" | "text";
+  size: number;
+  units: number;
+  meta: CorpusMeta;
+  described: boolean;
+  columns?: string[];
+  indexed: number;
+}
+export interface CorpusHit {
+  file: CorpusFile;
+  unit: number;
+  page?: string;
+  year?: string;
+  name?: string;
+  address?: string;
+  text: string;
+  row?: Record<string, string>;
+  score: number;
+  why: string;
+}
+
 export interface LibraryHit {
   source: LibrarySource;
   snippet: string;
@@ -204,6 +258,19 @@ export const api = {
     return call<{ stats: CacheStats[]; entries: CacheEntry[] }>(`/cache?${p}`);
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
+  research: (id: string) => call<{ hits: ResearchHit[] }>(`/runs/${id}/research`),
+  researchAction: (id: string, hit: string, b: { action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }) =>
+    call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
+  vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),
+  setVars: (id: string, scope: string, vars: Record<string, string[] | null>) => call<{ vars: RunVars }>(`/runs/${id}/vars`, { method: "PUT", json: { scope, vars } }),
+  corpus: () => call<{ files: CorpusFile[]; stats: { files: number; units: number; collections: string[] } }>("/corpus"),
+  addCorpusFile: (b: { collection?: string; name: string; content: string; meta?: Partial<CorpusMeta> }) => call<CorpusFile>("/corpus", { method: "POST", json: b }),
+  describeCorpusFile: (id: string, meta: Partial<CorpusMeta>) => call<CorpusFile>(`/corpus/${encodeURIComponent(id)}`, { method: "PUT", json: meta }),
+  removeCorpusFile: (id: string) => call<{ removed: boolean }>(`/corpus/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  searchCorpus: (q: { q: string; collection?: string; match?: string; from?: number; to?: number; min_score?: number }) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
+    return call<{ hits: CorpusHit[] }>(`/corpus/search?${p}`);
+  },
   models: (refresh = false) => call<ModelCatalog>(`/models${refresh ? "?refresh=1" : ""}`),
   sources: () => call<SourceStatus[]>("/sources"),
   lookup: (b: { source: string; runId?: string; save?: boolean } & Record<string, unknown>) => call<LookupResult>("/lookup", { method: "POST", json: b }),

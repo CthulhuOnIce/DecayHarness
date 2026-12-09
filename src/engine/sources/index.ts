@@ -5,6 +5,9 @@ import { commons, flickr, streetview } from "./photos";
 import { geocode, garyHeritage, lakeCountyParcels, shaard } from "./records";
 import { internetArchive, locNewspapers, wikidata, wikipedia } from "./texts";
 import { loc, sanborn } from "./loc";
+import { corpusSource } from "./corpus";
+import { allmaps, hoosierChronicles, indianaParcelHistory, openHistoricalMap } from "./history";
+export { useCorpus } from "./corpus";
 import type { LookupItem, SourceImpl } from "./types";
 import { clip } from "./util";
 
@@ -26,6 +29,11 @@ export const SOURCE_IMPLS: Record<string, SourceImpl> = {
   gary_heritage_survey: garyHeritage,
   lake_county_parcels: lakeCountyParcels,
   geocode,
+  allmaps,
+  openhistoricalmap: openHistoricalMap,
+  indiana_parcel_history: indianaParcelHistory,
+  hoosier_chronicles: hoosierChronicles,
+  corpus: corpusSource,
 };
 
 // Every catalog entry has code, and the other way round.

@@ -310,6 +310,23 @@ export function createApp(engine: Engine, opts: AppOptions) {
     return c.json({ changed: res.changed, notes: res.notes, run: res.run });
   });
 
+  // Run variables (vars stages, a stage's `vars`), and setting them by hand.
+  api.get("/runs/:id/vars", (c) => c.json({ vars: engine.runVariables(c.req.param("id")) }));
+  api.put("/runs/:id/vars", async (c) => {
+    const b = await c.req.json<{ scope?: string; vars?: Record<string, string[] | string | null> }>();
+    const vals: Record<string, string[] | null> = {};
+    for (const [k, v] of Object.entries(b.vars ?? {})) vals[k] = v === null ? null : Array.isArray(v) ? v.map(String) : String(v).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    return c.json({ vars: engine.setRunVariables(c.req.param("id"), b.scope ?? "", vals) });
+  });
+
+  // The Research tab: what lookups found, and using it.
+  api.get("/runs/:id/research", (c) => c.json({ hits: engine.research(c.req.param("id")) }));
+  api.post("/runs/:id/research/:hit", async (c) => {
+    const b = await c.req.json<{ action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }>();
+    if (!["cite", "name", "address", "fact", "dismiss", "restore"].includes(b.action)) return c.json({ error: "action is cite, name, address, fact, dismiss or restore" }, 400);
+    return c.json(engine.researchAction(c.req.param("id"), c.req.param("hit"), b.action, b));
+  });
+
   api.put("/runs/:id/article", async (c) => {
     const b = await c.req.json<{ bundle?: string; images?: string; note?: string }>();
     return c.json(engine.saveArticle(c.req.param("id"), b, b.note));
@@ -549,6 +566,23 @@ export function createApp(engine: Engine, opts: AppOptions) {
   );
 
   // the source library ------------------------------------------------------
+  // Your own files (CSV and text) for the corpus source.
+  api.get("/corpus", (c) => c.json({ files: engine.corpus.list(), stats: engine.corpus.stats() }));
+  api.post("/corpus", async (c) => {
+    const b = await c.req.json<{ collection?: string; name?: string; content?: string; meta?: Record<string, unknown> }>();
+    if (!b.name || typeof b.content !== "string") return c.json({ error: "give name and content" }, 400);
+    return c.json(engine.corpus.add({ collection: b.collection, name: b.name, content: b.content, meta: b.meta as never }));
+  });
+  api.put("/corpus/:id", async (c) => c.json(engine.corpus.describe(c.req.param("id"), await c.req.json())));
+  api.delete("/corpus/:id", (c) => c.json({ removed: engine.corpus.remove(c.req.param("id")) }));
+  api.get("/corpus/search", (c) => {
+    const q = c.req.query();
+    const num = (v?: string) => (v && Number.isFinite(Number(v)) ? Number(v) : undefined);
+    return c.json({
+      hits: engine.corpus.search({ q: q.q ?? "", collection: q.collection, file: q.file, match: (q.match as "auto") || undefined, from: num(q.from), to: num(q.to), limit: num(q.limit), minScore: num(q.min_score) }),
+    });
+  });
+
   api.get("/library", (c) => {
     const q = c.req.query();
     return c.json({ hits: engine.library.search(q.q ?? "", { limit: Number(q.limit) || 50, kind: q.kind || undefined, origin: (q.origin || undefined) as SourceOrigin | undefined }), stats: engine.library.stats() });

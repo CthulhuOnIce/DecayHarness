@@ -34,6 +34,11 @@ export interface LookupItem {
   /** Metres from the place, when it has a location. */
   distance?: number;
   data?: Record<string, unknown>;
+  /**
+   * What to cite when it isn't the result itself: a transcription cites the
+   * document it was made from, with where in it (`p. 214`).
+   */
+  cite?: { title: string; kind?: string; url?: string; publisher?: string; published?: string; notes?: string; detail?: string };
 }
 
 export interface SourceResult {

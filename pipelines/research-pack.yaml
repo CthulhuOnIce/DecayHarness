@@ -1,0 +1,124 @@
+# DecayShark-style research with no AI: build the names and addresses a
+# subject went by (first last and last first, initials, the directory's
+# "Bway" and "av"), search every source and your own files (Library › Your
+# files: city directories, transcriptions, CSVs) once per term, and gather
+# what turns up in the run's Research tab, a result once however many terms
+# found it. Nothing is written into the article: you cite what's right from
+# the Research tab (Cite, + Name, + Address, + Fact), each a revision of
+# yours. The conversation gets a line per stage.
+#
+# The variables (names, addresses, search_terms…) are in the Research tab
+# too, where you can change them and re-run a stage.
+name: Research pack (no AI)
+description: Searches every source and your own files for each name and address the subject went by; results wait in the Research tab for you.
+
+limits: { max_steps: 40, steps_per_subject: 16 }
+
+stages:
+  terms:
+    type: vars
+    title: Names and addresses
+    set:
+      names: "${subject.name:variants}"
+      addresses: "${subject.address:address_variants}"
+    on: { done: parcels, error: parcels }
+
+  parcels:
+    type: lookup
+    title: Parcel history (IGIO, by year)
+    source: indiana_parcel_history
+    report: summary
+    vars:
+      addresses: { add: "${all.address:address_variants}", max: 12 }
+    on: { found: survey, empty: survey, error: survey }
+
+  survey:
+    type: lookup
+    title: Historic structures survey
+    source: shaard
+    report: summary
+    vars:
+      names: { add: "${best.title:bare}", max: 12 }
+    on: { found: search_terms, empty: search_terms, error: search_terms }
+
+  search_terms:
+    type: vars
+    title: Search terms
+    set:
+      search_terms:
+        set: ["${names:quote}", "${addresses:quote}"]
+        max: 25
+      directory_terms:
+        set: ["${names:last_first}", "${addresses:directory}"]
+        max: 25
+    if_empty: search_terms
+    on: { done: files, empty: maps, error: maps }
+
+  files:
+    type: lookup
+    title: Your files
+    source: corpus
+    for_each: directory_terms
+    args: { q: "${term}" }
+    report: summary
+    on: { found: chronicles, empty: chronicles, error: chronicles }
+
+  chronicles:
+    type: lookup
+    title: Hoosier State Chronicles
+    source: hoosier_chronicles
+    for_each: { var: search_terms, max: 12 }
+    args: { q: "${term}" }
+    report: summary
+    on: { found: newspapers, empty: newspapers, error: newspapers }
+
+  newspapers:
+    type: lookup
+    title: Chronicling America
+    source: loc_newspapers
+    for_each: { var: search_terms, max: 12 }
+    args: { q: "${term}", state: Indiana }
+    report: summary
+    on: { found: archive, empty: archive, error: archive }
+
+  archive:
+    type: lookup
+    title: Internet Archive
+    source: internet_archive
+    for_each: { var: search_terms, max: 8 }
+    args: { q: "${term} ${region.city}" }
+    report: summary
+    on: { found: maps, empty: maps, error: maps }
+
+  maps:
+    type: lookup
+    title: Historic maps (Allmaps)
+    source: allmaps
+    report: summary
+    on: { found: ohm, empty: ohm, error: ohm }
+
+  ohm:
+    type: lookup
+    title: OpenHistoricalMap
+    source: openhistoricalmap
+    report: summary
+    on: { found: aerials, empty: aerials, error: aerials }
+
+  aerials:
+    type: lookup
+    title: Aerial photos
+    source: indiana_aerials
+    report: summary
+    on: { found: review, empty: review, error: review }
+
+  review:
+    type: gate
+    title: Go through the Research tab
+    prompt: |
+      Everything the lookups found is in the Research tab, grouped by source,
+      with the terms that found it. Cite or add what is about this subject
+      and dismiss the rest, then approve. Nothing was written into the
+      article for you.
+    on: { pass: done, fail: done }
+
+  done: { type: end, title: Researched, status: success }

@@ -239,6 +239,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
 | **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
+| **Research pack (no AI)** (`research-pack`) | the subject's names and addresses as variables (every printed form) → parcel history by year and the survey add more → search terms → your files, Hoosier State Chronicles, Chronicling America and the Internet Archive, once per term → Allmaps, OpenHistoricalMap, aerials → *Go through the Research tab*. Writes nothing into the article |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
 When the agents can't get an article past the check or the review within the
@@ -358,6 +359,11 @@ each):
 | SHAARD (`shaard`) | Indiana Historic Sites and Structures Survey entries near the place or by name, with their rating (including *Demolished*) | a place or words, in Indiana |
 | Gary Black Heritage survey (`gary_heritage_survey`) | Indiana Landmarks' survey: names, construction and demolition dates, descriptions, histories and their sources | a place or words, in Gary |
 | Lake County parcels (`lake_county_parcels`) | the parcel: number, property class, legal description (subdivision and block), assessor and recorder links; owners only if asked | a place, in Lake County |
+| Historic maps (`allmaps`) | georeferenced historic maps over the place (Allmaps, any IIIF collection: the Library of Congress, university map libraries), smallest first, each with a crop of the map at the place and a viewer link | a place |
+| OpenHistoricalMap (`openhistoricalmap`) | mapped features at the place with their `start_date`/`end_date`: former names, buildings that are gone (a building with an end date is saved as demolished, *probable*) | a place |
+| Indiana parcel history (`indiana_parcel_history`) | the statewide parcel layer (IGIO) for every year published (2015 on), at the place: the address, parcel and class each year, and when the address changed | a place, in Indiana |
+| Hoosier State Chronicles (`hoosier_chronicles`) | Indiana's digitized newspapers (Veridian) matching words, with the page and snippet (`paper` narrows it). The site sits behind Cloudflare, which refuses some networks; the lookup then says so | words |
+| Your files (`corpus`) | your own CSVs and text files (Library › Your files): city directories, transcriptions, OCR. Matched by name and address in whatever form they're printed; a result cites the document the file describes, with its page | words |
 | Geocoder (`geocode`) | where an address is: Indiana's statewide geocoder, then the US Census | an address |
 
 A lookup gets its place from the subject: its page's footprint, the run's
@@ -389,6 +395,31 @@ list was looked for and isn't published anywhere queryable.
 once (`"source": "aerial, shaard"` or `"sources": [...]`), and with no source
 (or `"list"`) answers with every source and what it needs. Agents are given
 the ids in their instructions too.
+
+### Your files
+
+Library › *Your files* takes CSV, TSV and text files, or drop them into
+`<data>/corpus/<collection>/` (they're indexed when next searched). Describe
+each once, in the UI or a sidecar beside it (`polk-1925.csv.source.yaml`):
+
+```yaml
+title: Polk's Gary City Directory, 1925
+kind: directory
+publisher: R. L. Polk & Co.
+published: "1925"
+columns: { name: Name, address: Address, page: Page }   # guessed when left out
+names: person            # person | business | auto: how names are printed
+```
+
+A table's columns are guessed from their headings (Name, Address, Year, Page,
+Note). A text file is split into lines (a directory) or paragraphs (prose),
+and lines like `--- p. 213 ---`, `[Page 213]` or a form feed mark its pages.
+Searches match names and addresses the way records print them: "John A.
+Smith" finds `Smith Jno A` (and `Smith J A clk`, scored lower), "404 W 5th
+Avenue" finds `404 W 5th av` and `404-18 W Fifth`, "Palace Theater" finds
+`Palace Theatre`. Each hit has a score (`min_score`, default 0.6) and says
+why it matched. The rows themselves never go into the source library or the
+bundle: citing one cites the document, `p. 214` as the row's detail.
 
 The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
 MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
@@ -475,6 +506,81 @@ link type's label, every sentence cited with its row's source. Headings with
 nothing under them are dropped. It's a skeleton: correct as far as the
 details go, for a person or a later writer to build on.
 
+## Variables
+
+A run keeps variables: named lists of values its stages build up and later
+stages use. They live with the run (the Research tab shows them, and they
+can be changed there), never in the article.
+
+```yaml
+  terms:
+    type: vars                  # no agent; outcomes done (and empty, with if_empty)
+    set:
+      names: "${subject.name:variants}"              # every printed form
+      addresses: "${subject.address:address_variants}"
+      search_terms:
+        set: ["${names:quote}", "${addresses:quote}"]
+        max: 25                 # also add, remove, clear, sort, unique (default true)
+      directory_terms: ["${names:last_first}", "${addresses:directory}"]
+    if_empty: search_terms      # route `empty` when it has no values
+    on: { done: files, empty: maps }
+
+  survey:
+    type: lookup
+    source: shaard
+    vars:                       # after a lookup: ${best.…}, ${all.…} (every result's), ${count}
+      names: { add: "${best.title:bare}" }
+
+  files:
+    type: lookup
+    source: corpus
+    for_each: directory_terms   # once per value, as ${term}: { var: …, as: term, max: 25 }
+    args: { q: "${term}" }
+    report: summary             # the conversation gets a line; the results go to the Research tab
+
+  measure:
+    type: command
+    run: python years.py ${bundle}     # DECAY_VARS has every variable, as JSON
+    vars: { years: "${json.years}" }  # ${output}, ${lines}, ${line.N}, ${json.…}, ${match.N}, ${matches}
+```
+
+A template that is a single list-valued placeholder gives every value; in
+text, the values are joined with "; ". A fill field that is a list makes one
+row per value (`names: ["${names}"]`). Filters follow a colon and chain
+(`${names:variants:quote}`):
+
+| Filter | |
+|---|---|
+| `variants` | every likely printed form, by what the value looks like (a person, a business or an address) |
+| `person_variants`, `business_variants`, `address_variants` | the same for one kind: name orders and initials; The/Inc, theater/theatre, &/and, possessives; W/West, 5th/Fifth, Avenue/Ave/av, Broadway/Bway |
+| `first_last`, `last_first`, `last_comma`, `initials`, `surname`, `given` | John A. Smith, Smith John A, Smith, John A., J. A. Smith, Smith, John A (people only; other values pass through). `Jno`, `Wm`, `Chas` are read as John, William, Charles |
+| `directory` | how a city directory prints it: Smith Jno A; 512 Bway; 404 W 5th av |
+| `bare`, `street`, `house`, `expand` | a business without The/Inc; an address's street; its number; a range (404-18) as each address in it |
+| `quote`, `lower`, `upper`, `title`, `first`, `last`, `unique`, `count`, `year` | |
+
+Run variables are scoped per subject in a run of several. An agent stage's
+prompt can use them as `${name}`; commands get them the same way and all of
+them as JSON in `DECAY_VARS`.
+
+## The Research tab
+
+Lookups put every result in the run's Research tab, once each however many
+search terms (and stages) found it, with the terms, the score and the source.
+Nothing there is in the article until a person uses it:
+
+- **Cite** adds the result's source to the bundle (the document, for your
+  files) and copies its `[cite:…]`.
+- **+ Name**, **+ Address**, **+ Fact** add it to the page, cited, as a
+  revision of yours.
+- **Dismiss** hides one that isn't about the subject (and **Restore**).
+
+In a pipeline with no agent stages a lookup writes one line to the
+conversation ("4 results for 6 values of `search_terms`… The results are in
+the Research tab and DOSSIER.md"); with agents, every result, as before
+(`report: summary | full` sets it). Fields a person edited by hand (summary,
+status, a fact) are never overwritten by a `save`, a fill or a Research action,
+`overwrite: true` or not.
+
 ## DecayHarness as an MCP server
 
 For Claude Desktop, Claude Code or another agent: `POST /mcp` speaks MCP
@@ -501,6 +607,8 @@ claude mcp add decayharness -- bun /path/to/DecayHarness/src/cli.ts mcp    # Cla
 | `check_bundle`, `export_bundle` | check any bundle; finished articles as one import bundle |
 | `search_sources`, `read_source`, `add_sources`, `remove_source`, `library_stats`, `fetch_page` | the source library |
 | `list_sources`, `lookup` | the sources DecayHarness queries itself (for a run, its subject and place, and its dossier) |
+| `run_vars`, `research` | a run's variables (read and set) and its Research tab (list, cite, add as name/address/fact, dismiss) |
+| `corpus_files`, `add_corpus_file` | your files: list, search, add a CSV or text file with what document it is |
 | `cache_stats`, `clear_cache`, `set_cache_ttl` | the cache |
 | `search_site`, `read_site_page`, `nearby` | the Decaynet site, read-only |
 
@@ -520,7 +628,7 @@ The exact wording is in `src/engine/prompts.ts`.
 | `decay_plan`, `decay_answer`, `decay_brief`, `decay_ask`, `decay_log` | as in Gauntlet |
 | `decay_check` | the pipeline's checks on the files as they are |
 | `decay_sources`, `decay_source`, `decay_fetch` | the source library and the cache |
-| `decay_lookup` | DecayHarness's own sources: aerial photos, Street View, photographs, newspapers, Wikipedia, Wikidata, surveys, parcels |
+| `decay_lookup` | DecayHarness's own sources: aerial photos, Street View, photographs, newspapers, historic maps, Wikipedia, Wikidata, surveys, parcels and their history, your files |
 | `decay_vocabulary` | the site's ids, verbs, link-type kinds and fact units |
 | `decay_search`, `decay_page`, `decay_nearby` | the Decaynet site, read-only |
 
@@ -554,6 +662,9 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
 `GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`,
+`GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research`,
+`POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
+`GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 

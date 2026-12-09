@@ -3,6 +3,7 @@
   import { INCLUDE, STAGE_ID } from "$core/schema";
   import { COMMON_PARAMS, SOURCE_CATALOG, sourceInfo } from "$core/lookups";
   import { type GPipeline, type GStage, loopBodyOf, outcomeColor, primary } from "../lib/graph-model";
+  import { textToVars, varsToText } from "../lib/vars-text";
   import FillEditor from "./FillEditor.svelte";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
@@ -60,6 +61,14 @@
     onfield("save", next);
   }
 
+  /** A vars block's text, and what's wrong with it. */
+  let varsErrors = $state<Record<string, string[]>>({});
+  function setVarsField(field: string, text: string) {
+    const { block, errors } = textToVars(text);
+    varsErrors = { ...varsErrors, [field]: errors };
+    onfield(field, Object.keys(block).length ? block : field === "set" ? {} : undefined);
+  }
+
   function setType(t: string) {
     onfield("type", t);
     if (t !== "agent") {
@@ -70,9 +79,15 @@
     if (t === "command" && !r.run) onfield("run", "python validate.py ${bundle}");
     if (t !== "check") for (const f of ["rules", "fail_on"]) if (f in r) onfield(f, undefined);
     if (t !== "lookup") for (const f of ["source", "args"]) if (f in r) onfield(f, undefined);
-    if (t !== "lookup" && t !== "fill" && t !== "compose" && "each" in r) onfield("each", undefined);
+    if (t !== "lookup" && t !== "fill" && t !== "compose" && t !== "vars" && "each" in r) onfield("each", undefined);
+    if (t !== "lookup") for (const f of ["for_each", "report"]) if (f in r) onfield(f, undefined);
+    if (t !== "lookup" && t !== "command" && t !== "vars" && "vars" in r) onfield("vars", undefined);
+    if (t !== "vars" && "if_empty" in r) onfield("if_empty", undefined);
+    if (t !== stage.type && (t === "vars" || stage.type === "vars") && "set" in r) onfield("set", undefined);
+    if (t === "vars") onfield("set", { names: "${subject.name:variants}", search_terms: "${names}" });
     if (t !== "lookup" && t !== "command" && "save" in r) onfield("save", undefined);
-    if (t !== "fill") for (const f of ["set", "names", "conditions", "addresses", "facts", "links", "tags", "place"]) if (f in r) onfield(f, undefined);
+    if (t !== "fill" && t !== "vars") for (const f of ["set"]) if (f in r) onfield(f, undefined);
+    if (t !== "fill") for (const f of ["names", "conditions", "addresses", "facts", "links", "tags", "place"]) if (f in r) onfield(f, undefined);
     if (t !== "fill" && t !== "compose" && "overwrite" in r) onfield("overwrite", undefined);
     if (t !== "compose") for (const f of ["template", "summary"]) if (f in r) onfield(f, undefined);
     if (t !== "compose" && t !== "end" && "status" in r) onfield("status", undefined);
@@ -118,6 +133,7 @@
         <option value="lookup">Lookup (no agent)</option>
         <option value="fill">Fill in details (no agent)</option>
         <option value="compose">Compose skeleton (no agent)</option>
+        <option value="vars">Set variables (no agent)</option>
         <option value="command">Command</option>
         <option value="gate">Human gate</option>
         <option value="loop">Loop (one item at a time)</option>
@@ -309,6 +325,7 @@
       </div>
       <FillEditor spec={save} set={setSave} vars={save.parse === "json" ? "${output}, ${json.…}" : save.parse === "lines" ? "${output}, ${line.N}" : "${output}"} />
     {/if}
+    {@render varsField("vars", "Variables from its output", "${output}, ${lines}, ${line.N}, ${json.…}, ${match.N}, ${matches}: years = ${json.years}")}
   {:else if stage.type === "lookup"}
     {@const info = sourceInfo(String(r.source ?? ""))}
     {@const args = (r.args ?? {}) as Record<string, unknown>}
@@ -323,6 +340,19 @@
         <select value={r.each ?? "subject"} onchange={(e) => onfield("each", e.currentTarget.value === "subject" ? undefined : e.currentTarget.value)}>
           <option value="subject">Each subject of the run</option>
           <option value="run">The run, once</option>
+        </select>
+      </label>
+      <label class="field">Once per value of <span class="hint">a variable: each value is ${"{term}"}</span>
+        <input type="text" class="code" value={typeof r.for_each === "string" ? r.for_each : (r.for_each?.var ?? "")} placeholder="search_terms" onchange={(e) => {
+          const v = e.currentTarget.value.trim();
+          onfield("for_each", !v ? undefined : typeof r.for_each === "object" && r.for_each ? { ...r.for_each, var: v } : v);
+        }} />
+      </label>
+      <label class="field">In the conversation
+        <select value={r.report ?? ""} onchange={(e) => onfield("report", e.currentTarget.value || undefined)}>
+          <option value="">A line when the pipeline has no agents; else every result</option>
+          <option value="summary">A line (results in the Research tab)</option>
+          <option value="full">Every result</option>
         </select>
       </label>
     </div>
@@ -383,6 +413,24 @@
       <FillEditor spec={save} set={setSave} vars={"${title}, ${date}, ${year}, ${url}, ${text}, ${data.…}"} />
       <span class="hint small">"About the subject": a result that names it, is at its address, or is the nearest within the distance and isn't named as something else. Nothing about it, nothing written.</span>
     {/if}
+    {@render varsField("vars", "Variables from what it found", "${best.title}, ${all.title}, ${all.data.owner}, ${count}: names += ${all.data.name}")}
+  {:else if stage.type === "vars"}
+    <p class="small muted loop-help">
+      Sets run variables, with no agent: lists of names, addresses and search terms that later stages read as ${"{name}"}, or run once per value of (a lookup's <i>Once per value of</i>).
+      They're kept with the run and shown in its Research tab, never written into the article. Routes: <b>done</b>{#if r.if_empty}, <b>empty</b>{/if}, <b>error</b>.
+    </p>
+    <div class="grid2">
+      <label class="field">For
+        <select value={r.each ?? "subject"} onchange={(e) => onfield("each", e.currentTarget.value === "subject" ? undefined : e.currentTarget.value)}>
+          <option value="subject">Each subject (their own values)</option>
+          <option value="run">The run, once</option>
+        </select>
+      </label>
+      <label class="field">Route <b>empty</b> when this has no values
+        <input type="text" class="code" value={r.if_empty ?? ""} placeholder="search_terms" onchange={(e) => onfield("if_empty", e.currentTarget.value.trim() || undefined)} />
+      </label>
+    </div>
+    {@render varsField("set", "Variables", "${subject.name}, ${subject.address}, ${page.names}, ${page.addresses}, a lookup's saved ${stage.all.title}…")}
   {:else if stage.type === "fill"}
     <p class="small muted loop-help">Fills page details in with no agent: fields, timelines and tags from templates, using what earlier stages found. Routes: <b>done</b> (it changed something), <b>unchanged</b>, <b>error</b>.</p>
     <div class="grid2">
@@ -635,6 +683,15 @@
     <button class="btn sm danger" onclick={onremove}><Icon name="trash" size={14} /> Delete stage</button>
   </div>
 </div>
+
+{#snippet varsField(field: string, label: string, vars: string)}
+  <label class="field">
+    {label} <span class="hint">one a line: name = value, name += value, name -= value, name: sort, max N</span>
+    <textarea class="code" rows={field === "set" ? 6 : 3} value={varsToText(r[field])} placeholder={"names = ${subject.name:person_variants}\nnames += ${page.names}\nsearch_terms = ${names:last_first}\nsearch_terms += ${names:first_last}"} onchange={(e) => setVarsField(field, e.currentTarget.value)}></textarea>
+    {#each varsErrors[field] ?? [] as err}<span class="hint err">{err}</span>{/each}
+    <span class="hint">Values: {vars}. Filters after a colon: ${"{name:variants}"}, :last_first, :first_last, :initials, :surname, :directory, :address_variants, :street, :quote, :unique…</span>
+  </label>
+{/snippet}
 
 <style>
   .form {

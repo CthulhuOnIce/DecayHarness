@@ -112,6 +112,39 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
       ["run"],
     ),
   },
+  {
+    name: "run_vars",
+    description:
+      "A run's variables (what its vars stages and stages' `vars` built: names, addresses, search terms…), and setting them by hand. " +
+      "Give `set` to change them: a list of values per variable, null to remove one. Later stages see the change (`${name}`, for_each).",
+    inputSchema: obj(
+      {
+        run: S("Run id"),
+        scope: S("'' for the run (default); a subject's name in a run of several subjects"),
+        set: { type: "object", description: "Variable → list of values (or null to remove it)", additionalProperties: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] } },
+      },
+      ["run"],
+    ),
+  },
+  {
+    name: "research",
+    description:
+      "What a run's lookups found (its Research tab): every result once, with the stages and search terms that found it. " +
+      "With `hit` and `action`, use one: cite (its source goes into the bundle; answers with the [cite:…] to use), name / address / fact (added to the page, cited), dismiss, restore.",
+    inputSchema: obj(
+      {
+        run: S("Run id"),
+        hit: S("A result's id (from the list)"),
+        action: { type: "string", enum: ["cite", "name", "address", "fact", "dismiss", "restore"] },
+        value: S("The name, address or fact value (default: what the result says)"),
+        key: S("A fact's key"),
+        from: S("When it applies from"),
+        until: S("When it applies until"),
+        include_dismissed: B("List dismissed results too"),
+      },
+      ["run"],
+    ),
+  },
   { name: "batch_status", description: "A batch: every article's status and check, and what the export would hold.", inputSchema: obj({ batch: S("Batch id") }, ["batch"]), annotations: RO },
   { name: "list_batches", description: "Batches, newest first, with counts by status.", inputSchema: obj({}), annotations: RO },
   {
@@ -186,6 +219,34 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
     annotations: RO,
   },
   { name: "read_source", description: "A library source's details and saved text, 8,000 characters at a time.", inputSchema: obj({ id: S("Source id"), offset: N("Where to start") }, ["id"]), annotations: RO },
+  {
+    name: "corpus_files",
+    description: "Your own files the `corpus` source searches (CSV and text, in collections), with what each was made from and how many rows or lines it has.",
+    inputSchema: obj({}),
+    annotations: RO,
+  },
+  {
+    name: "add_corpus_file",
+    description:
+      "Add a file to the corpus (or replace one of the same name): a CSV of a directory or census transcription, or text (OCR, notes). " +
+      "Say what document it was made from (title, kind, published, url): results cite that document, with the page, never the file. " +
+      "CSV columns are guessed from the header (Name, Address, Year, Page, Note); give `columns` to say otherwise.",
+    inputSchema: obj(
+      {
+        name: S("File name (e.g. polk-1925-broadway.csv)"),
+        content: S("The file's text"),
+        collection: S("A collection (folder) to put it in, e.g. directories (default files)"),
+        title: S("The document it transcribes, e.g. Polk's Gary City Directory 1925"),
+        kind: S("Its source kind: directory, census, newspaper, public_record…"),
+        published: S("When the document was published (a year)"),
+        url: S("Where the document is (a scan)"),
+        publisher: S("Its publisher"),
+        names: { type: "string", enum: ["person", "business", "auto"], description: "What its names are (default auto)" },
+        columns: { type: "object", description: "Column roles: { name, address, year, page, note } → header names", additionalProperties: { type: "string" } },
+      },
+      ["name", "content", "title"],
+    ),
+  },
   {
     name: "add_sources",
     description:
@@ -376,6 +437,20 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         const r = await engine.checkRun(res.run, engine.rulesFor(pipelineOf(res.run)), f);
         return [`Changed ${res.changed.join(", ")}; saved as revision ${engine.store.revision(res.run.id)?.n}.`, ...res.notes, "", formatReport(r, { max: 20 })].join("\n");
       }
+      case "run_vars": {
+        const id = run(a.run).id;
+        if (a.set && typeof a.set === "object") engine.setRunVariables(id, str(a.scope) ?? "", a.set as Record<string, string[] | null>, "mcp");
+        return j(engine.runVariables(id));
+      }
+      case "research": {
+        const id = run(a.run).id;
+        if (a.hit && a.action) {
+          const r = engine.researchAction(id, str(a.hit)!, a.action as "cite", { value: str(a.value) || undefined, key: str(a.key) || undefined, from: str(a.from) || undefined, until: str(a.until) || undefined });
+          return [r.changes.length ? `Changed: ${r.changes.join("; ")}.` : "Nothing new in the article.", r.cite ? `Cite it as ${r.cite}.` : ""].filter(Boolean).join(" ");
+        }
+        const hits = engine.research(id).filter((h) => a.include_dismissed || !h.dismissed);
+        return j(hits.map((h) => ({ id: h.id, source: h.source, subject: h.subject, terms: h.terms, title: h.item.title, date: h.item.date, url: h.item.url, text: h.item.text?.slice(0, 400), score: h.score, cited: h.cited, used: h.used, dismissed: h.dismissed })));
+      }
       case "list_batches":
         return j(
           engine.store.listBatches().map((b) => {
@@ -478,6 +553,13 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       }
       case "read_source":
         return engine.readSourceTool(str(a.id), Number(a.offset) || 0);
+      case "corpus_files":
+        return j({ ...engine.corpus.stats(), files: engine.corpus.list().map((f) => ({ id: f.id, collection: f.collection, path: f.path, type: f.type, units: f.units, described: f.described, meta: f.meta, columns: f.columns })) });
+      case "add_corpus_file": {
+        const meta = Object.fromEntries(["title", "kind", "published", "url", "publisher", "names", "columns"].filter((k) => a[k] !== undefined && a[k] !== "").map((k) => [k, a[k]]));
+        const f = engine.corpus.add({ collection: str(a.collection) || undefined, name: str(a.name)!, content: String(a.content ?? ""), meta: meta as never });
+        return `Added ${f.path}: ${f.units} ${f.type === "table" ? "rows" : "lines or paragraphs"}${f.meta.columns ? `, columns ${JSON.stringify(f.meta.columns)}` : ""}. Search it with lookup (source "corpus").`;
+      }
       case "add_sources": {
         const tags = list(a.tags);
         const added = await engine.preload([...list(a.urls), ...((Array.isArray(a.sources) ? a.sources : []) as never[])], tags);

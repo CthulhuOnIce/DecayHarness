@@ -43,6 +43,10 @@ export function sameAddress(candidate: string, address: string): boolean {
 
 /** A result as a bundle source. */
 export function itemSource(item: FormattedItem): BundleSource {
+  if (item.cite) {
+    const { detail: _, ...c } = item.cite;
+    return { key: c.title, ...c, kind: c.kind ?? item.kind ?? "other" };
+  }
   const notes = [item.license, item.text ? clip(item.text.replace(/\s+/g, " "), 300) : ""].filter(Boolean).join(". ");
   return {
     key: item.title,
@@ -56,10 +60,23 @@ export function itemSource(item: FormattedItem): BundleSource {
   };
 }
 
+/** Every result's values as lists, for vars: ${all.title}, ${all.data.address}, ${all.date}… */
+export function allItemVars(items: FormattedItem[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const it of items) {
+    for (const [k, v] of Object.entries(itemVars(it))) {
+      if (/\.\d+(\.|$)/.test(k)) continue;
+      const key = `all.${k}`;
+      (out[key] ??= []).push(v);
+    }
+  }
+  return out;
+}
+
 /** A result's template variables: title, date, year, url, image, text, author, publisher, license, kind, distance, data.*. */
 export function itemVars(item: FormattedItem): Record<string, string> {
-  const { data, libraryId: _, ...rest } = item;
-  return { ...flatVars({ ...rest, year: /\d{4}/.exec(item.date ?? "")?.[0], data: data ?? {} }) };
+  const { data, libraryId: _, cite, ...rest } = item;
+  return { ...flatVars({ ...rest, year: /\d{4}/.exec(item.date ?? "")?.[0], data: data ?? {}, ...(cite ? { cite } : {}) }) };
 }
 
 /** "1930-01-01" from an epoch is most likely a year. */
@@ -128,6 +145,18 @@ export function autoHydration(sourceId: string, item: FormattedItem, kind: strin
     case "shaard": {
       if (d.name) h.names.push({ name: titleCase(String(d.name)), type: "historic" });
       if (/demolish/i.test(String(d.rating ?? ""))) h.conditions.push({ status: "demolished", note: "Rated Demolished in the Indiana Historic Sites and Structures Survey." });
+      break;
+    }
+    case "indiana_parcel_history": {
+      if (d.address && place) h.addresses.push({ raw: titleCase(String(d.address)), note: `In Indiana's statewide parcel layer for ${d.harvest}.` });
+      fact("parcel_number", d.parcel);
+      break;
+    }
+    case "openhistoricalmap": {
+      const name = first(d.name) ?? first(d.old_name);
+      if (name) h.names.push({ name, type: "historic", ...(d.start_date ? { from: String(d.start_date) } : {}), ...(d.end_date ? { until: String(d.end_date) } : {}) });
+      if (place && d.building && d.end_date) h.conditions.push({ status: "demolished", from: String(d.end_date), confidence: "probable", note: "OpenHistoricalMap maps the building until this year." });
+      if (place && d.address) h.addresses.push({ raw: String(d.address) });
       break;
     }
     case "lake_county_parcels": {

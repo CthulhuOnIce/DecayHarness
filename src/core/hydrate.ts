@@ -5,6 +5,7 @@
  * stages, by lookup and command stages that `save`, and by `compose`.
  * Browser-safe.
  */
+import { FILTERS, applyFilters } from "./names";
 import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, asBundle, conditionsOf, factsOf, linksOf, namesOf, pageName, sourceKey, tagsOf } from "./bundle";
 
 /** Page fields a fill can set. `status` is the article's status. */
@@ -42,6 +43,8 @@ export interface Hydration {
   tags: string[];
   /** The source the values come from: added to the bundle once, and cited by rows that name none. */
   source?: BundleSource;
+  /** Where in the source (`p. 214`): the rows' source_detail. */
+  sourceDetail?: string;
 }
 
 export const emptyHydration = (): Hydration => ({ set: {}, names: [], conditions: [], addresses: [], facts: [], links: [], tags: [] });
@@ -51,21 +54,67 @@ const MAIN: Record<FillSection, string[]> = { names: ["name"], conditions: ["sta
 /** What a bare string in a section means. */
 const BARE: Record<FillSection, string> = { names: "name", conditions: "status", addresses: "raw", facts: "key", links: "target" };
 
+/** A variable's value: a string, or a list (from a variable, a lookup's results or a filter). */
+export type VarValue = string | string[] | undefined;
+export type VarLookup = (name: string) => VarValue;
+
+const asList = (v: VarValue): string[] => (v === undefined || v === null ? [] : Array.isArray(v) ? v.map(String) : [String(v)]).filter((x) => x.trim() !== "");
+
+/**
+ * One alternative of a placeholder: a "literal", or a name with filters
+ * (`subject.name:last_first:quote`). Trailing `:word`s count as filters only
+ * when every one is a known filter, so a name with a colon in it still works.
+ */
+function resolveAlt(alt: string, vars: VarLookup): string[] {
+  const lit = /^"(.*)"$/.exec(alt);
+  if (lit) return [lit[1]!];
+  // A name that has a value as it is (`data.naip:year`) is a name, not a filter.
+  const whole = asList(vars(alt));
+  if (whole.length || !alt.includes(":")) return whole;
+  const parts = alt.split(":");
+  let name = alt;
+  let chain: string[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    const rest = parts.slice(i).map((x) => x.trim());
+    if (rest.every((f) => f in FILTERS)) {
+      name = parts.slice(0, i).join(":").trim();
+      chain = rest;
+      break;
+    }
+  }
+  const vals = asList(vars(name));
+  return vals.length && chain.length ? applyFilters(vals, chain) : vals;
+}
+
+/** A placeholder's values: the first alternative (`${a|b|"text"}`) that has any. */
+function resolvePlaceholder(inner: string, vars: VarLookup): string[] {
+  for (const alt of inner.split("|").map((x) => x.trim())) {
+    const v = resolveAlt(alt, vars);
+    if (v.length) return v;
+  }
+  return [];
+}
+
 /**
  * `${name}` placeholders: dotted names (`data.architect`, `subject.name`,
- * `wikidata.date`), and `${a|b|"text"}` for the first that has a value. Unknown
- * or empty names become nothing.
+ * `wikidata.date`), `${a|b|"text"}` for the first that has a value, and
+ * filters (`${subject.name:last_first}`, see names.ts). A list's values are
+ * joined with "; ". Unknown or empty names become nothing.
  */
-export function expandTemplate(t: string, vars: (name: string) => string | undefined): string {
-  return t.replace(/\$\{([^}]+)\}/g, (_m, inner: string) => {
-    for (const alt of inner.split("|").map((x) => x.trim())) {
-      const lit = /^"(.*)"$/.exec(alt);
-      if (lit) return lit[1]!;
-      const v = vars(alt);
-      if (v !== undefined && v !== null && String(v).trim() !== "") return String(v);
-    }
-    return "";
-  });
+export function expandTemplate(t: string, vars: VarLookup): string {
+  return t.replace(/\$\{([^}]+)\}/g, (_m, inner: string) => resolvePlaceholder(inner, vars).join("; "));
+}
+
+/**
+ * A template as a list: a template that is one placeholder gives its values
+ * (`${search_terms}` → every term, `${subject.name:variants}` → every form);
+ * anything else gives one string.
+ */
+export function expandValues(t: string, vars: VarLookup): string[] {
+  const one = /^\s*\$\{([^}]+)\}\s*$/.exec(t);
+  if (one) return resolvePlaceholder(one[1]!, vars);
+  const s = expandTemplate(t, vars).replace(/\s+/g, " ").trim();
+  return s ? [s] : [];
 }
 
 /** Variables from nested values: `{ data: { architect: ["A"] } }` → `data.architect` = "A". Lists join with "; "; `x.0` is the first. */
@@ -87,7 +136,7 @@ const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 const numeric = (v: string): string | number => (/^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v);
 
 /** A FillSpec with its templates filled in; rows whose main fields come out empty are left out. */
-export function resolveFill(spec: FillSpec, vars: (name: string) => string | undefined, source?: BundleSource): Hydration {
+export function resolveFill(spec: FillSpec, vars: VarLookup, source?: BundleSource): Hydration {
   const x = (v: Scalar) => (typeof v === "string" ? clean(expandTemplate(v, vars)) : String(v));
   const h = emptyHydration();
   for (const [k, v] of Object.entries(spec.set ?? {})) {
@@ -97,12 +146,17 @@ export function resolveFill(spec: FillSpec, vars: (name: string) => string | und
   }
   const rows = (section: FillSection, list: RowSpec[] | undefined) => {
     for (const r of list ?? []) {
-      const o: Row = {};
-      for (const [k, v] of Object.entries(typeof r === "string" ? { [BARE[section]]: r } : r)) {
-        const val = x(v);
-        if (val) o[k] = k === "value" ? numeric(val) : val;
+      // A field that is one list-valued placeholder (`names: ["${shaard_names}"]`) makes a row per value.
+      const fields = Object.entries(typeof r === "string" ? { [BARE[section]]: r } : r).map(([k, v]) => [k, typeof v === "string" ? expandValues(v, vars) : [String(v)]] as const);
+      const n = Math.max(1, ...fields.map(([, vals]) => vals.length));
+      for (let i = 0; i < Math.min(n, 50); i++) {
+        const o: Row = {};
+        for (const [k, vals] of fields) {
+          const val = clean(vals.length > 1 ? (vals[i] ?? "") : (vals[0] ?? ""));
+          if (val) o[k] = k === "value" ? numeric(val) : val;
+        }
+        if (MAIN[section].every((m) => o[m] !== undefined && o[m] !== "")) h[section].push(o);
       }
-      if (MAIN[section].every((m) => o[m] !== undefined && o[m] !== "")) h[section].push(o);
     }
   };
   rows("names", spec.names);
@@ -112,7 +166,7 @@ export function resolveFill(spec: FillSpec, vars: (name: string) => string | und
   const facts = spec.facts;
   if (Array.isArray(facts)) rows("facts", facts);
   else if (facts) rows("facts", Object.entries(facts).map(([key, value]) => ({ key, value })));
-  h.tags = (spec.tags ?? []).map((t) => x(t)).filter(Boolean);
+  h.tags = (spec.tags ?? []).flatMap((t) => expandValues(t, vars)).map(clean).filter(Boolean);
   if (source) h.source = source;
   return h;
 }
@@ -124,7 +178,10 @@ export function mergeHydrations(...hs: Hydration[]): Hydration {
     for (const [k, v] of Object.entries(h.set)) if (v && !out.set[k as FillField]) out.set[k as FillField] = v;
     for (const s of FILL_SECTIONS) out[s].push(...h[s]);
     out.tags.push(...h.tags);
-    if (h.source && !out.source) out.source = h.source;
+    if (h.source && !out.source) {
+      out.source = h.source;
+      if (h.sourceDetail) out.sourceDetail = h.sourceDetail;
+    }
   }
   return out;
 }
@@ -165,6 +222,13 @@ export function addSource(b: Bundle, src: BundleSource): string {
 export interface ApplyHydrationOptions {
   /** Replace fields and facts that already have a value (default: only fill what's empty). */
   overwrite?: boolean;
+  /**
+   * Fields a person set by hand ("summary", "from", "status", "fact:architect"):
+   * never replaced, even with `overwrite`.
+   */
+  protect?: string[];
+  /** Add the hydration's source even when no row cites it (a person chose to cite it). */
+  addSource?: boolean;
 }
 
 /**
@@ -179,21 +243,24 @@ export function applyHydration(input: unknown, index: number, h: Hydration, opts
   if (!page) throw new Error(`the bundle has no page ${index + 1}`);
   const changes: string[] = [];
   const hasRows = FILL_SECTIONS.some((s) => h[s].length) || Object.keys(h.set).length;
-  const key = h.source && hasRows ? addSource(b, h.source) : undefined;
-  const cite = (r: Row): Row => (key && r.source === undefined ? { ...r, source: key } : r);
+  const had = b.sources?.length ?? 0;
+  const key = h.source && (hasRows || opts.addSource) ? addSource(b, h.source) : undefined;
+  if (key && (b.sources?.length ?? 0) > had) changes.push(`source ${h.source!.title}`);
+  const cite = (r: Row): Row => (key && r.source === undefined ? { ...r, source: key, ...(h.sourceDetail && r.source_detail === undefined ? { source_detail: h.sourceDetail } : {}) } : r);
+  const handSet = new Set(opts.protect ?? []);
 
   for (const [k, v] of Object.entries(h.set) as [FillField, string][]) {
     if (!v) continue;
     if (k === "status") {
       const art = articleOf(page);
-      if (art.status && !opts.overwrite) continue;
+      if (art.status && (!opts.overwrite || handSet.has("status"))) continue;
       if (art.status === v) continue;
       page.article = { ...(typeof page.article === "object" && page.article ? page.article : { body: art.body }), status: v };
       changes.push(`status: ${v}`);
       continue;
     }
     const cur = k === "name" ? (pageName(page) === "(unnamed page)" ? "" : pageName(page)) : String(page[k] ?? "");
-    if (cur === v || (cur && !opts.overwrite)) continue;
+    if (cur === v || (cur && (!opts.overwrite || handSet.has(k)))) continue;
     if (k === "name") delete page.title;
     page[k] = v;
     changes.push(`${k}: ${v}`);
@@ -205,7 +272,7 @@ export function applyHydration(input: unknown, index: number, h: Hydration, opts
       const at = rows.findIndex((e) => same(e, r));
       if (at >= 0) {
         // Facts: the same key with another value is replaced only when overwriting.
-        if (section === "facts" && opts.overwrite && String(rows[at]!.value) !== String(r.value)) {
+        if (section === "facts" && opts.overwrite && !handSet.has(`fact:${norm(r.key).replace(/ /g, "_")}`) && String(rows[at]!.value) !== String(r.value)) {
           rows[at] = cite(r);
           changes.push(`fact ${label(r)}`);
         }
@@ -273,4 +340,29 @@ export function namesSubject(title: string, name: string): boolean {
   if (!words.length) return false;
   const t = new Set(norm(title).split(" "));
   return words.every((w) => t.has(w));
+}
+
+/**
+ * What a person changed by hand between two versions of a bundle: page fields
+ * ("summary", "from", "status") and fact values ("fact:architect"), by page
+ * name lower-cased. Stages that fill pages in leave these alone afterwards.
+ */
+export function handEditedFields(before: unknown, after: unknown): Record<string, string[]> {
+  const a = asBundle(before);
+  const b = asBundle(after);
+  const out: Record<string, string[]> = {};
+  for (const page of b.pages) {
+    const name = pageName(page).toLowerCase();
+    const old = a.pages.find((p) => pageName(p).toLowerCase() === name) ?? a.pages[b.pages.indexOf(page)];
+    const fields: string[] = [];
+    for (const k of FILL_FIELDS) {
+      const now = k === "status" ? articleOf(page).status : k === "name" ? pageName(page) : (page as Record<string, unknown>)[k];
+      const was = !old ? undefined : k === "status" ? articleOf(old).status : k === "name" ? pageName(old) : (old as Record<string, unknown>)[k];
+      if (String(now ?? "") !== String(was ?? "") && String(now ?? "") !== "") fields.push(k);
+    }
+    const oldFacts = new Map((old ? factsOf(old) : []).map((f) => [norm(f.key), String(f.value)]));
+    for (const f of factsOf(page)) if (oldFacts.get(norm(f.key)) !== String(f.value)) fields.push(`fact:${norm(f.key).replace(/ /g, "_")}`);
+    if (fields.length) out[name] = fields;
+  }
+  return out;
 }

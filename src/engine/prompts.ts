@@ -135,6 +135,8 @@ const ROLE_JOB: Record<AgentStage["role"], string> = {
 export function composePrompt(i: PromptInput): string {
   const vars = {
     ...i.pipeline.vars,
+    // Run variables (vars stages): a list's values joined with "; ".
+    ...Object.fromEntries(Object.entries(i.run.meta?.vars?.[""] ?? {}).map(([k, v]) => [k, v.join("; ")])),
     run_id: i.run.id,
     stage: i.stageId,
     visit: String(i.visit),
@@ -229,8 +231,9 @@ function roleLabel(s: Stage): string {
   }
   if (s.type === "loop") return `loop over ${s.items === "plan" ? "the plan's steps" : `${s.items.length} fixed items`}, one at a time`;
   if (s.type === "check") return "built-in bundle check (vocabulary, citations, dates, research rules)";
-  if (s.type === "lookup") return `lookup in ${sourceInfo(s.source)?.title ?? s.source} (no agent): its results go into ${DOSSIER_FILE} and the conversation${s.save ? ", and are written into the article" : ""}`;
+  if (s.type === "lookup") return `lookup in ${sourceInfo(s.source)?.title ?? s.source} (no agent)${s.for_each ? `, once per value of \`${s.for_each.var}\`` : ""}: its results go into ${DOSSIER_FILE} and the conversation${s.save ? ", and are written into the article" : ""}`;
   if (s.type === "fill") return "fills in page details from templates (no agent)";
+  if (s.type === "vars") return `sets run variables (${Object.keys(s.set).join(", ")}) (no agent)`;
   if (s.type === "compose") return "writes a skeleton article from the page's details (no agent)";
   return s.type === "gate" ? "human approval gate" : s.type === "command" ? "command" : `end: run ${s.status === "success" ? "succeeds" : "fails"}`;
 }
