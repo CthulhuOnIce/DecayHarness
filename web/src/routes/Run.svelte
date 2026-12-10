@@ -488,7 +488,7 @@
                   <li class={it.status}>
                     <span class="mark" aria-hidden="true">{it.status === "done" ? "✓" : it.status === "active" ? "▶" : ""}</span>
                     <span class="grow">
-                      <span class="txt">{it.text.split("\n")[0]}</span>
+                      <span class="txt">{@html md(it.text.split("\n")[0]).replace(/^<p>|<\/p>\s*$/g, "")}</span>
                       {#if it.source === "fix"}<span class="badge waiting">fix{it.by ? ` · ${graph.stages.find((s) => s.id === it.by)?.title ?? it.by}` : ""}</span>{/if}
                       {#if it.briefs}
                         <details class="ibriefs">

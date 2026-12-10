@@ -76,7 +76,7 @@
       </li>
     {:else if e.kind === "system"}
       <li class="mini sys" class:bad={e.outcome === "failure" || e.outcome === "error"} class:good={e.outcome === "success"}>
-        <span class="node-ico"><Icon name={e.outcome === "success" ? "check" : e.outcome ? "warn" : "info"} size={13} /></span>
+        <span class="node-ico"><Icon name={e.outcome === "success" ? "check" : e.outcome === "failure" || e.outcome === "error" || e.outcome === "exhausted" ? "warn" : "info"} size={13} /></span>
         <div class="small md grow">{@html md(e.body)}</div>
         <span class="small muted when">{ago(e.ts, now)}</span>
       </li>
@@ -87,7 +87,8 @@
           <header>
             <b>{stageOf(e.stage)?.title ?? e.author}</b>
             <span class="muted">{verb(e)}</span>
-            {#if e.visit && e.visit > 1}<span class="muted small">· round {e.visit}</span>{/if}
+            <!-- A step with no agent is run once per subject in a loop: its "round" counts subjects, not retries. -->
+            {#if e.visit && e.visit > 1 && !["lookup", "fill", "compose", "vars", "branch"].includes(e.kind)}<span class="muted small">· round {e.visit}</span>{/if}
             <span class="grow"></span>
             {#if e.outcome && e.kind !== "issue"}<span class="badge {outcomeClass(e.outcome)}">{e.outcome}</span>{/if}
             <span class="small muted" title={new Date(e.ts).toLocaleString()}>{ago(e.ts, now)}</span>
