@@ -449,7 +449,9 @@ function ftsFor(q: string, shape: NameShape | "text"): string | null {
   if (shape === "person") {
     const p = parsePerson(q);
     const s = p ? canonicalTokens(p.surname)[0] : undefined;
-    return s ? ftsWord(s) : null;
+    if (!s) return null;
+    // And the names that start the same way, for a surname misread later on ("Smiht", "Smyth"): scored, they become possible matches.
+    return /^[a-z]{4,}$/.test(s) ? `${ftsWord(s)} OR ${s.slice(0, 2)}*` : ftsWord(s);
   }
   if (shape === "address") {
     const a = parseAddress(q);

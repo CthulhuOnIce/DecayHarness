@@ -18,7 +18,7 @@
     if (e.author === "human") return "human";
     if (e.author === "decayharness") return "decayharness";
     const s = stageOf(e.stage);
-    if (s?.type === "command" || s?.type === "check" || s?.type === "lookup" || s?.type === "fill" || s?.type === "compose") return "command";
+    if (s?.type === "command" || s?.type === "check" || s?.type === "lookup" || s?.type === "fill" || s?.type === "compose" || s?.type === "research") return "command";
     if (s?.role === "reviewer") return "reviewer";
     if (s?.role === "planner") return "planner";
     if (s?.role === "researcher") return "researcher";
@@ -35,18 +35,23 @@
       comment: e.data?.forced ? "forced an outcome" : "commented",
       plan: e.visit && e.visit > 1 ? "revised the plan" : "proposed a plan",
       research: "answered the question",
-      lookup: e.outcome === "found" ? "looked it up" : e.outcome === "empty" ? "looked it up, and found nothing" : "couldn't look it up",
+      lookup: e.data?.research ? "researched it" : e.outcome === "found" ? "looked it up" : e.outcome === "empty" ? "looked it up, and found nothing" : "couldn't look it up",
       fill: e.outcome === "done" ? "filled in the article" : "had nothing new for the article",
       compose: e.outcome === "written" ? "wrote a skeleton article" : "left the article as it was",
       question: "paused to ask you",
       answer: "answered",
     })[e.kind as string] ?? e.kind;
+  // A step with no agent says what it did in its own card: the route out of it, or a fill that changed nothing, is only noise.
+  const QUIET = new Set(["lookup", "fill", "compose", "vars", "loop", "research"]);
+  const quiet = (e: LogEntry) =>
+    (e.kind === "transition" && QUIET.has(stageOf(e.stage)?.type ?? "")) || (e.kind === "fill" && e.outcome === "unchanged" && !e.data?.forced);
+  const shown = $derived(log.filter((e) => !quiet(e)));
   const latestPlan = $derived([...log].reverse().find((e) => e.kind === "plan")?.id);
   const sevClass = (s: Finding["severity"]) => (s === "blocker" || s === "major" ? "fail" : s === "minor" ? "paused" : "");
 </script>
 
 <ol class="timeline">
-  {#each log as e (e.id)}
+  {#each shown as e (e.id)}
     {#if e.kind === "transition"}
       <li class="mini">
         <span class="node-ico route" style="--c:var(--{outcomeClass(e.outcome) === 'fail' ? 'fail' : outcomeClass(e.outcome) === 'pass' ? 'pass' : 'warn'})"><Icon name="chevron" size={12} stroke={3} /></span>

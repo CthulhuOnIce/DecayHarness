@@ -34,6 +34,8 @@ export interface TimelineRow {
   number?: string;
   /** An organization's flow: someone else at one of its addresses. */
   also?: boolean;
+  /** A possible match: what it was close to. */
+  why?: string;
   hit: string;
 }
 
@@ -51,11 +53,15 @@ export interface Searched {
   /** Directory editions searched, and their years. */
   directories: number;
   span?: [string, string];
+  /** Sources that couldn't be searched, and why. */
+  problems?: string[];
   /** The above as sentences, for display. */
   lines: string[];
 }
 
 export interface Digest {
+  /** The subject it is about, in a run of several. */
+  subject?: string;
   flow?: Flow;
   searched: Searched;
   /** Directory listings by year (best first within a year). */
@@ -64,6 +70,10 @@ export interface Digest {
   more: Record<string, number>;
   /** Directory editions searched that list neither the name nor the address. */
   notListed: Edition[];
+  /** Directory listings close to a name or an address searched, but not clearly it (an OCR slip, a misspelling): to check. */
+  maybe: TimelineRow[];
+  /** Every aerial photo of the place, oldest first. */
+  aerials: ResearchHit[];
   /** Results to read first: about the subject by name or address, the best few of each source. */
   first: ResearchHit[];
   /** Place sources (maps, parcels, aerials, the historic map): their best few each. */
@@ -74,6 +84,8 @@ export interface Digest {
 }
 
 const PLACE_ONLY = new Set(SOURCE_CATALOG.filter((s) => s.needs.length === 1 && s.needs[0] === "place").map((s) => s.id));
+const AERIALS = new Set(["indiana_aerials", "naip"]);
+const MAYBE = 0.6;
 const STRONG = 0.85;
 
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -82,7 +94,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ?
 export function buildDigest(
   hits: ResearchHit[],
   editions: Edition[] = [],
-  opts: { perSource?: number; max?: number; perYear?: number; flow?: string; vars?: Record<string, string[]>; consulted?: string[] } = {},
+  opts: { perSource?: number; max?: number; perYear?: number; flow?: string; vars?: Record<string, string[]>; consulted?: string[]; problems?: string[]; subject?: string } = {},
 ): Digest {
   const live = hits.filter((h) => !h.dismissed);
   const flow = (["person", "organization", "building"] as const).find((f) => f === opts.flow?.toLowerCase());
@@ -91,14 +103,33 @@ export function buildDigest(
 
   // Directories: corpus rows with a year, about the subject.
   const timeline: TimelineRow[] = [];
+  const maybe: (TimelineRow & { strength: number })[] = [];
   const seen = new Set<string>();
   for (const h of live) {
     if (h.source !== "corpus") continue;
     const d = h.item.data ?? {};
     const year = str(d.year) || str(h.item.date).slice(0, 4);
-    // About the subject: its name or its address in the listing (or, unscored, a good match to a search term).
-    if (!year || (h.relevance !== undefined ? !h.relevanceBy : (h.score ?? 0) < STRONG)) continue;
     const listing = str(d.text) || str(h.item.text).split("\n")[0]!.replace(/\s*\[[^\]]*\]$/, "");
+    // About the subject: its name or its address in the listing (or, unscored, a good match to a search term).
+    if (!year || (h.relevance !== undefined ? !h.relevanceBy : (h.score ?? 0) < STRONG)) {
+      // Close, but not clearly it: a possible match, to check by eye.
+      const strength = Math.max(h.relevance ?? 0, h.score ?? 0);
+      if (strength >= MAYBE)
+        maybe.push({
+          year: year || "?",
+          edition: h.item.cite?.title ?? h.sourceTitle,
+          listing: listing.replace(/\s+/g, " ").trim(),
+          ...(str(d.name) ? { name: str(d.name) } : {}),
+          ...(str(d.address) ? { address: str(d.address) } : {}),
+          ...(str(d.page) ? { page: str(d.page) } : {}),
+          ...(h.item.image ? { image: h.item.image } : {}),
+          by: "name",
+          hit: h.id,
+          strength,
+          ...(h.relevanceWhy ? { why: h.relevanceWhy } : h.terms.length ? { why: `close to “${h.terms[0]}”` } : {}),
+        });
+      continue;
+    }
     const by = h.relevanceBy ?? "name";
     const number = parseAddress(str(d.address))?.number;
     const k = `${year}|${listing.toLowerCase()}`;
@@ -155,8 +186,11 @@ export function buildDigest(
       (h) => h.source !== "corpus" && !PLACE_ONLY.has(h.source) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
     ),
   );
-  const place = pick(live.filter((h) => PLACE_ONLY.has(h.source)));
-  const shown = new Set([...first, ...place].map((h) => h.id));
+  const place = pick(live.filter((h) => PLACE_ONLY.has(h.source) && !AERIALS.has(h.source)));
+  const aerials = live.filter((h) => AERIALS.has(h.source)).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
+  const maybeKept = maybe.sort((a, b) => b.strength - a.strength).slice(0, 12).map(({ strength: _s, ...row }) => row);
+  const shown = new Set([...first, ...place, ...aerials].map((h) => h.id));
+  for (const m of maybeKept) shown.add(m.hit);
   for (const t of kept) shown.add(t.hit);
   const v = opts.vars ?? {};
   const years = editions.map((e) => e.year).filter(Boolean).sort();
@@ -171,9 +205,23 @@ export function buildDigest(
     sources: (opts.consulted ?? []).map((id) => (id === "corpus" ? "Your files" : (SOURCE_CATALOG.find((s) => s.id === id)?.title ?? id))),
     directories: editions.length,
     ...(years.length ? { span: [years[0]!, years.at(-1)!] as [string, string] } : {}),
+    ...(opts.problems?.length ? { problems: opts.problems } : {}),
   };
   const searched: Searched = { ...base, lines: searchedLines(base) };
-  return { ...(flow ? { flow } : {}), searched, timeline: kept, more, notListed, first, place, total: live.length, rest: live.length - shown.size };
+  return {
+    ...(opts.subject ? { subject: opts.subject } : {}),
+    ...(flow ? { flow } : {}),
+    searched,
+    timeline: kept,
+    more,
+    notListed,
+    maybe: maybeKept,
+    aerials,
+    first,
+    place,
+    total: live.length,
+    rest: live.length - shown.size,
+  };
 }
 
 const order = (t: TimelineRow) => (t.by === "both" ? 0 : t.by === "name" ? 1 : t.by === "address" ? 2 : 3) + (t.section === "alphabetical" ? 0 : t.section === "street" ? 0.1 : 0.2);
@@ -192,9 +240,35 @@ export function timelineTitle(flow?: Flow): string {
   return flow === "building" ? "Tenants by year" : flow === "person" ? "Where they lived and worked" : flow === "organization" ? "Listings and locations" : "In the directories";
 }
 
-/** The digest as Markdown (RESEARCH.md). */
-export function digestMarkdown(d: Digest, subject: string): string {
-  const out: string[] = [`# Research: ${subject}`, ""];
+/** RESEARCH.md for a run of several subjects: an index (a line each), then each subject's section. */
+export function runDigestMarkdown(title: string, digests: Digest[]): string {
+  if (digests.length === 1) return digestMarkdown(digests[0]!, digests[0]!.subject ?? title);
+  const out = [`# Research: ${title}`, "", `${digests.length} subjects, each researched in turn. A line each, then a section each.`, ""];
+  for (const d of digests) out.push(`- **[${d.subject}](#${anchor(d.subject ?? "")})**${d.flow ? ` (${d.flow})` : ""}: ${summaryLine(d)}`);
+  out.push("");
+  for (const d of digests) out.push(digestMarkdown(d, d.subject ?? title, 2).trim(), "");
+  return `${out.join("\n").trim()}\n`;
+}
+
+/** One subject in a line: its listings, what to read first, the place. */
+export function summaryLine(d: Digest): string {
+  const years = unique(d.timeline.map((t) => t.year));
+  const parts = [
+    d.timeline.length ? `${d.timeline.length} directory listing${d.timeline.length === 1 ? "" : "s"} (${years.length > 1 ? `${years[0]}–${years.at(-1)}` : years[0]})` : "not in the directories",
+    d.maybe.length ? `${d.maybe.length} possible` : "",
+    `${d.first.length} to read first`,
+    d.place.length || d.aerials.length ? `${d.place.length} map${d.place.length === 1 ? "" : "s"}, ${d.aerials.length} aerial${d.aerials.length === 1 ? "" : "s"}` : "",
+    d.searched.problems?.length ? `${d.searched.problems.length} source${d.searched.problems.length === 1 ? "" : "s"} couldn't be searched` : "",
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+
+const anchor = (s: string) => `research-${s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+
+/** The digest as Markdown (RESEARCH.md, or one subject's section of it). */
+export function digestMarkdown(d: Digest, subject: string, depth = 1): string {
+  const h = (n: number) => "#".repeat(n + depth - 1);
+  const out: string[] = [depth > 1 ? `<a id="${anchor(subject)}"></a>\n\n${h(1)} ${subject}` : `# Research: ${subject}`, ""];
   out.push(
     `${d.total} result${d.total === 1 ? "" : "s"} in all. Below is what to read first; the rest (${d.rest}) are in the Research tab. Every one is a candidate: check it is about this subject before using it.`,
     "",
@@ -203,7 +277,7 @@ export function digestMarkdown(d: Digest, subject: string): string {
   const where = (t: TimelineRow) => `${t.edition}${t.page ? `, p. ${t.page}` : ""}${t.section ? ` (${t.section})` : ""}`;
   const found = (t: TimelineRow) => (t.by === "partial" ? "check: partial name" : t.by === "both" ? "name + address" : t.by);
   if (d.timeline.length || d.notListed.length) {
-    out.push(`## ${timelineTitle(d.flow)}`, "");
+    out.push(`${h(2)} ${timelineTitle(d.flow)}`, "");
     if (d.flow === "building") {
       // One row a year, each listing under its house number.
       out.push("| Year | Who was listed | Where |", "|---|---|---|");
@@ -231,9 +305,14 @@ export function digestMarkdown(d: Digest, subject: string): string {
     }
     out.push("");
   }
+  if (d.maybe.length) {
+    out.push(`${h(2)} Possible matches`, "", "Close to a name or an address searched, but not clearly this subject (a misspelling, an OCR slip, a namesake). Check each against the scan.", "");
+    for (const t of d.maybe) out.push(`- ${t.year}: ${t.listing} (${where(t)})${t.why ? ` · ${t.why}` : ""}`);
+    out.push("");
+  }
   const list = (title: string, hits: ResearchHit[]) => {
     if (!hits.length) return;
-    out.push(`## ${title}`, "");
+    out.push(`${h(2)} ${title}`, "");
     for (const h of hits) {
       const head = h.item.url ? `[${h.item.title}](${h.item.url})` : h.item.title;
       const meta = [h.item.date, h.sourceTitle, h.relevanceWhy ? `matches ${h.relevanceWhy}` : "", h.terms.length ? `found by ${h.terms.slice(0, 4).join(", ")}` : ""].filter(Boolean).join(" · ");
@@ -244,7 +323,12 @@ export function digestMarkdown(d: Digest, subject: string): string {
   };
   list("Read first", d.first);
   list("At the place", d.place);
-  out.push(...searchedMarkdown(d.searched));
+  if (d.aerials.length) {
+    out.push(`${h(2)} Aerial photos, year by year`, "");
+    for (const a of d.aerials) out.push(`- ${a.item.url ? `[${a.item.date ?? a.item.title}](${a.item.url})` : (a.item.date ?? a.item.title)} · ${a.sourceTitle}${a.item.image ? ` · ![](${a.item.image})` : ""}`);
+    out.push("");
+  }
+  out.push(...searchedMarkdown(d.searched, h(2)));
   return `${out.join("\n").trim()}\n`;
 }
 
@@ -265,10 +349,11 @@ export function searchedLines(s: Omit<Searched, "lines">): string[] {
   if (s.addresses.length) out.push(`Addresses: ${s.addresses.map(rangeText).join("; ")}`);
   if (s.directories) out.push(`${s.directories} director${s.directories === 1 ? "y" : "ies"}${s.span ? (s.span[0] === s.span[1] ? `, ${s.span[0]}` : `, ${s.span[0]}–${s.span[1]}`) : ""}`);
   if (s.sources.length) out.push(`Sources: ${s.sources.join(", ")}`);
+  for (const p of s.problems ?? []) out.push(`Couldn't search ${p}`);
   return out;
 }
 
-function searchedMarkdown(s: Searched): string[] {
+function searchedMarkdown(s: Searched, h = "##"): string[] {
   const lines = s.lines;
-  return lines.length ? ["## What was searched", "", ...lines.map((l) => `- ${l}`), ""] : [];
+  return lines.length ? [`${h} What was searched`, "", ...lines.map((l) => `- ${l}`), ""] : [];
 }

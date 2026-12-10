@@ -130,7 +130,9 @@ export function relevance(
   item: FormattedItem,
   about: { names: string[]; addresses: string[]; partials?: string[]; city?: string },
 ): { score: number; why: string; by?: "name" | "address" | "both" | "partial" } {
-  const text = [item.title, item.publisher, item.text, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n").slice(0, 20000);
+  // Not the line a source adds about how it matched ("(Smiht, one letter off Smith…; score 0.75; from …)"): that isn't the record.
+  const own = (item.text ?? "").replace(/\n\([^\n]*\bscore [\d.]+[^\n]*\)\s*$/, "");
+  const text = [item.title, item.publisher, own, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n").slice(0, 20000);
   const best = (qs: string[], shape: "address" | "business" | "auto") => {
     let b = { score: 0, why: "", q: "" };
     for (const q of qs.slice(0, 12)) {

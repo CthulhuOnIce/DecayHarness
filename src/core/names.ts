@@ -263,12 +263,37 @@ const GENERIC_WORDS = new Set(
     "apartments apts apt court courts plaza center centre house home funeral furniture hardware lumber supply tire tires oil gas coal ice studio cinema " +
     "gardens park first second third new old city state national american united general st saint mt mount north south east west n s e w central " +
     "county public free methodist baptist catholic lutheran episcopal presbyterian " +
+    // What a survey calls a building when it has no name.
+    "office offices commercial residence residential dwelling duplex flats flat warehouse storefront retail industrial vacant lot structure property site " +
     // A state alone names nothing in particular ("Indiana" of Indiana Harbor Belt Railroad).
     "alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois indiana iowa kansas kentucky " +
     "louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada ohio oklahoma oregon pennsylvania " +
     "tennessee texas utah vermont virginia washington wisconsin wyoming america"
   ).split(/\s+/),
 );
+
+/**
+ * A name that says only what kind of place it is ("Office Building", "Old
+ * Church"): searching it finds every one in town, so it isn't searched as a name.
+ */
+export function isGenericName(s: string): boolean {
+  const ws = words(cleanSubjectName(s)).map((w) => w.toLowerCase().replace(/[.'’]s?$/, ""));
+  return !ws.length || ws.every((w) => GENERIC_WORDS.has(w) || /^\d+$/.test(w));
+}
+
+/**
+ * A subject's name as it would be printed: without the catalogue numbers and
+ * notes people put after it ("Office Building (SB#16)", "Palace Theater #4",
+ * "Gary Hotel [demolished]").
+ */
+export function cleanSubjectName(s: string): string {
+  return s
+    .replace(/\s*[(\[][^)\]]*[)\]]/g, " ")
+    .replace(/\s*\b[A-Za-z]{0,5}\s?#\s?\d+[A-Za-z]?\b/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[\s,;:–-]+$/, "")
+    .trim();
+}
 
 /**
  * The shorter names a business or an institution is printed under: "Sears,
@@ -428,6 +453,35 @@ export function matchName(query: string, text: string, shape: NameShape | "auto"
   return matchPerson(query, tokens);
 }
 
+/**
+ * One slip apart (a letter wrong, missing, extra, or two swapped), as an OCR
+ * misread or a misprint makes: "Smiht" and "Smyth" for "Smith". Two for long
+ * names. Short names (under 4 letters) must match exactly.
+ */
+export function oneSlip(a: string, b: string): boolean {
+  if (a === b) return true;
+  const max = Math.min(a.length, b.length) >= 8 ? 2 : Math.min(a.length, b.length) >= 4 ? 1 : 0;
+  if (!max || Math.abs(a.length - b.length) > max) return false;
+  // Damerau–Levenshtein (optimal string alignment), stopping early past `max`.
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, d[i - 2]![j - 2]! + 1);
+      d[i]![j] = v;
+      rowMin = Math.min(rowMin, v);
+    }
+    if (rowMin > max) return false;
+  }
+  return d[a.length]![b.length]! <= max;
+}
+
+/** A surname one slip away counts for this much of a match: enough to show as a possible match, not to be taken as it. */
+const SLIP = 0.75;
+
 function matchPerson(query: string, tokens: string[]): NameMatch {
   const p = parsePerson(query);
   if (!p) return { score: 0, shape: "person", why: "" };
@@ -435,7 +489,9 @@ function matchPerson(query: string, tokens: string[]): NameMatch {
   const given = p.given.map((g) => canonicalTokens(g)[0] ?? g.toLowerCase());
   let best: NameMatch = { score: 0, shape: "person", why: "" };
   tokens.forEach((t, i) => {
-    if (t !== surname) return;
+    const exact = t === surname;
+    // A misread surname ("Smiht") with the right given name is worth checking; on its own, it isn't.
+    if (!exact && !(given.length && /^[a-z]+$/.test(t) && oneSlip(t, surname))) return;
     if (!given.length) {
       best = { score: 0.6, shape: "person", why: `surname ${p.surname}` };
       return;
@@ -459,6 +515,11 @@ function matchPerson(query: string, tokens: string[]): NameMatch {
       const around = [...before, ...after].filter((x) => x.length === 1);
       if (around.length && !around.includes(mid) && !(first.length === 1 && around.every((x) => x === first))) score -= 0.2;
       else if (around.includes(mid) && score < 1) score += 0.15;
+    }
+    if (!exact) {
+      if (score < 0.7) return;
+      score *= SLIP;
+      why = `${cap(t)}, one letter off ${p.surname}, with ${why.replace(/^.*? with /, "")}`;
     }
     score = Math.round(score * 100) / 100;
     if (score > best.score) best = { score, shape: "person", why };

@@ -88,7 +88,8 @@
     if (t === "command" && !r.run) onfield("run", "python validate.py ${bundle}");
     if (t !== "check") for (const f of ["rules", "fail_on"]) if (f in r) onfield(f, undefined);
     if (t !== "lookup") for (const f of ["source", "args"]) if (f in r) onfield(f, undefined);
-    if (t !== "lookup" && t !== "fill" && t !== "compose" && t !== "vars" && "each" in r) onfield("each", undefined);
+    if (t !== "lookup" && t !== "fill" && t !== "compose" && t !== "vars" && t !== "research" && "each" in r) onfield("each", undefined);
+    if (t !== "research") for (const f of ["kind", "skip", "state"]) if (f in r) onfield(f, undefined);
     if (t !== "lookup") for (const f of ["for_each", "report"]) if (f in r) onfield(f, undefined);
     if (t !== "lookup" && t !== "command" && t !== "vars" && "vars" in r) onfield("vars", undefined);
     if (t !== "vars") for (const f of ["if_empty", "if_new"]) if (f in r) onfield(f, undefined);
@@ -102,7 +103,8 @@
     if (t === "branch" && !r.cases) onfield("cases", { person: ["person"], organization: ["organization", "business"], building: ["building", "site", "space", "parcel", "address"] });
     if (t !== stage.type && (t === "vars" || stage.type === "vars") && "set" in r) onfield("set", undefined);
     if (t === "vars") onfield("set", { names: "${subject.name:variants}", search_terms: "${names}" });
-    if (t !== "lookup" && t !== "command" && "save" in r) onfield("save", undefined);
+    if (t !== "lookup" && t !== "command" && t !== "research" && "save" in r) onfield("save", undefined);
+    if (t === "research" && typeof r.save === "object") onfield("save", undefined);
     if (t !== "fill" && t !== "vars") for (const f of ["set"]) if (f in r) onfield(f, undefined);
     if (t !== "fill") for (const f of ["names", "conditions", "addresses", "facts", "links", "tags", "place"]) if (f in r) onfield(f, undefined);
     if (t !== "fill" && t !== "compose" && "overwrite" in r) onfield("overwrite", undefined);
@@ -150,6 +152,7 @@
         <option value="lookup">Lookup (no agent)</option>
         <option value="fill">Fill in details (no agent)</option>
         <option value="compose">Compose skeleton (no agent)</option>
+        <option value="research">Research (no agent)</option>
         <option value="vars">Set variables (no agent)</option>
         <option value="branch">Branch (by kind)</option>
         <option value="command">Command</option>
@@ -456,7 +459,7 @@
   {:else if stage.type === "branch"}
     <p class="small muted loop-help">
       Sends the run one way or another by what the subject is, with no agent: a person, an organization and a building get different research. The first case that lists the value is the route;
-      <b>other</b> when none does. In a run of several subjects, the first decides.
+      <b>other</b> when none does. Inside a loop over the subjects, the current subject decides; otherwise the first.
     </p>
     <label class="field">Decide by <span class="hint">a template: the subject's kind, else its page's, else what its name looks like (person, business, address)</span>
       <input type="text" class="code" value={r.value ?? "${subject.kind|page.kind|subject.shape}"} onchange={(e) => onfield("value", e.currentTarget.value.trim() === "${subject.kind|page.kind|subject.shape}" ? undefined : e.currentTarget.value.trim() || undefined)} />
@@ -469,6 +472,40 @@
         if (Object.keys(cases).length) onfield("cases", cases);
       }}></textarea>
       {#each caseErrors as err}<span class="hint err">{err}</span>{/each}
+    </label>
+  {:else if stage.type === "research"}
+    <p class="small muted loop-help">
+      Researches the subject with no agent, in one step: a person by every printed form of the name; an organization by its names and shorter names, then who was at its addresses; a building by its surveys, parcels, each number of its address range, the maps and aerials. Inside a loop over the subjects it does the current one; otherwise each in turn. One checklist per subject goes to the conversation, the results to the Research tab and RESEARCH.md. Routes: <b>done</b>, <b>error</b> (nothing could be searched).
+    </p>
+    <div class="grid2">
+      <label class="field">Research it as
+        <select value={r.kind ?? "auto"} onchange={(e) => onfield("kind", e.currentTarget.value === "auto" ? undefined : e.currentTarget.value)}>
+          <option value="auto">What it is (its kind, else its name)</option>
+          <option value="person">A person</option>
+          <option value="organization">An organization</option>
+          <option value="building">A building</option>
+        </select>
+      </label>
+      <label class="field">Newspapers from <span class="hint">the state, for Chronicling America</span>
+        <input type="text" value={r.state ?? ""} placeholder="Indiana" onchange={(e) => onfield("state", e.currentTarget.value.trim() || undefined)} />
+      </label>
+    </div>
+    <fieldset class="field">
+      <legend>Search</legend>
+      <div class="row wrap gap">
+        {#each [["surveys", "Surveys"], ["parcels", "Parcels"], ["wikidata", "Wikidata"], ["directories", "Your directories"], ["newspapers", "Newspapers"], ["archives", "Archives"], ["maps", "Maps"], ["aerials", "Aerials"], ["photos", "Photographs"]] as [k, label]}
+          {@const skipped = Array.isArray(r.skip) && (r.skip as string[]).includes(k)}
+          <label class="check"><input type="checkbox" checked={!skipped} onchange={(e) => {
+            const cur = Array.isArray(r.skip) ? (r.skip as string[]).filter((x) => x !== k) : [];
+            const next = e.currentTarget.checked ? cur : [...cur, k];
+            onfield("skip", next.length ? next : undefined);
+          }} /> {label}</label>
+        {/each}
+      </div>
+    </fieldset>
+    <label class="check">
+      <input type="checkbox" checked={r.save !== false} onchange={(e) => onfield("save", e.currentTarget.checked ? undefined : false)} />
+      Write what the surveys, the parcel, Wikidata and photographs say about it into the page (fields you edited are left alone)
     </label>
   {:else if stage.type === "fill"}
     <p class="small muted loop-help">Fills page details in with no agent: fields, timelines and tags from templates, using what earlier stages found. Routes: <b>done</b> (it changed something), <b>unchanged</b>, <b>error</b>.</p>

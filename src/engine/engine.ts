@@ -15,7 +15,8 @@ import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf
 import { composeArticle } from "../core/compose";
 import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration, emptyHydration, expandTemplate, expandValues, flatVars, handEditedFields, mergeHydrations, pageForSubject, resolveFill } from "../core/hydrate";
 import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
-import { guessShape, unique } from "../core/names";
+import { applyFilters, cleanSubjectName, guessShape, houseNumbers, parseAddress, unique } from "../core/names";
+import { type CheckLine, type Flow, addressForms, checklist, few, ownNames, rangeSummary, researchFlow, searchNames, searchPhrases, whyFailed } from "./research-run";
 import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
 import { addImages, allItemVars, atAddress, atPoint, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
@@ -34,6 +35,8 @@ import {
   type VarsStage,
   type AskStage,
   type BranchStage,
+  type ResearchStage,
+  type LookupSave,
   type Pipeline,
   expandVars,
   permissionRules,
@@ -56,9 +59,9 @@ import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
 import { Corpus } from "./corpus";
-import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown } from "./digest";
+import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdown } from "./digest";
 import { useCorpus } from "./sources";
-import { describeSources } from "../core/lookups";
+import { describeSources, sourceInfo } from "../core/lookups";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
@@ -1202,6 +1205,8 @@ export class Engine {
           return await this.runBranchStage(run, p, stageId, stage, visit, l);
         case "compose":
           return await this.runComposeStage(run, p, stageId, stage, visit, l);
+        case "research":
+          return await this.runResearchStage(run, p, stageId, stage, visit, l);
         default:
           throw new Error(`cannot execute ${stage.type} stage`);
       }
@@ -1505,10 +1510,10 @@ export class Engine {
    */
   private async runAskStage(run: Run, p: Pipeline, stageId: string, stage: AskStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
-    const subject = subjectsOf(run)[0];
+    const { subject, index } = this.subjectHere(run, p, stageId);
     let page: BundlePage | undefined;
     try {
-      page = this.articlePage(run, subject, 0).page;
+      page = this.articlePage(run, subject, index).page;
     } catch {}
     const vars = this.stageVars(run, p, subject, page);
     const look = (k: string) => vars[k];
@@ -1726,7 +1731,7 @@ export class Engine {
       stage: stageId,
       outcome: "next",
       body:
-        [...notes, `**${name}** · item ${it.n} of ${st.items.length}${it.source === "fix" ? " (fix)" : ""}: ${firstLine(it.text)}`].join(" ") +
+        [...notes, `**${name}** · item ${it.n} of ${st.items.length}${it.source === "fix" ? " (fix)" : ""}: ${stage.items === "subjects" ? subjectLabel(run, it.text) : firstLine(it.text)}`].join(" ") +
         (it.briefs ? `\n\n${Object.entries(it.briefs).map(([k, v]) => `- **${p.stages[k]?.title ?? k}**: ${v.replace(/\n+/g, " ")}`).join("\n")}` : ""),
       data: { loop: stageId, item: it.n, of: st.items.length, text: it.text, source: it.source, ...(it.briefs ? { briefs: it.briefs, briefsBy: it.briefsBy } : {}) },
     });
@@ -1858,6 +1863,28 @@ export class Engine {
     return { id, stage: p.stages[id] as LoopStage, state, item };
   }
 
+  /**
+   * The subjects a stage acts on, with their place in the run: inside a loop
+   * over the subjects, the loop's current one (each subject researched in
+   * turn); otherwise every subject, or none for `each: run`.
+   */
+  private scopeOf(run: Run, p: Pipeline, stageId: string, each?: string): { subject: Subject | undefined; index: number }[] {
+    if (each === "run") return [{ subject: undefined, index: 0 }];
+    const all = subjectsOf(run);
+    const ctx = this.loopContext(this.mustRun(run.id), p, stageId);
+    if (ctx?.stage.items === "subjects") {
+      const i = all.findIndex((x) => subjectItem(x) === ctx.item.text);
+      if (i >= 0) return [{ subject: all[i], index: i }];
+    }
+    return all.map((subject, index) => ({ subject, index }));
+  }
+
+  /** The one subject a deciding stage (branch, ask) looks at: the loop's current one, or the first. */
+  private subjectHere(run: Run, p: Pipeline, stageId: string): { subject: Subject; index: number } {
+    const s = this.scopeOf(run, p, stageId)[0]!;
+    return { subject: s.subject ?? subjectsOf(run)[0]!, index: s.index };
+  }
+
   // -------------------------------------------------------------------------
   // helpers
   // -------------------------------------------------------------------------
@@ -1975,8 +2002,13 @@ export class Engine {
   // -------------------------------------------------------------------------
 
   /** The run's place context (place.json in its folder), rebuilt from the bundle as it is now when asked. */
-  async placeFor(run: Run, rebuild = false, at?: string[]): Promise<Place | null> {
+  async placeFor(run: Run, rebuild = false, at?: string[], subject?: Subject): Promise<Place | null> {
     if (!run.workspace) return null;
+    // Another subject of a group: its own place, worked out each time (place.json is the first subject's).
+    if (subject && subjectsOf(run).findIndex((x) => subjectKey(x) === subjectKey(subject)) > 0) {
+      const files = this.articleFiles(run);
+      return buildPlace({ site: this.site(), http: this.siteFetch, bundle: parseBundleText(files.bundle).bundle ?? run.meta?.seed ?? { pages: [] }, subject, at });
+    }
     const file = join(run.workspace, PLACE_JSON);
     if (!rebuild && !at && existsSync(file)) {
       try {
@@ -2048,7 +2080,8 @@ export class Engine {
   private async runLookupStage(run: Run, p: Pipeline, stageId: string, stage: LookupStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
-    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const scope = this.scopeOf(run, p, stageId, stage.each);
+    const many = subjectsOf(run).length > 1;
     const report = stage.report ?? (Object.values(p.stages).some((s) => s.type === "agent") ? "full" : "summary");
     const results: LookupOutcome[] = [];
     const sections: string[] = [];
@@ -2056,9 +2089,8 @@ export class Engine {
     const saved: string[] = [];
     const varNotes: string[] = [];
     let changed = false;
-    for (let i = 0; i < subjects.length; i++) {
-      const subject = subjects[i];
-      const who = subjects.length > 1 && subject ? subject.name : "";
+    for (const { subject, index: i } of scope) {
+      const who = many && subject ? subject.name : "";
       const base = this.stageVars(run, p, subject);
       const fe = stage.for_each;
       const terms: (string | undefined)[] = fe ? listOf(base[fe.var]).slice(0, fe.max) : [undefined];
@@ -2173,10 +2205,10 @@ export class Engine {
   private async runBranchStage(run: Run, p: Pipeline, stageId: string, stage: BranchStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
-    const subject = subjectsOf(run)[0];
+    const { subject, index } = this.subjectHere(run, p, stageId);
     let page: BundlePage | undefined;
     try {
-      page = this.articlePage(run, subject, 0).page;
+      page = this.articlePage(run, subject, index).page;
     } catch {}
     const vars = this.stageVars(run, p, subject, page);
     const value = expandTemplate(stage.value, (k) => vars[k]).trim();
@@ -2204,17 +2236,342 @@ export class Engine {
     return outcome;
   }
 
+  /**
+   * A research stage: everything a person, an organization or a building
+   * calls for, searched for each subject in scope (inside a loop over the
+   * subjects, the current one). One checklist per subject goes to the
+   * conversation; what was found goes to the Research tab and RESEARCH.md.
+   */
+  private async runResearchStage(run: Run, p: Pipeline, stageId: string, stage: ResearchStage, visit: Visit, l: LiveRun): Promise<string> {
+    const title = stage.title ?? stageId;
+    if (l.signal?.forcedBy) return l.signal.outcome;
+    const scope = stage.each === "run" ? [{ subject: subjectsOf(run)[0], index: 0 }] : this.scopeOf(run, p, stageId);
+    let looked = 0;
+    let failed = 0;
+    let changed = false;
+    for (const { subject, index } of scope) {
+      if (l.abort.signal.aborted) break;
+      const r = await this.researchSubject(run, p, stageId, stage, subject ?? { name: run.title }, index);
+      looked += r.looked;
+      failed += r.failed;
+      if (r.changed) changed = true;
+      this.log(run.id, { kind: "lookup", stage: stageId, visit: visit.n, author: title, outcome: "done", body: r.card, data: { research: true, flow: r.flow, subject: subject?.name, found: r.total } });
+    }
+    this.writeDigest(run.id);
+    this.bus.emit({ type: "research", runId: run.id });
+    if (changed && p.article.revisions) this.snapshotRevision(run, `${title}: saved what it found`, stageId, visit.n, true);
+    return looked && failed === looked ? "error" : "done";
+  }
+
+  /** Research one subject; returns its checklist. */
+  private async researchSubject(
+    run: Run,
+    p: Pipeline,
+    stageId: string,
+    stage: ResearchStage,
+    subject: Subject,
+    index: number,
+  ): Promise<{ card: string; flow: Flow; total: number; looked: number; failed: number; changed: boolean }> {
+    const many = subjectsOf(run).length > 1;
+    const who = many ? subject.name : undefined;
+    let page: BundlePage | undefined;
+    try {
+      page = this.articlePage(run, subject, index).page;
+    } catch {}
+    const base = this.stageVars(run, p, subject, page);
+    const city = (listOf(base["region.city"])[0] || subject.address?.split(",")[1]?.trim() || "").replace(/^\d.*$/, "");
+    const flow = researchFlow(stage.kind, subject.kind || (page?.kind as string | undefined), subject.name);
+    const skip = new Set<string>(stage.skip);
+    const place = flow !== "person";
+    const lines: CheckLine[] = [];
+    const problems: string[] = [];
+    const consulted = new Set<string>();
+    let looked = 0;
+    let failedLookups = 0;
+    let changed = false;
+    /** It couldn't be put on the map: the place sources say so once, not each. */
+    let noPlace = false;
+
+    // What it is called, and where.
+    const own = ownNames([subject.name, ...listOf(base["page.names"])]);
+    let { names, short } = searchNames(flow, own, city);
+    const places = unique([subject.address ?? "", ...listOf(base["page.addresses"])].filter(Boolean));
+    const clean = cleanSubjectName(subject.name);
+    if (place && !places.length && guessShape(clean) === "address") places.push(clean);
+    const addPlaces = (xs: string[]) => {
+      for (const x of xs.map((v) => v.trim()).filter(Boolean)) if (!places.some((pl) => pl.split(",")[0]!.trim().toLowerCase() === x.split(",")[0]!.trim().toLowerCase())) places.push(x);
+    };
+    const about = (source: string) => ({
+      names: unique([clean, ...own, ...names]).filter(Boolean),
+      addresses: addressForms(places),
+      partials: short,
+      ...(source !== "corpus" && city ? { city } : {}),
+    });
+    const sourceTitle = (id: string) => (id === "corpus" ? "Your directories" : (sourceInfo(id)?.title ?? id));
+
+    /** One source, once or once per term; its results recorded in the Research tab. */
+    const search = async (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>) => {
+      const merged = new Map<string, { item: FormattedItem; terms: string[]; score?: number }>();
+      let errors = 0;
+      let refused = "";
+      let error = "";
+      let sTitle = sourceTitle(source);
+      for (const [n, term] of terms.entries()) {
+        const a = args(term);
+        this.emitActivity(run.id, stageId, null, "prompt", `${subject.name} · ${label}${terms.length > 1 ? ` (${n + 1} of ${terms.length})` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(a)} in ${source}`);
+        const res = await this.lookups.run(source, a, run, { subject, subjectIndex: index });
+        sTitle = res.title || sTitle;
+        if (res.refused) {
+          refused = res.error ?? "it couldn't be searched";
+          if (/needs a place/i.test(refused)) noPlace = true;
+        }
+        else if (res.error) {
+          errors++;
+          error = res.error;
+        }
+        for (const it of res.items) {
+          const k = (it.url ?? `${it.title}|${(it.text ?? "").slice(0, 80)}`).toLowerCase();
+          const have = merged.get(k);
+          const score = typeof it.data?.score === "number" ? (it.data.score as number) : undefined;
+          if (have) {
+            if (term && !have.terms.includes(term)) have.terms.push(term);
+          } else merged.set(k, { item: it, terms: term ? [term] : [], ...(score !== undefined ? { score } : {}) });
+        }
+        if (res.items.length) this.lookups.dossier(run, [label, who, term].filter(Boolean).join(" · "), res.markdown);
+      }
+      if (!refused) {
+        consulted.add(source);
+        looked++;
+        if (terms.length && errors === terms.length) failedLookups++;
+      }
+      const items = [...merged.values()].map((m) => m.item);
+      if (items.length) addResearch(run.workspace, { stage: { id: stageId, title: label }, source, sourceTitle: sTitle, ...(who ? { subject: who } : {}), items: [...merged.values()], about: about(source) });
+      const failedAll = !!refused || (terms.length > 0 && errors === terms.length);
+      if (failedAll && !/needs a place/i.test(refused)) problems.push(`${sTitle}: ${whyFailed(refused || error)}`);
+      else if (errors) problems.push(`${sTitle}: ${errors} of ${terms.length} searches failed (${whyFailed(error)})`);
+      return { items, merged, title: sTitle, failed: failedAll, why: whyFailed(refused || error), errors };
+    };
+    const saveFrom = async (source: string, items: FormattedItem[], save: Partial<LookupSave>) => {
+      if (!stage.save || !items.length) return { used: pickItems(items, { pick: "best", within: save.within ?? 30 }, subject), note: "" };
+      const full = { pick: "best", within: 30, auto: true, cite: true, ...save } as LookupSave;
+      const used = pickItems(items, full, subject);
+      try {
+        const r = await this.saveLookup(run, p, { type: "lookup", source, save: full } as LookupStage, subject, index, items, used, base);
+        if (r.changed) changed = true;
+        const said = r.changed ? r.note.split("\n").find((x) => x.startsWith("From ") || x.startsWith("Added ")) : "";
+        return { used, note: said ? said.replace(/^From \[[^\]]*\]\([^)]*\): /, "").replace(/\.$/, "") : "" };
+      } catch (err) {
+        return { used, note: `couldn't save: ${(err as Error).message}` };
+      }
+    };
+    const line = (label: string, r: { items: FormattedItem[]; failed: boolean; why: string }, text: string, none = "nothing found") =>
+      lines.push(r.failed ? { status: "failed", label, text: r.why } : r.items.length ? { status: "done", label, text } : { status: "none", label, text: none });
+    const quoteTitle = (it?: FormattedItem) => (it ? `“${clipText(it.title, 70)}”` : "");
+
+    // ---- the building: the surveys, the parcels and their history, Wikidata
+    if (flow === "building" && !skip.has("surveys")) {
+      for (const [source, label] of [
+        ["shaard", "Historic structures survey"],
+        ["gary_heritage_survey", "Gary Black Heritage survey"],
+      ] as const) {
+        const r = await search(label, source, [undefined], () => ({}));
+        const s = await saveFrom(source, r.items, {});
+        const best = s.used[0];
+        if (best) {
+          const t = cleanSubjectName(String(best.title).split(/[,(]/)[0]!);
+          if (ownNames([t]).length) {
+            own.push(...ownNames([t]).filter((x) => !own.includes(x)));
+            names = searchNames(flow, own, city).names;
+          }
+          if (typeof best.data?.address === "string") addPlaces([best.data.address]);
+        }
+        if (r.failed || r.items.length) line(label, r, `${best ? quoteTitle(best) : `${r.items.length} found, none clearly this one`}${s.note ? ` (saved: ${s.note})` : ""}`);
+      }
+    }
+    if (flow === "building" && !skip.has("parcels")) {
+      const r = await search("Parcel", "lake_county_parcels", [undefined], () => ({}));
+      const at = r.items.filter((it) => places.some((pl) => sameAddress(String(it.data?.address ?? ""), pl)));
+      const here = r.items.filter((it) => it.distance === 0);
+      const s = await saveFrom("lake_county_parcels", r.items, {});
+      addPlaces([...at, ...here].map((it) => String(it.data?.address ?? "")));
+      const parts: string[] = [];
+      if (at.length) parts.push(`${at.map((it) => String(it.data?.address ?? it.title)).join(", ")} covers the address`);
+      const under = here.filter((h) => !at.includes(h));
+      if (under.length) parts.push(`${under.map((it) => String(it.data?.address ?? it.title)).join(", ")} under the point`);
+      if (!parts.length && r.items[0]) parts.push(`nearest is ${String(r.items[0].data?.address ?? r.items[0].title)}`);
+      // The history of each: the covering parcel (by its centre) and the one the point is in.
+      const hist: FormattedItem[] = [];
+      let histFailed = "";
+      const centres = at.filter((it) => it.data?.lat && it.data?.lon).slice(0, 2);
+      for (const c of [...centres, undefined]) {
+        const h = await search(c ? `Parcel history at ${String(c.data?.address ?? "the parcel")}` : "Parcel history where the point falls", "indiana_parcel_history", [undefined], () => (c ? { lat: c.data!.lat, lon: c.data!.lon } : {}));
+        hist.push(...h.items);
+        if (h.failed) histFailed = h.why;
+      }
+      addPlaces(hist.map((it) => String(it.data?.address ?? "")));
+      const years = unique(hist.map((it) => String(it.date ?? "").slice(0, 4)).filter(Boolean)).sort();
+      if (hist.length) parts.push(`history ${years.length > 1 ? `${years[0]}–${years.at(-1)}` : (years[0] ?? "")}${unique(hist.map((it) => String(it.data?.address ?? ""))).filter(Boolean).length > 1 ? ` (${few(unique(hist.map((it) => String(it.data?.address ?? ""))).filter(Boolean), 4)})` : ""}`);
+      else if (histFailed) parts.push(`history: ${histFailed}`);
+      if (!noPlace) line("Parcel", r, `${parts.join("; ")}${s.note ? ` (saved: ${s.note})` : ""}`);
+    }
+    if (flow !== "person" && !skip.has("wikidata") && own.length) {
+      const r = await search("Wikidata", "wikidata", [undefined], () => ({ q: `${own[0]}${city ? ` ${city}` : ""}` }));
+      const s = await saveFrom("wikidata", r.items, { within: 300 });
+      const best = s.used[0];
+      const street = best?.data?.["street address"];
+      if (Array.isArray(street)) addPlaces(street.map(String));
+      if (r.failed || best) line("Wikidata", r, `${quoteTitle(best)}${s.note ? ` (saved: ${s.note})` : ""}`);
+    }
+
+    // ---- your directories: every printed form of the name; each number of each address, round again for new ranges
+    const houses: string[] = [];
+    let dirLine: (() => void) | null = null;
+    if (!skip.has("directories")) {
+      const shape = flow === "person" ? "person" : flow === "organization" ? "business" : "auto";
+      const byName = names.length ? await search("Your directories, by name", "corpus", names.slice(0, 16), (q) => ({ q, match: shape, limit: 100 })) : null;
+      const byShort = short.length ? await search("Your directories, by shorter names", "corpus", short.slice(0, 6), (q) => ({ q, match: "business", min_score: 0.9, limit: 100 })) : null;
+      // An organization: the addresses its own listings give.
+      if (flow === "organization" && byName) addPlaces([...byName.merged.values()].filter((m) => (m.score ?? 0) >= 0.85).map((m) => String(m.item.data?.address ?? "")));
+      let atAddresses: Awaited<ReturnType<typeof search>> | null = null;
+      if (place) {
+        for (let round = 0; round < 3; round++) {
+          const fresh = applyFilters(places, ["expand"]).filter((h) => !houses.includes(h));
+          if (!fresh.length) break;
+          houses.push(...fresh.slice(0, 60 - houses.length));
+          const r = await search("Your directories, at each address", "corpus", fresh.slice(0, 60), (q) => ({ q, match: "address", min_score: 0.9, limit: 200 }));
+          atAddresses = atAddresses ? { ...r, items: [...atAddresses.items, ...r.items], merged: new Map([...atAddresses.merged, ...r.merged]) } : r;
+          // A listing that gives a range (908-12 Bway): its numbers are searched too.
+          const ranges = applyFilters([...r.merged.values()].filter((m) => (m.score ?? 0) >= 0.9).map((m) => String(m.item.data?.address ?? "")).filter(Boolean), ["ranges"]);
+          const before = places.length;
+          addPlaces(ranges);
+          if (places.length === before || houses.length >= 60) break;
+        }
+      }
+      const searchedAny = byName || byShort || atAddresses;
+      // Said at the end, once the run knows the directories were searched (the editions that don't list it).
+      if (searchedAny) {
+        const at = lines.length;
+        dirLine = () => {
+        const d = this.researchDigest(run.id, who);
+        const listed = unique(d.timeline.map((t) => t.year));
+        const editions = d.searched.directories;
+        const what = [names.length ? "by name" : "", houses.length ? `at ${rangeSummary(houses)}` : ""].filter(Boolean).join(" and ");
+        const all = [byName, byShort, atAddresses].filter((x): x is NonNullable<typeof x> => !!x);
+        const failedAll = all.every((x) => x.failed);
+        lines.splice(at, 0,
+          failedAll
+            ? { status: "failed", label: "Your directories", text: all[0]!.why }
+            : d.timeline.length
+              ? {
+                  status: "done",
+                  label: "Your directories",
+                  text:
+                    `${d.timeline.length} listing${d.timeline.length === 1 ? "" : "s"} in ${listed.length}${editions ? ` of ${editions}` : ""} edition${(editions || listed.length) === 1 ? "" : "s"} (${listed.length > 1 ? `${listed[0]}–${listed.at(-1)}` : listed[0]}), ${what}` +
+                    (d.notListed.length ? `; not listed in ${few(d.notListed.map((e) => e.year), 6)}` : "") +
+                    (d.maybe.length ? `; ${d.maybe.length} possible match${d.maybe.length === 1 ? "" : "es"} to check` : ""),
+                }
+              : { status: "none", label: "Your directories", text: `nothing ${what}${editions ? ` in ${editions} edition${editions === 1 ? "" : "s"}` : ""}${d.maybe.length ? `; ${d.maybe.length} possible match${d.maybe.length === 1 ? "" : "es"} to check` : ""}` },
+        );
+        };
+      } else if (!names.length && !houses.length) lines.push({ status: "none", label: "Your directories", text: "no name or address to search by" });
+    }
+
+    // ---- the newspapers and the archives: the names as printed in a paper, the addresses as given
+    const phrases = searchPhrases(flow, own, names, places).slice(0, 12);
+    if (phrases.length && !skip.has("newspapers")) {
+      const parts: string[] = [];
+      const rs = [
+        await search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q })),
+        await search("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })),
+      ];
+      for (const r of rs) parts.push(r.failed ? `${r.title} ✗ ${r.why}` : `${r.title} ${r.items.length}`);
+      const n = rs.reduce((k, r) => k + r.items.length, 0);
+      const naming = this.research(run.id).filter((h) => (h.source === "hoosier_chronicles" || h.source === "loc_newspapers") && (h.subject ?? undefined) === who && (h.relevanceBy === "name" || h.relevanceBy === "both" || h.relevanceBy === "address")).length;
+      lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Newspapers", text: parts.join(" · ") } : { status: n ? "done" : "none", label: "Newspapers", text: `${n ? `${n} (${naming} name it or its address)` : "nothing found"} · ${parts.join(" · ")}` });
+    }
+    if (phrases.length && !skip.has("archives")) {
+      const r = await search("Internet Archive", "internet_archive", phrases.slice(0, 8), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
+      line("Internet Archive", r, `${r.items.length}: ${few(r.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`);
+    }
+
+    // ---- the place: maps, aerials, photographs (not when it couldn't be placed)
+    if (place && !noPlace && !skip.has("maps")) {
+      const parts: string[] = [];
+      const rs = [];
+      for (const [source, label] of [
+        ["sanborn", "Sanborn maps"],
+        ["allmaps", "Historic maps (Allmaps)"],
+        ["openhistoricalmap", "OpenHistoricalMap"],
+      ] as const) {
+        const r = await search(label, source, [undefined], () => ({}));
+        rs.push(r);
+        if (r.items.length) parts.push(`${label} ${r.items.length}`);
+      }
+      const n = rs.reduce((k, r) => k + r.items.length, 0);
+      if (!noPlace) lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Maps", text: rs[0]!.why } : { status: n ? "done" : "none", label: "Maps", text: n ? parts.join(" · ") : "none of the place" });
+    }
+    if (place && !noPlace && !skip.has("aerials")) {
+      const rs = [await search("Aerial photos (IndianaMap)", "indiana_aerials", [undefined], () => ({})), await search("Aerial photos (NAIP)", "naip", [undefined], () => ({}))];
+      const years = unique(rs.flatMap((r) => r.items.map((it) => String(it.date ?? "").slice(0, 4))).filter(Boolean)).sort();
+      const n = rs.reduce((k, r) => k + r.items.length, 0);
+      lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Aerials", text: rs[0]!.why } : { status: n ? "done" : "none", label: "Aerials", text: n ? `${n}: ${few(years, 12)}` : "none of the place" });
+    }
+    if (place && !noPlace && !skip.has("photos")) {
+      const r = await search("Photographs", "commons", [undefined], () => ({ radius: 150 }));
+      const s = await saveFrom("commons", r.items, { images: 4, pick: "all" });
+      line("Photographs", r, `${r.items.length}${s.note ? ` (${s.note.replace(/^Added/, "added")})` : ""}`, "none nearby");
+    }
+
+    if (noPlace) {
+      const why = "it couldn't be put on the map (no shape, and its address didn't geocode), so the parcels, maps, aerials and photographs weren't searched";
+      lines.push({ status: "failed", label: "The place", text: `${why}. Give it an address or a footprint and run Research again.` });
+      problems.push(`the place: ${why}`);
+    }
+    // What it searched, kept with the subject (the Variables panel, the readback); no log lines.
+    this.putVars(run, subject, {
+      flow: [flow],
+      names,
+      short_names: short,
+      places,
+      addresses: addressForms(places),
+      house_addresses: houses,
+      search_terms: phrases,
+    });
+    const m = this.mustRun(run.id).meta ?? {};
+    const key = this.varScopeKey(run, subject);
+    this.setRun(run.id, {
+      meta: {
+        ...m,
+        consulted: unique([...(m.consulted ?? []), ...consulted]),
+        researched: { ...m.researched, [key]: { flow, problems, consulted: [...consulted] } },
+      },
+    });
+    (dirLine as (() => void) | null)?.();
+    this.writeDigest(run.id);
+    const total = this.research(run.id).filter((h) => (h.subject ?? undefined) === who).length;
+    return { card: checklist(subject.name, flow, lines, total), flow, total, looked, failed: failedLookups, changed };
+  }
+
+  /** Set a subject's variables quietly (a research stage's: what it searched). */
+  private putVars(run: Run, subject: Subject | undefined, values: Record<string, string[]>) {
+    const key = this.varScopeKey(run, subject);
+    const m = this.mustRun(run.id).meta ?? {};
+    this.setRun(run.id, { meta: { ...m, vars: { ...m.vars, [key]: { ...m.vars?.[key], ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k, unique(v.filter(Boolean))])) } } } });
+    this.bus.emit({ type: "vars", runId: run.id });
+  }
+
   /** A vars stage: set run variables from templates. */
   private async runVarsStage(run: Run, p: Pipeline, stageId: string, stage: VarsStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
-    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const scope = this.scopeOf(run, p, stageId, stage.each);
+    const subjects = scope.map((x) => x.subject);
     const before = stage.if_new ? listOf(this.stageVars(run, p, subjects[0])[stage.if_new]) : [];
     const notes: string[] = [];
-    for (const subject of subjects) {
+    for (const { subject, index } of scope) {
       let page: BundlePage | undefined;
       try {
-        page = this.articlePage(run, subject, subjectsOf(run).indexOf(subject!)).page;
+        page = this.articlePage(run, subject, index).page;
       } catch {}
       const vars = this.stageVars(run, p, subject, page);
       const r = this.applyRunVars(run, p, subject, stage.set, (k) => vars[k]);
@@ -2369,14 +2726,14 @@ export class Engine {
   private async runFillStage(run: Run, p: Pipeline, stageId: string, stage: FillStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
-    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const scope = this.scopeOf(run, p, stageId, stage.each);
+    const subjects = scope.map((x) => x.subject);
     const notes: string[] = [];
     let changed = false;
-    for (let i = 0; i < subjects.length; i++) {
-      const subject = subjects[i];
+    for (const { subject, index: i } of scope) {
       const { page } = this.articlePage(run, subject, i);
       const h = resolveFill(stage, (k) => this.stageVars(run, p, subject, page)[k]);
-      if (stage.place && i === 0) h.links.push(...(await this.placeLinks(run, page)));
+      if (stage.place) h.links.push(...(await this.placeLinks(run, page, subject)));
       const r = this.hydrate(run, subject, i, h, stage.overwrite);
       if (r.changes.length) changed = true;
       const who = subjects.length > 1 ? `**${subject?.name ?? pageName(page)}**: ` : "";
@@ -2390,8 +2747,8 @@ export class Engine {
   }
 
   /** Where the subject is, as links: the streets it fronts (located_on) and the districts it lies in (located_in), from the site's map. */
-  private async placeLinks(run: Run, page: BundlePage): Promise<Row[]> {
-    const place = await this.placeFor(run).catch(() => null);
+  private async placeLinks(run: Run, page: BundlePage, subject?: Subject): Promise<Row[]> {
+    const place = await this.placeFor(run, false, undefined, subject).catch(() => null);
     const today = place?.snapshots[0];
     if (!today) return [];
     const kind = String(page.kind ?? "");
@@ -2406,13 +2763,12 @@ export class Engine {
   private async runComposeStage(run: Run, p: Pipeline, stageId: string, stage: ComposeStage, visit: Visit, l: LiveRun): Promise<string> {
     const title = stage.title ?? stageId;
     if (l.signal?.forcedBy) return l.signal.outcome;
-    const subjects = stage.each === "run" ? [undefined] : subjectsOf(run);
+    const scope = this.scopeOf(run, p, stageId, stage.each);
     const v = await this.vocabulary();
     const region = this.settings.get().region;
     const notes: string[] = [];
     let written = 0;
-    for (let i = 0; i < subjects.length; i++) {
-      const subject = subjects[i];
+    for (const { subject, index: i } of scope) {
       const { bundle, index, page } = this.articlePage(run, subject, i);
       const name = pageName(page);
       const key = name.toLowerCase();
@@ -3098,9 +3454,14 @@ export class Engine {
    * the editions that don't list the subject), the strongest few results of
    * each source, what the place sources have.
    */
-  researchDigest(runId: string): Digest {
+  researchDigest(runId: string, subjectName?: string): Digest {
     const run = this.mustRun(runId);
-    const hits = run.workspace ? readResearch(run.workspace) : [];
+    const subjects = subjectsOf(run);
+    const many = subjects.length > 1;
+    // In a run of several, each subject's own: the one named, or the first.
+    const subject = many ? (subjects.find((x) => x.name.toLowerCase() === (subjectName ?? "").toLowerCase()) ?? subjects[0]!) : subjects[0];
+    const all = run.workspace ? readResearch(run.workspace) : [];
+    const hits = many ? all.filter((h) => (h.subject ?? "").toLowerCase() === subject!.name.toLowerCase()) : all;
     // Editions only when the corpus was searched: "not listed" means looked and not found.
     const editions = run.meta?.consulted?.includes("corpus")
       ? [
@@ -3112,11 +3473,23 @@ export class Engine {
           ).values(),
         ]
       : [];
-    const vars = run.meta?.vars?.[""] ?? {};
-    const first = subjectsOf(run)[0];
-    const own = first ? (run.meta?.vars?.[this.varScopeKey(run, first)] ?? {}) : {};
-    const all = { ...vars, ...own };
-    return buildDigest(hits, editions, { flow: all.flow?.[0], vars: all, consulted: run.meta?.consulted });
+    const key = subject ? this.varScopeKey(run, subject) : "";
+    const vars = { ...(run.meta?.vars?.[""] ?? {}), ...(run.meta?.vars?.[key] ?? {}) };
+    const researched = run.meta?.researched?.[key];
+    return buildDigest(hits, editions, {
+      flow: researched?.flow ?? vars.flow?.[0],
+      vars,
+      consulted: researched?.consulted ?? run.meta?.consulted,
+      problems: researched?.problems,
+      ...(many && subject ? { subject: subject.name } : {}),
+    });
+  }
+
+  /** Every subject's digest, in order (one for a run of one). */
+  researchDigests(runId: string): Digest[] {
+    const run = this.mustRun(runId);
+    const subjects = subjectsOf(run);
+    return subjects.length > 1 ? subjects.map((x) => this.researchDigest(runId, x.name)) : [this.researchDigest(runId)];
   }
 
   /** RESEARCH.md: the digest, in the article folder. */
@@ -3124,7 +3497,7 @@ export class Engine {
     const run = this.store.getRun(runId);
     if (!run?.workspace || !existsSync(run.workspace)) return;
     try {
-      writeFileSync(join(run.workspace, DIGEST_FILE), digestMarkdown(this.researchDigest(runId), run.title));
+      writeFileSync(join(run.workspace, DIGEST_FILE), runDigestMarkdown(run.title, this.researchDigests(runId)));
     } catch {}
   }
 
@@ -3543,6 +3916,12 @@ const hashText = (s: string) => Bun.hash(s.trim()).toString(36);
 /** A run's subjects: the ones it was given, or its title. */
 function subjectsOf(run: Run): Subject[] {
   return run.meta?.subjects?.length ? run.meta.subjects : [{ name: run.title }];
+}
+
+/** A subjects loop's item as the subject it stands for: "**Palace Theater** (building), 791 Broadway". */
+function subjectLabel(run: Run, text: string): string {
+  const s = subjectsOf(run).find((x) => subjectItem(x) === text);
+  return s ? `**${s.name}**${s.kind ? ` (${s.kind})` : ""}${s.address ? `, ${s.address}` : ""}` : firstLine(text);
 }
 
 function subjectItem(s: Subject): string {

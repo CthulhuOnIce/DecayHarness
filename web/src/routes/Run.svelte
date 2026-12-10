@@ -429,7 +429,7 @@
           class:idle={!li?.visits && !li?.current}
           onclick={() => {
             focus = sid;
-            setTab(s.type === "agent" || s.type === "command" || s.type === "check" || s.type === "lookup" || s.type === "fill" || s.type === "compose" || s.type === "vars" || s.type === "branch" ? "agents" : "graph");
+            setTab(s.type === "agent" || s.type === "command" || s.type === "check" || s.type === "lookup" || s.type === "fill" || s.type === "compose" || s.type === "vars" || s.type === "branch" || s.type === "research" ? "agents" : "graph");
           }}
           title="{s.title}: {li?.visits ?? 0} runs{li?.last ? `, last ${li.last}` : ''}"
         >

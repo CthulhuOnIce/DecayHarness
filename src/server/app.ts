@@ -1,4 +1,5 @@
 /** HTTP API, live event stream, MCP endpoint and the web UI. */
+import { summaryLine } from "../engine/digest";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Hono } from "hono";
@@ -320,7 +321,14 @@ export function createApp(engine: Engine, opts: AppOptions) {
   });
 
   // The Research tab: what lookups found, and using it.
-  api.get("/runs/:id/research", (c) => c.json({ hits: engine.research(c.req.param("id")), digest: engine.researchDigest(c.req.param("id")) }));
+  // ?subject=: that subject's digest, in a run of several (the first by default); `subjects` a line each.
+  api.get("/runs/:id/research", (c) => {
+    const id = c.req.param("id");
+    const digests = engine.researchDigests(id);
+    const want = (c.req.query("subject") ?? "").toLowerCase();
+    const digest = digests.find((d) => (d.subject ?? "").toLowerCase() === want) ?? digests[0]!;
+    return c.json({ hits: engine.research(id), digest, subjects: digests.length > 1 ? digests.map((d) => ({ name: d.subject!, flow: d.flow, summary: summaryLine(d) })) : [] });
+  });
   api.post("/runs/:id/research/:hit", async (c) => {
     const b = await c.req.json<{ action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }>();
     if (!["cite", "name", "address", "fact", "dismiss", "restore"].includes(b.action)) return c.json({ error: "action is cite, name, address, fact, dismiss or restore" }, 400);

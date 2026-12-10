@@ -16,6 +16,9 @@
 
   let hits = $state<ResearchHit[] | null>(null);
   let digest = $state<ResearchDigest | null>(null);
+  /** In a run of several subjects: each one's line, and the one shown. */
+  let subjects = $state<{ name: string; flow?: string; summary: string }[]>([]);
+  let subject = $state("");
   /** What to read first, or every result. */
   let view = $state<"first" | "all">("first");
   let vars = $state<RunVars>({});
@@ -31,9 +34,11 @@
 
   async function load() {
     try {
-      const [r, v] = await Promise.all([api.research(runId), api.vars(runId)]);
+      const [r, v] = await Promise.all([api.research(runId, subject || undefined), api.vars(runId)]);
       hits = r.hits;
       digest = r.digest;
+      subjects = r.subjects;
+      if (!subject && r.digest.subject) subject = r.digest.subject;
       vars = v.vars;
     } catch (err) {
       toasts.error(err);
@@ -56,6 +61,7 @@
   const shown = $derived(
     (hits ?? [])
       .filter((h) => showDismissed || !h.dismissed)
+      .filter((h) => subjects.length < 2 || !subject || h.subject === subject)
       .filter((h) => !source || h.source === source)
       .filter((h) => {
         if (!filter.trim()) return true;
@@ -177,6 +183,17 @@
     </div>
   {/if}
 
+  {#if view === "first" && subjects.length > 1}
+    <div class="card subjects">
+      {#each subjects as s (s.name)}
+        <button class="subj" class:on={s.name === subject} onclick={() => ((subject = s.name), void load())}>
+          <b>{s.name}</b>{#if s.flow}<span class="small muted"> · {s.flow}</span>{/if}
+          <span class="small muted sum">{s.summary}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#if view === "first" && hits?.length && digest}
     <p class="small muted">
       What to consult, out of {digest.total} results: the directories year by year, and the results that name this subject or are at its address ({digest.rest} more under <i>Every result</i>).
@@ -210,6 +227,30 @@
         {/if}
       </section>
     {/if}
+    {#if digest.maybe?.length}
+      <section class="card card-pad">
+        <h3>Possible matches</h3>
+        <p class="small muted">Close to a name or an address searched, but not clearly this subject: a misspelling, an OCR slip, a namesake. Check each against the scan.</p>
+        <table class="timeline">
+          <tbody>
+            {#each digest.maybe as t, i (i)}
+              {@const h = hits?.find((x) => x.id === t.hit)}
+              <tr>
+                <td class="year">{t.year}</td>
+                <td><span class="mono">{t.listing}</span>{#if t.why}<div class="small muted">{t.why}</div>{/if}{#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}</td>
+                <td class="small muted">{t.edition}{t.page ? `, p. ${t.page}` : ""}</td>
+                <td class="acts">
+                  {#if h && !h.dismissed}
+                    <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="It is this subject: add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
+                    <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </section>
+    {/if}
     {#if digest.first.length}
       <h3 class="sec">Read first</h3>
       <ul class="hits">{#each digest.first as h (h.id)}{@render hitCard(h)}{/each}</ul>
@@ -218,7 +259,18 @@
       <h3 class="sec">At the place</h3>
       <ul class="hits">{#each digest.place as h (h.id)}{@render hitCard(h)}{/each}</ul>
     {/if}
-    {#if !digest.timeline.length && !digest.first.length && !digest.place.length}
+    {#if digest.aerials?.length}
+      <h3 class="sec">Aerial photos, year by year</h3>
+      <div class="strip">
+        {#each digest.aerials as a (a.id)}
+          <a class="aerial" href={a.item.url ?? a.item.image} target="_blank" rel="noopener" title={a.item.title}>
+            {#if a.item.image}<img src={a.item.image} alt={a.item.title} loading="lazy" />{/if}
+            <span class="small">{(a.item.date ?? a.item.title).slice(0, 10)}</span>
+          </a>
+        {/each}
+      </div>
+    {/if}
+    {#if !digest.timeline.length && !digest.first.length && !digest.place.length && !digest.maybe?.length && !digest.aerials?.length}
       <div class="card card-pad"><p class="muted">Nothing clearly names this subject or is at its address. Look through <button class="linklike" onclick={() => (view = "all")}>every result</button>.</p></div>
     {/if}
     {#if digest.searched.lines.length}
@@ -498,5 +550,51 @@
   }
   .add input.grow {
     min-width: 160px;
+  }
+  .subjects {
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+    gap: 2px;
+  }
+  .subj {
+    all: unset;
+    cursor: pointer;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    align-items: baseline;
+    padding: 6px 10px;
+    border-radius: 6px;
+  }
+  .subj:hover {
+    background: var(--bg-2, rgba(127, 127, 127, 0.08));
+  }
+  .subj.on {
+    background: var(--accent-bg, rgba(80, 120, 255, 0.12));
+  }
+  .subj .sum {
+    flex-basis: 100%;
+  }
+  .strip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+  }
+  .aerial {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    text-decoration: none;
+  }
+  .aerial img {
+    width: 120px;
+    height: 120px;
+    object-fit: cover;
+    border-radius: 4px;
+    border: 1px solid var(--line, #ddd);
   }
 </style>

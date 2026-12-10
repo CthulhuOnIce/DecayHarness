@@ -349,6 +349,33 @@ export const BranchStage = z.object({
     .refine((c) => !("other" in c) && !("error" in c) && !("exhausted" in c), "other, error and exhausted are taken"),
 });
 
+export const RESEARCH_STEPS = ["surveys", "parcels", "wikidata", "directories", "newspapers", "archives", "maps", "aerials", "photos"] as const;
+
+/**
+ * Researches a subject with no agent, in one step: works out whether it is a
+ * person, an organization or a building, then searches everything that
+ * kind of subject calls for (the surveys and the parcels, every printed form
+ * of its name and each address of a range in your directories, the
+ * newspapers, the archives, the maps, aerials and photographs). Inside a loop
+ * over the subjects it researches the current one; otherwise each in turn.
+ * What it found goes to the Research tab and RESEARCH.md, a checklist of it
+ * to the conversation. Outcomes: done, error (nothing could be searched).
+ */
+export const ResearchStage = z.object({
+  type: z.literal("research"),
+  ...StageBase,
+  /** auto: the subject's kind, else its page's, else what its name looks like. */
+  kind: z.enum(["auto", "person", "organization", "building"]).default("auto"),
+  /** Steps to leave out. */
+  skip: z.array(z.enum(RESEARCH_STEPS)).default([]),
+  /** Write what the surveys, the parcel, Wikidata and the photographs say about it into the page (fields you edited are left alone). */
+  save: z.boolean().default(true),
+  /** Search newspapers in this state (Chronicling America). */
+  state: z.string().default("Indiana"),
+  /** subject: each subject (the loop's current one); run: the first. */
+  each: z.enum(["subject", "run"]).default("subject"),
+});
+
 /**
  * Asks a person, and waits: a question with a box to type into (saved to a
  * variable), a list to tick (the ticked values saved to a variable), and a
@@ -424,7 +451,7 @@ export const EndStage = z.object({
   status: z.enum(["success", "failure"]).default("success"),
 });
 
-export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, AskStage, LoopStage, LookupStage, FillStage, VarsStage, BranchStage, ComposeStage, EndStage]);
+export const Stage = z.discriminatedUnion("type", [AgentStage, CommandStage, CheckStage, GateStage, AskStage, LoopStage, LookupStage, FillStage, VarsStage, BranchStage, ResearchStage, ComposeStage, EndStage]);
 export type Stage = z.infer<typeof Stage>;
 export type AgentStage = z.infer<typeof AgentStage>;
 export type CommandStage = z.infer<typeof CommandStage>;
@@ -435,6 +462,7 @@ export type LookupStage = z.infer<typeof LookupStage>;
 export type FillStage = z.infer<typeof FillStage>;
 export type VarsStage = z.infer<typeof VarsStage>;
 export type BranchStage = z.infer<typeof BranchStage>;
+export type ResearchStage = z.infer<typeof ResearchStage>;
 export type AskStage = z.infer<typeof AskStage>;
 export type ComposeStage = z.infer<typeof ComposeStage>;
 export type EndStage = z.infer<typeof EndStage>;
@@ -529,6 +557,8 @@ export function stageOutcomes(stage: Stage): string[] {
       return [...(stage.choices ? Object.keys(stage.choices) : ["answered"]), "exhausted"];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL_OUTCOMES];
+    case "research":
+      return ["done", ...UNIVERSAL_OUTCOMES];
     case "end":
       return [];
   }

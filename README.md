@@ -239,7 +239,7 @@ past the size limit; what's left is packed by street and place. The preview
 | **NWI rewrite** (`nwi-rewrite`) | the four research passes (Sanborn, internet, directories, parcel), each reviewed → writer → strict check (400 words, `map`/`directory`/`public_record` sources, preserved id/slug/footprint/links, ids only) → fact-checker → human approval |
 | **Research question** (`research`) | researcher → done |
 | **Skeleton (no AI)** (`skeleton`) | fill in what the run was told → SHAARD, the Gary Black Heritage survey, the parcel, Wikidata and Commons, each saving what it finds into the page (and your directories searched by name and address, for the Research tab) → streets and district from the map → compose a cited skeleton → check → done. Runs with `--backend none` |
-| **Research (no AI): people, organizations, buildings** (`research-pack`) | a branch on what the subject is (its kind, or what its name looks like). **Person**: every printed form of the name in your directories. **Organization**: its names, then the shorter ones it was listed under ("Sears" for Sears, Roebuck & Co.), then everyone at the addresses its listings give. **Building** (and anything else): the surveys, the parcel and its history, Wikidata, then who was listed at each address: a range (900-910 Broadway, or the parcel's) is searched number by number on its side of the street, and a listing that gives another range (908-12 Bway) adds its numbers and goes round again → everyone: Hoosier State Chronicles, Chronicling America, the Internet Archive → buildings and organizations: Sanborn, Allmaps, OpenHistoricalMap, aerials, photographs, streets and district → compose the cited skeleton → check → *Read first, then finish it*: a person reads the digest (tenants by year, where a person lived and worked, or an organization's listings and locations; the results that name the subject or are at its address; what was searched), cites what's right and approves |
+| **Research (no AI)** (`research-pack`) | each subject in turn (a loop over the subjects): what we were told → **Research** (one step: a person, an organization or a building, see [Researching a subject](#researching-a-subject)) → streets and district → the cited skeleton → the next subject; then the bundle check → *Read first, then finish it*: a person reads each subject's section of the Research tab (its listings year by year, possible matches, what names it, the maps and aerials, what was searched), cites what's right and approves |
 | **Search (no AI)** (`search`) | your sources as a search engine: asks what to look for (a person, a business or an address, one a line) → every way it may have been printed, with tick-boxes to leave some out → your directories, Hoosier State Chronicles, Chronicling America, the Internet Archive → the results in the Research tab → *New search* (the last one back in the box) or *Finish* |
 | **Stub from lookups** (`lookup-stub`) | lookups, no agent (Indiana aerials, NAIP, SHAARD, the Gary Black Heritage survey, the parcel, Sanborn atlases, Wikidata, newspapers, Library of Congress photos, Commons, Street View) → one writer → check → done |
 
@@ -339,6 +339,67 @@ over MCP, `waiting` lists it with its form and `decide` answers it
 (`choice`, `text`, `picked`). The answer is logged in the conversation, and
 what was typed is kept as typed (a `${…}` in it isn't expanded).
 
+### Researching a subject
+
+A `research` stage researches a subject with no agent, in one step, by what
+it is. It takes the subject's kind (or its page's), else what its name looks
+like; an event, a piece of media or an unnamed kind is researched as a
+building, led by its address:
+
+- **A building**: the historic structures and heritage surveys; the parcel
+  that covers its address (765-95 BROADWAY covers 791 Broadway) and the one
+  its point falls in, with each one's history year by year; Wikidata; who
+  your directories list at each of its addresses, number by number on its
+  side of the street (900-910 Broadway is 900, 902 … 910; a listing that
+  gives another range, 908-12 Bway, adds 912 and goes round again, three
+  rounds at most); the newspapers and the archives by its names and
+  addresses; the Sanborn maps, Allmaps, OpenHistoricalMap, every aerial
+  photo (IndianaMap and NAIP), and photographs.
+- **An organization**: every form of its name in your directories, and the
+  shorter ones it was listed under ("Sears" for Sears, Roebuck & Co.; a
+  match on one alone is only a lead), then everyone at the addresses its
+  listings give; Wikidata; the papers; the place.
+- **A person**: every way the name was printed (Smith Jno A, J. A. Smith…)
+  in your directories; the papers and the archives by the forms a paper
+  prints ("John A. Smith", "John Smith", not "J. Smith", which would find
+  every J. Smith).
+
+Names are searched as printed: "Office Building (SB#16)" loses its catalogue
+number, and a name that only says what kind of place it is ("Office
+Building", "Old First Church") isn't searched as a name at all; the
+addresses are. Addresses come from everywhere: the subject, its page, the
+surveys, the parcels and their history, Wikidata. A surname one letter off
+(an OCR slip, a misprint: "Smiht", "Smyth") with the right given name is
+kept as a **possible match** to check against the scan, not taken as it.
+
+```yaml
+  research:
+    type: research
+    kind: auto                # person | organization | building
+    skip: [newspapers]        # surveys, parcels, wikidata, directories, newspapers, archives, maps, aerials, photos
+    save: true                # (true) what the surveys, the parcel, Wikidata and photographs say goes into the page
+    state: Indiana            # for Chronicling America
+    on: { done: where }
+```
+
+Inside a loop over the subjects it researches the current subject, so a
+group is done one subject at a time; outside one, each subject in turn. The
+conversation gets one checklist per subject:
+
+> **Palace Theater** · a building · 37 results
+> - ✓ **Parcel**: 765-95 BROADWAY covers the address; 784 BROADWAY under the point; history 2013–2025
+> - ✓ **Your directories**: 6 listings in 3 of 4 editions (1922–1930), by name and at 765–795 Broadway; not listed in 1935
+> - ✓ **Newspapers**: 12 (4 name it or its address) · Hoosier State Chronicles ✗ blocked by the site · Chronicling America 12
+> - ✓ **Aerials**: 7: 2005, 2012, 2013, 2017, 2018, 2022, 2023
+
+What it searched (the names, the short names, the places, each house number,
+the phrases) is kept in the subject's variables, for the Variables panel and
+the readback.
+
+Every stage that acts on subjects (lookup, fill, vars, branch, ask,
+compose, research) does the same inside a loop over the subjects: the
+current subject only. A branch there decides by its own subject.
+
 ### Branches
 
 A `branch` stage sends a run one way or another by what a value is, with no
@@ -360,6 +421,8 @@ gets one line: "Palace Theater: `${subject.kind|…}` is “building” → **bu
 `${subject.shape}` is what the subject's name looks like (person, business
 or address), for subjects without a kind. In the editor, *Branch (by kind)*
 takes the cases one a line (`organization = organization, business`).
+Inside a loop over the subjects, the current subject decides; otherwise the
+first.
 
 A `vars` stage with `if_new: places` routes `new` when that variable gained
 values in this visit, for a loop that goes round while it finds more (with
@@ -664,7 +727,11 @@ subject's town (*Where the subjects are*, or the address's) counts for less,
 since every town had a Palace Theater.
 
 *Read first* (the tab's default, and `RESEARCH.md` in the article folder) is
-what to consult out of the hundreds of results:
+what to consult out of the hundreds of results. In a run of several
+subjects, it is per subject: the tab lists them, a line each (its listings,
+possible matches, what to read first, maps and aerials, sources that
+couldn't be searched), and shows the one you pick; RESEARCH.md starts with
+the same index, then a section each.
 
 - **The directories**, year by year, with the page and the crop, by what
   the run's research flow (its `flow` variable) was:
@@ -679,14 +746,19 @@ what to consult out of the hundreds of results:
   - Otherwise **In the directories**: what each edition lists under the
     name and at the address, and the editions that list neither (a business
     missing from 1930 on probably closed).
+- **Possible matches**: directory listings close to a name or an address
+  searched but not clearly it (a misspelling, an OCR slip, a namesake),
+  with what each was close to. Cite the right ones, dismiss the rest.
 - **Read first**: the few results of each source that name the subject or
   are at its address, strongest first.
-- **At the place**: the best of the maps, the historic map, the parcel
-  history and the aerials.
+- **At the place**: the best of the maps, the historic map and the parcel
+  history.
+- **Aerial photos, year by year**: every one, oldest first, as a strip.
 - **What was searched**: the names, the shorter names, the addresses with
   what a range stood for (900-910 Broadway → 900, 902 … 910), the
-  directories and their years, and the sources, so you know what "not
-  listed" covers.
+  directories and their years, the sources, and the ones that couldn't be
+  searched (blocked, timed out, or no place on the map), so you know what
+  "not listed" covers.
 
 *Every result* has the rest. Nothing there is in the article until a person
 uses it:
@@ -697,8 +769,9 @@ uses it:
   revision of yours.
 - **Dismiss** hides one that isn't about the subject (and **Restore**).
 
-In a pipeline with no agent stages a lookup writes one line to the
-conversation ("4 results for 6 values of `search_terms`… The results are in
+In a pipeline with no agent stages the conversation stays short: no line for
+the route out of a step with no agent, none for a fill that changed nothing,
+one checklist per subject from a research step, and one line from a lookup ("4 results for 6 values of `search_terms`… The results are in
 the Research tab and DOSSIER.md"); with agents, every result, as before
 (`report: summary | full` sets it). Fields a person edited by hand (summary,
 status, a fact) are never overwritten by a `save`, a fill or a Research action,

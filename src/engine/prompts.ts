@@ -235,6 +235,7 @@ function roleLabel(s: Stage): string {
   if (s.type === "fill") return "fills in page details from templates (no agent)";
   if (s.type === "vars") return `sets run variables (${Object.keys(s.set).join(", ")}) (no agent)`;
   if (s.type === "compose") return "writes a skeleton article from the page's details (no agent)";
+  if (s.type === "research") return `researches ${s.kind === "auto" ? "each subject as a person, an organization or a building" : `each subject as a ${s.kind}`} (no agent): its results go into the Research tab and RESEARCH.md`;
   if (s.type === "branch") return `routes by ${s.value} (${Object.keys(s.cases).join(", ")} or other)`;
   if (s.type === "ask") return `asks a person${s.input ? ` (their answer in \`${s.input.var}\`)` : ""}${s.choices ? `, who chooses ${Object.values(s.choices).join(" / ")}` : ""}`;
   return s.type === "gate" ? "human approval gate" : s.type === "command" ? "command" : `end: run ${s.status === "success" ? "succeeds" : "fails"}`;

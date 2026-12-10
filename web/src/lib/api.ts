@@ -82,14 +82,18 @@ export interface TimelineRow {
   by: "name" | "address" | "both" | "partial";
   number?: string;
   also?: boolean;
+  why?: string;
   hit: string;
 }
 export interface ResearchDigest {
+  subject?: string;
   flow?: "person" | "organization" | "building";
-  searched: { names: string[]; short: string[]; addresses: { address: string; numbers: number[] }[]; sources: string[]; directories: number; span?: [string, string]; lines: string[] };
+  searched: { names: string[]; short: string[]; addresses: { address: string; numbers: number[] }[]; sources: string[]; directories: number; span?: [string, string]; problems?: string[]; lines: string[] };
   timeline: TimelineRow[];
   more: Record<string, number>;
   notListed: { title: string; year: string }[];
+  maybe: TimelineRow[];
+  aerials: ResearchHit[];
   first: ResearchHit[];
   place: ResearchHit[];
   total: number;
@@ -294,7 +298,8 @@ export const api = {
     return call<{ stats: CacheStats[]; entries: CacheEntry[] }>(`/cache?${p}`);
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
-  research: (id: string) => call<{ hits: ResearchHit[]; digest: ResearchDigest }>(`/runs/${id}/research`),
+  research: (id: string, subject?: string) =>
+    call<{ hits: ResearchHit[]; digest: ResearchDigest; subjects: { name: string; flow?: string; summary: string }[] }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
   researchAction: (id: string, hit: string, b: { action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }) =>
     call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
   vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),

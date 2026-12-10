@@ -7,7 +7,7 @@
  * Served at POST /mcp (same network policy and token as the UI), and over
  * stdio by `decayharness mcp`, which forwards to a running server.
  */
-import { digestMarkdown } from "../engine/digest";
+import { runDigestMarkdown } from "../engine/digest";
 import { itemsFromBundle, subjectsFromText } from "../core/batchitems";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle, formatReport } from "../core/checks";
@@ -472,7 +472,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
           const r = engine.researchAction(id, str(a.hit)!, a.action as "cite", { value: str(a.value) || undefined, key: str(a.key) || undefined, from: str(a.from) || undefined, until: str(a.until) || undefined });
           return [r.changes.length ? `Changed: ${r.changes.join("; ")}.` : "Nothing new in the article.", r.cite ? `Cite it as ${r.cite}.` : ""].filter(Boolean).join(" ");
         }
-        if (a.digest === true) return digestMarkdown(engine.researchDigest(id), engine.store.getRun(id)!.title);
+        if (a.digest === true) return runDigestMarkdown(engine.store.getRun(id)!.title, engine.researchDigests(id));
         const hits = engine.research(id).filter((h) => a.include_dismissed || !h.dismissed);
         return j(hits.map((h) => ({ id: h.id, source: h.source, subject: h.subject, terms: h.terms, title: h.item.title, date: h.item.date, url: h.item.url, text: h.item.text?.slice(0, 400), score: h.score, relevance: h.relevance, matches: h.relevanceWhy, cited: h.cited, used: h.used, dismissed: h.dismissed })));
       }

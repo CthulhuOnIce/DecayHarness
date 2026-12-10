@@ -3,7 +3,7 @@
  * the graph still renders while the file has schema errors.
  */
 
-export type StageType = "agent" | "command" | "check" | "gate" | "ask" | "loop" | "lookup" | "fill" | "compose" | "vars" | "branch" | "end";
+export type StageType = "agent" | "command" | "check" | "gate" | "ask" | "loop" | "lookup" | "fill" | "compose" | "vars" | "branch" | "research" | "end";
 
 export interface GStage {
   id: string;
@@ -60,6 +60,8 @@ export function outcomesFor(type: string, raw: Record<string, any>): string[] {
       return ["done", "unchanged", ...UNIVERSAL];
     case "compose":
       return ["written", "unchanged", ...UNIVERSAL];
+    case "research":
+      return ["done", ...UNIVERSAL];
     case "vars":
       return ["done", ...(raw.if_empty ? ["empty"] : []), ...(raw.if_new ? ["new"] : []), ...UNIVERSAL];
     case "branch":
@@ -104,7 +106,7 @@ export function toGraph(js: unknown): GPipeline {
       loopItems: type === "loop" ? (Array.isArray(raw.items) ? raw.items.length : raw.items === "subjects" ? "subjects" : "plan") : undefined,
       context: typeof raw.context === "string" ? raw.context : undefined,
       model: typeof raw.model === "string" ? raw.model : undefined,
-      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? `${String(raw.source ?? "")}${raw.for_each ? ` · each ${typeof raw.for_each === "string" ? raw.for_each : String(raw.for_each.var ?? "")}` : ""}${raw.save ? " · saves" : ""}` : type === "vars" ? Object.keys(raw.set ?? {}).join(", ") || "variables" : type === "branch" ? `by ${String(raw.value ?? "${subject.kind|page.kind|subject.shape}").replace(/^\$\{([^|:}]+).*\}$/, "$1")}` : type === "ask" ? [raw.input?.var ? `→ ${raw.input.var}` : "", raw.pick?.var ? `ticks ${raw.pick.var}` : ""].filter(Boolean).join(" · ") || "a question" : type === "fill" ? (raw.place ? "fields · place" : "fields") : type === "compose" ? "skeleton" : undefined,
+      run: Array.isArray(raw.run) ? raw.run.join(" ") : typeof raw.run === "string" ? raw.run : type === "check" ? "built-in bundle checks" : type === "lookup" ? `${String(raw.source ?? "")}${raw.for_each ? ` · each ${typeof raw.for_each === "string" ? raw.for_each : String(raw.for_each.var ?? "")}` : ""}${raw.save ? " · saves" : ""}` : type === "vars" ? Object.keys(raw.set ?? {}).join(", ") || "variables" : type === "branch" ? `by ${String(raw.value ?? "${subject.kind|page.kind|subject.shape}").replace(/^\$\{([^|:}]+).*\}$/, "$1")}` : type === "ask" ? [raw.input?.var ? `→ ${raw.input.var}` : "", raw.pick?.var ? `ticks ${raw.pick.var}` : ""].filter(Boolean).join(" · ") || "a question" : type === "fill" ? (raw.place ? "fields · place" : "fields") : type === "compose" ? "skeleton" : type === "research" ? `${raw.kind && raw.kind !== "auto" ? `as a ${String(raw.kind)}` : "person, organization or building"}${Array.isArray(raw.skip) && raw.skip.length ? ` · not ${raw.skip.join(", ")}` : ""}` : undefined,
       status: typeof raw.status === "string" ? raw.status : undefined,
       on,
       outcomes: outs,
@@ -291,6 +293,7 @@ export const STAGE_TEMPLATES: Record<string, { label: string; base: string; stag
     stage: { type: "vars", title: "Search terms", set: { names: "${subject.name:variants}", search_terms: "${names}" } },
   },
   compose: { label: "Compose skeleton (no agent)", base: "compose", stage: { type: "compose", title: "Skeleton article" } },
+  research: { label: "Research (no agent)", base: "research", stage: { type: "research", title: "Research" } },
   check: { label: "Bundle check", base: "check", stage: { type: "check", title: "Bundle check", rules: { min_words: 300 }, max_visits: 6 } },
   command: { label: "Command", base: "validate", stage: { type: "command", title: "Validator", run: "python validate.py ${bundle}", timeout: 15 } },
   gate: { label: "Human gate", base: "approve", stage: { type: "gate", title: "Human approval", prompt: "Approve to continue." } },

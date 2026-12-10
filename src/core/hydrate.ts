@@ -279,7 +279,7 @@ export function applyHydration(input: unknown, index: number, h: Hydration, opts
         continue;
       }
       rows.push(cite(r));
-      changes.push(`${section === "facts" ? "fact" : section.replace(/e?s$/, "")} ${label(r)}`);
+      changes.push(`${section === "facts" ? "fact" : section === "addresses" ? "address" : section.replace(/s$/, "")} ${label(r)}`);
     }
     if (rows.length !== existing.length || rows.some((r, i) => JSON.stringify(r) !== JSON.stringify(existing[i]))) {
       if (section === "conditions") (delete page.statuses, delete page.status);

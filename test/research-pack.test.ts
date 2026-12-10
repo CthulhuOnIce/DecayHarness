@@ -43,7 +43,13 @@ test("a building: the skeleton, its tenants year by year, the editions that list
   // The parcel is "765-95 BROADWAY": each number on its side of the street is searched.
   expect(vars.house_addresses).toEqual(expect.arrayContaining(["765 Broadway", "767 Broadway", "791 Broadway", "795 Broadway"]));
   expect(vars.house_addresses).not.toContain("766 Broadway");
-  expect(engine.store.log(run.id).find((e) => e.kind === "branch")?.body).toContain("→ **building**");
+  // One checklist for the subject, not a line per stage, branch or variable.
+  const cards = engine.store.log(run.id).filter((e) => e.data?.research);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.body).toStartWith("**Palace Theater** · a building");
+  expect(cards[0]!.body).toMatch(/✓ \*\*Your directories\*\*: \d+ listings in 3 of 4 editions \(1922–1930\)/);
+  expect(cards[0]!.body).toMatch(/✓ \*\*Aerials\*\*/);
+  expect(engine.store.log(run.id).some((e) => e.kind === "branch" || e.kind === "vars")).toBe(false);
 
   const d = engine.researchDigest(run.id);
   expect(d.flow).toBe("building");
@@ -66,8 +72,8 @@ test("a building: the skeleton, its tenants year by year, the editions that list
   expect(hits.find((h) => /Elm Bakery/.test(h.item.title))).toBeUndefined();
   expect(hits.find((h) => h.item.title.startsWith("PALACE") || h.item.title.startsWith("Palace Theatre, 791"))?.relevanceBy).toBe("both");
 
-  // The conversation: a line per lookup, not the results.
-  for (const e of engine.store.log(run.id).filter((x) => x.kind === "lookup")) expect(e.body.split("\n").length).toBeLessThan(6);
+  // The conversation: a checklist (a line a source), not the results.
+  for (const e of engine.store.log(run.id).filter((x) => x.kind === "lookup")) expect(e.body.split("\n").length).toBeLessThan(16);
   // The skeleton was written; the directories weren't put into it by themselves.
   const bundle = readFileSync(join(waiting.workspace!, "bundle.json"), "utf8");
   expect(bundle).toContain("Palace Theater");
@@ -92,8 +98,8 @@ test("a building at a range: each number on its side, round again for a range a 
   const vars = engine.runVariables(run.id)[""]!;
   expect(vars.places).toEqual(expect.arrayContaining(["900-910 Broadway, Gary, IN", "908-12 Bway"]));
   expect(vars.house_addresses).toEqual(["900 Broadway", "902 Broadway", "904 Broadway", "906 Broadway", "908 Broadway", "910 Broadway", "912 Broadway"]);
-  const log = engine.store.log(run.id);
-  expect(log.find((e) => e.kind === "vars" && /so round again/.test(e.body))).toBeTruthy();
+  // The listing's range (908-12) was searched number by number too.
+  expect(vars.places).toContain("908-12 Bway");
 
   const d = engine.researchDigest(run.id);
   const in1940 = d.timeline.filter((t) => t.year === "1940");
@@ -125,9 +131,11 @@ test("a person: every printed form of the name, where they lived and worked by y
     ["1930", "712 Bway"],
   ]);
   expect(d.timeline.some((t) => /Smithers/.test(t.listing))).toBe(false);
-  // A person has no place to map.
-  const stages = new Set(engine.store.log(run.id).map((e) => e.stage));
-  for (const s of ["sanborn", "maps", "aerials", "parcel", "tenants"]) expect(stages.has(s)).toBe(false);
+  // A person has no place to map; the papers get the forms a paper prints, not "J. Smith".
+  const card = engine.store.log(run.id).find((e) => e.data?.research)!.body;
+  expect(card).toStartWith("**John A. Smith** · a person");
+  for (const s of ["Parcel", "Maps", "Aerials", "Photographs"]) expect(card).not.toContain(`**${s}**`);
+  expect(vars.search_terms).toEqual(['"John A. Smith"', '"John Smith"']);
   expect(readFileSync(join(waiting.workspace!, "RESEARCH.md"), "utf8")).toContain("## Where they lived and worked");
 });
 
@@ -169,4 +177,108 @@ test("a result names the subject, is at its address, or both; one that never nam
   expect(relevance({ title: "The Freeman, 1912", text: "Palace theater Chattanooga Tenn week of July" }, about)).toMatchObject({ score: 0.75 });
   expect(relevance({ title: "The Freeman, 1912", text: "Palace theater Chattanooga Tenn week of July" }, about).by).toBeUndefined();
   expect(relevance({ title: "Gary news", text: "a fire on Washington street" }, about).score).toBe(0);
+});
+
+test("a group: each subject researched in turn, one checklist each, a section each, and possible matches to check", async () => {
+  const engine = await pack((dir) => {
+    garyEditions(dir);
+    polkadotEdition(dir, "gary1940", "Polk's Gary City Directory 1940.pdf", [
+      listing("e1", "Novak Paul", "902 Bway", "Novak Paul (Anna) tailor 902 Bway", "person"),
+      listing("e2", "Lake Hotel", "908-12 Bway", "Lake Hotel 908-12 Bway"),
+      // A misread surname: not taken as him, but offered to check.
+      listing("e3", "Smiht John A", "712 Bway", "Smiht John A foreman r 712 Bway", "person"),
+    ]);
+  });
+  const run = await engine.createRun({
+    pipelineId: "p",
+    title: "Broadway",
+    issue: "",
+    subjects: [
+      { name: "Office Building (SB#16)", kind: "building", address: "900-910 Broadway, Gary, IN" },
+      { name: "John A. Smith", kind: "person" },
+      { name: "Palace Theater", kind: "building", address: "791 Broadway, Gary, IN" },
+    ],
+  });
+  const waiting = await until(engine, run.id, "waiting", "failed", "succeeded");
+  expect(waiting.stage).toBe("review");
+  const log = engine.store.log(run.id);
+
+  // One subject's whole research, its streets and its skeleton, before the next one starts.
+  const cards = log.filter((e) => e.data?.research);
+  expect(cards.map((e) => e.data?.subject)).toEqual(["Office Building (SB#16)", "John A. Smith", "Palace Theater"]);
+  expect(cards.map((e) => e.data?.flow)).toEqual(["building", "person", "building"]);
+  const order = log.filter((e) => e.kind === "compose" || e.data?.research).map((e) => `${e.kind === "compose" ? "compose" : "research"}`);
+  expect(order).toEqual(["research", "compose", "research", "compose", "research", "compose"]);
+  for (const e of log.filter((x) => x.kind === "lookup")) expect(e.data?.research).toBe(true);
+
+  // Each subject's own variables; "Office Building" says what it is, not which one, so it isn't searched as a name.
+  const vars = engine.runVariables(run.id);
+  const office = Object.entries(vars).find(([k]) => /office/i.test(k))![1];
+  expect(office.names ?? []).toEqual([]);
+  expect(office.house_addresses).toEqual(expect.arrayContaining(["900 Broadway", "910 Broadway", "912 Broadway"]));
+  const smith = Object.entries(vars).find(([k]) => /smith/i.test(k))![1];
+  expect(smith.flow).toEqual(["person"]);
+
+  // The readback: a digest per subject.
+  const d = engine.researchDigest(run.id, "John A. Smith");
+  expect(d.subject).toBe("John A. Smith");
+  expect(d.timeline.map((t) => t.year)).toEqual(["1922"]);
+  expect(d.maybe.map((t) => t.listing)).toEqual(["Smiht John A foreman r 712 Bway"]);
+  expect(d.maybe[0]!.why).toContain("one letter off Smith");
+  const o = engine.researchDigest(run.id, "Office Building (SB#16)");
+  expect(o.timeline.map((t) => t.name)).toEqual(["Novak Paul", "Lake Hotel"]);
+  expect(o.timeline.some((t) => /Smith/.test(t.listing))).toBe(false);
+  const palace = engine.researchDigest(run.id, "Palace Theater");
+  expect(palace.aerials.length).toBeGreaterThan(3);
+  expect(palace.place.some((h) => h.source === "indiana_aerials")).toBe(false);
+
+  const md = readFileSync(join(waiting.workspace!, "RESEARCH.md"), "utf8");
+  expect(md).toStartWith("# Research: Broadway");
+  expect(md).toMatch(/- \*\*\[John A\. Smith\]\(#research-john-a-smith\)\*\* \(person\): 1 directory listing \(1922\) · 1 possible/);
+  expect(md).toContain("## Office Building (SB#16)");
+  expect(md).toContain("### Possible matches");
+  expect(md).toContain("### Aerial photos, year by year");
+  // The office building couldn't be placed (the fake geocoder knows one address): said once, not per source.
+  expect(cards[0]!.body).toContain("✗ **The place**");
+  expect(cards[0]!.body).not.toContain("**Aerials**");
+});
+
+test("inside a loop over the subjects, a lookup and a branch act on the current subject only", async () => {
+  const web = fakeWeb();
+  const yaml = `
+name: Per subject
+stages:
+  each:
+    type: loop
+    items: subjects
+    on: { next: what, done: done }
+  what:
+    type: branch
+    cases: { person: person }
+    on: { person: people, other: places }
+  people:
+    type: vars
+    set: { said: "person \${subject.name}" }
+    on: { done: each }
+  places:
+    type: lookup
+    source: wikidata
+    args: { q: "\${subject.name}" }
+    report: summary
+    on: { found: each, empty: each, error: each }
+  done: { type: end, status: success }
+`;
+  const { engine } = await setup({ p: yaml }, new NoBackend(), { fetch: web.fetchFn });
+  const run = await engine.createRun({ pipelineId: "p", title: "Two", issue: "", subjects: [{ name: "Mary Jones", kind: "person" }, { name: "Palace Theater", kind: "building" }] });
+  const done = await until(engine, run.id, "succeeded", "failed");
+  expect(done.status).toBe("succeeded");
+  const log = engine.store.log(run.id);
+  // Each branch decided by its own subject.
+  expect(log.filter((e) => e.kind === "branch").map((e) => e.outcome)).toEqual(["person", "other"]);
+  // The lookup ran once, for the Palace only.
+  const lookups = log.filter((e) => e.kind === "lookup");
+  expect(lookups).toHaveLength(1);
+  expect(lookups[0]!.body).not.toContain("Mary Jones");
+  const vars = engine.runVariables(run.id);
+  expect(Object.values(vars).flatMap((v) => v.said ?? [])).toEqual(["person Mary Jones"]);
 });

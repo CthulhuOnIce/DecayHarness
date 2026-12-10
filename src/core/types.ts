@@ -147,6 +147,12 @@ export interface RunMeta {
   handEdited?: Record<string, string[]>;
   /** The sources lookup stages have consulted (for the research digest). */
   consulted?: string[];
+  /**
+   * What a research stage made of each subject (by variable scope: "" in a
+   * run of one): a person, an organization or a building, and the sources it
+   * couldn't search (and why), for the readback.
+   */
+  researched?: Record<string, { flow: string; problems: string[]; consulted?: string[] }>;
 }
 
 export type LogKind =
