@@ -2370,6 +2370,8 @@ export class Engine {
 
     // ---- the building: the surveys, the parcels and their history, Wikidata
     if (flow === "building" && !skip.has("surveys")) {
+      const before = lines.length;
+      let failedBoth = 0;
       for (const [source, label] of [
         ["shaard", "Historic structures survey"],
         ["gary_heritage_survey", "Gary Black Heritage survey"],
@@ -2385,8 +2387,11 @@ export class Engine {
           }
           if (typeof best.data?.address === "string") addPlaces([best.data.address]);
         }
+        if (r.failed) failedBoth++;
         if (r.failed || r.items.length) line(label, r, `${best ? quoteTitle(best) : `${r.items.length} found, none clearly this one`}${s.note ? ` (saved: ${s.note})` : ""}`);
       }
+      // Said, so "not in the surveys" is known rather than missing.
+      if (lines.length === before && !failedBoth && !noPlace) lines.push({ status: "none", label: "Surveys", text: "neither the historic structures survey nor the heritage survey has it" });
     }
     if (flow === "building" && !skip.has("parcels")) {
       const r = await search("Parcel", "lake_county_parcels", [undefined], () => ({}));
@@ -2414,6 +2419,7 @@ export class Engine {
       else if (histFailed) parts.push(`history: ${histFailed}`);
       if (!noPlace) line("Parcel", r, `${parts.join("; ")}${s.note ? ` (saved: ${s.note})` : ""}`);
     }
+    if (flow !== "person" && !skip.has("wikidata") && !own.length) lines.push({ status: "none", label: "Wikidata", text: "not searched: its name only says what kind of place it is" });
     if (flow !== "person" && !skip.has("wikidata") && own.length) {
       const r = await search("Wikidata", "wikidata", [undefined], () => ({ q: `${own[0]}${city ? ` ${city}` : ""}` }));
       const s = await saveFrom("wikidata", r.items, { within: 300 });
