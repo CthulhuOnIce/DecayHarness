@@ -600,7 +600,7 @@
               </div>
               <p class="muted small">{(error as Error)?.message ?? String(error)}</p>
             </div>
-            <article class="card card-pad md" style="margin-top:12px">
+            <article class="card card-pad md onepage" style="margin-top:12px">
               {#if researchFallback === null}<div class="spinner" style="margin:auto"></div>
               {:else if researchFallback}{@html md(researchFallback)}
               {:else}<p class="muted">The readback couldn't be loaded either. RESEARCH.md is in the article folder.</p>{/if}

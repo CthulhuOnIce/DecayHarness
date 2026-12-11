@@ -628,3 +628,27 @@ label.check {
     min-height: 32px;
   }
 }
+
+/* The research readback as one page (RESEARCH.md): pictures as thumbnails, not full width. */
+.onepage {
+  line-height: 1.5;
+}
+.onepage table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.onepage td,
+.onepage th {
+  border-bottom: 1px solid var(--line, #ddd);
+  padding: 4px 8px;
+  vertical-align: top;
+  text-align: left;
+}
+.onepage img {
+  display: inline-block;
+  width: 120px;
+  height: 90px;
+  object-fit: cover;
+  vertical-align: middle;
+  border-radius: 4px;
+}

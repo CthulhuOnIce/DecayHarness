@@ -609,21 +609,4 @@
     border-radius: 4px;
     border: 1px solid var(--line, #ddd);
   }
-  .onepage {
-    line-height: 1.5;
-  }
-  .onepage :global(table) {
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-  .onepage :global(td),
-  .onepage :global(th) {
-    border-bottom: 1px solid var(--line, #ddd);
-    padding: 4px 8px;
-    vertical-align: top;
-    text-align: left;
-  }
-  .onepage :global(img) {
-    max-width: 240px;
-  }
 </style>
