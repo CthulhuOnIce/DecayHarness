@@ -57,6 +57,8 @@ export interface LoopItem {
   briefs?: Record<string, string>;
   /** Who wrote them: the planner, or the loop's briefing agent. */
   briefsBy?: "plan" | "agent";
+  /** A loop over the subjects: which subject this item is (its place in the run). */
+  subject?: number;
   started?: number;
   finished?: number;
 }
@@ -89,6 +91,13 @@ export interface Subject {
   kind?: string;
   address?: string;
   notes?: string;
+  /**
+   * What tells it apart in a run where another subject has the same name
+   * ("Office Building · 900-910 Broadway", "Office Building (2)"); set when
+   * the run's subjects are read, never searched for. Absent when the name is
+   * enough.
+   */
+  id?: string;
 }
 
 /** The latest check of a run's bundle, for lists. */

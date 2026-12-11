@@ -325,6 +325,8 @@ function sortTimeline(rows: Record<string, unknown>[]): Record<string, unknown>[
 export function pageForSubject(input: unknown, name: string | undefined, index: number): number {
   const b = asBundle(input);
   if (name) {
+    // Its own place first: two subjects with the same name are two pages, in the subjects' order.
+    if (b.pages[index] && norm(pageName(b.pages[index]!)) === norm(name)) return index;
     const i = b.pages.findIndex((p) => norm(pageName(p)) === norm(name));
     if (i >= 0) return i;
   }

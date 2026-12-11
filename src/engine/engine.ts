@@ -1666,7 +1666,7 @@ export class Engine {
         notes.push("There are no plan steps, so the whole issue is one item.");
       }
     } else if (stage.items === "subjects") {
-      if (!st.items.length) st.items = subjectsOf(run).map((x) => fresh(subjectItem(x), "list"));
+      if (!st.items.length) st.items = subjectsOf(run).map((x, i) => ({ ...fresh(subjectItem(x), "list"), subject: i }));
     } else if (!st.items.length) {
       st.items = stage.items.map((x) => fresh(x, "list"));
     }
@@ -1731,7 +1731,7 @@ export class Engine {
       stage: stageId,
       outcome: "next",
       body:
-        [...notes, `**${name}** · item ${it.n} of ${st.items.length}${it.source === "fix" ? " (fix)" : ""}: ${stage.items === "subjects" ? subjectLabel(run, it.text) : firstLine(it.text)}`].join(" ") +
+        [...notes, `**${name}** · item ${it.n} of ${st.items.length}${it.source === "fix" ? " (fix)" : ""}: ${stage.items === "subjects" ? subjectLabel(run, it) : firstLine(it.text)}`].join(" ") +
         (it.briefs ? `\n\n${Object.entries(it.briefs).map(([k, v]) => `- **${p.stages[k]?.title ?? k}**: ${v.replace(/\n+/g, " ")}`).join("\n")}` : ""),
       data: { loop: stageId, item: it.n, of: st.items.length, text: it.text, source: it.source, ...(it.briefs ? { briefs: it.briefs, briefsBy: it.briefsBy } : {}) },
     });
@@ -1873,7 +1873,8 @@ export class Engine {
     const all = subjectsOf(run);
     const ctx = this.loopContext(this.mustRun(run.id), p, stageId);
     if (ctx?.stage.items === "subjects") {
-      const i = all.findIndex((x) => subjectItem(x) === ctx.item.text);
+      // The item's subject (older runs: the first whose text it is).
+      const i = typeof ctx.item.subject === "number" && all[ctx.item.subject] ? ctx.item.subject : all.findIndex((x) => subjectItem(x) === ctx.item.text);
       if (i >= 0) return [{ subject: all[i], index: i }];
     }
     return all.map((subject, index) => ({ subject, index }));
@@ -2090,7 +2091,7 @@ export class Engine {
     const varNotes: string[] = [];
     let changed = false;
     for (const { subject, index: i } of scope) {
-      const who = many && subject ? subject.name : "";
+      const who = many && subject ? subjectLabelOf(subject) : "";
       const base = this.stageVars(run, p, subject);
       const fe = stage.for_each;
       const terms: (string | undefined)[] = fe ? listOf(base[fe.var]).slice(0, fe.max) : [undefined];
@@ -2255,7 +2256,7 @@ export class Engine {
       looked += r.looked;
       failed += r.failed;
       if (r.changed) changed = true;
-      this.log(run.id, { kind: "lookup", stage: stageId, visit: visit.n, author: title, outcome: "done", body: r.card, data: { research: true, flow: r.flow, subject: subject?.name, found: r.total } });
+      this.log(run.id, { kind: "lookup", stage: stageId, visit: visit.n, author: title, outcome: "done", body: r.card, data: { research: true, flow: r.flow, subject: subject ? subjectLabelOf(subject) : undefined, found: r.total } });
     }
     this.writeDigest(run.id);
     this.bus.emit({ type: "research", runId: run.id });
@@ -2273,7 +2274,7 @@ export class Engine {
     index: number,
   ): Promise<{ card: string; flow: Flow; total: number; looked: number; failed: number; changed: boolean }> {
     const many = subjectsOf(run).length > 1;
-    const who = many ? subject.name : undefined;
+    const who = many ? subjectLabelOf(subject) : undefined;
     let page: BundlePage | undefined;
     try {
       page = this.articlePage(run, subject, index).page;
@@ -2555,7 +2556,7 @@ export class Engine {
     (dirLine as (() => void) | null)?.();
     this.writeDigest(run.id);
     const total = this.research(run.id).filter((h) => (h.subject ?? undefined) === who).length;
-    return { card: checklist(subject.name, flow, lines, total), flow, total, looked, failed: failedLookups, changed };
+    return { card: checklist(subjectLabelOf(subject), flow, lines, total), flow, total, looked, failed: failedLookups, changed };
   }
 
   /** Set a subject's variables quietly (a research stage's: what it searched). */
@@ -3465,9 +3466,9 @@ export class Engine {
     const subjects = subjectsOf(run);
     const many = subjects.length > 1;
     // In a run of several, each subject's own: the one named, or the first.
-    const subject = many ? (subjects.find((x) => x.name.toLowerCase() === (subjectName ?? "").toLowerCase()) ?? subjects[0]!) : subjects[0];
+    const subject = many ? (subjects.find((x) => subjectLabelOf(x).toLowerCase() === (subjectName ?? "").toLowerCase()) ?? subjects[0]!) : subjects[0];
     const all = run.workspace ? readResearch(run.workspace) : [];
-    const hits = many ? all.filter((h) => (h.subject ?? "").toLowerCase() === subject!.name.toLowerCase()) : all;
+    const hits = many ? all.filter((h) => (h.subject ?? "").toLowerCase() === subjectLabelOf(subject!).toLowerCase()) : all;
     // Editions only when the corpus was searched: "not listed" means looked and not found.
     const editions = run.meta?.consulted?.includes("corpus")
       ? [
@@ -3487,7 +3488,7 @@ export class Engine {
       vars,
       consulted: researched?.consulted ?? run.meta?.consulted,
       problems: researched?.problems,
-      ...(many && subject ? { subject: subject.name } : {}),
+      ...(many && subject ? { subject: subjectLabelOf(subject) } : {}),
     });
   }
 
@@ -3495,7 +3496,7 @@ export class Engine {
   researchDigests(runId: string): Digest[] {
     const run = this.mustRun(runId);
     const subjects = subjectsOf(run);
-    return subjects.length > 1 ? subjects.map((x) => this.researchDigest(runId, x.name)) : [this.researchDigest(runId)];
+    return subjects.length > 1 ? subjects.map((x) => this.researchDigest(runId, subjectLabelOf(x))) : [this.researchDigest(runId)];
   }
 
   /** RESEARCH.md: the digest, in the article folder. */
@@ -3525,7 +3526,7 @@ export class Engine {
       return { hit: h, changes: [] };
     }
     const subjects = subjectsOf(run);
-    const si = Math.max(0, hit.subject ? subjects.findIndex((x) => x.name.toLowerCase() === hit.subject!.toLowerCase()) : 0);
+    const si = Math.max(0, hit.subject ? subjects.findIndex((x) => subjectLabelOf(x).toLowerCase() === hit.subject!.toLowerCase()) : 0);
     const subject = subjects[si];
     const d = (hit.item.data ?? {}) as Record<string, unknown>;
     const h = emptyHydration();
@@ -3911,7 +3912,7 @@ function itemLimit(loop: LoopStage, run: Run): number {
 }
 
 /** Where a subject's saved values are kept: its name, lower-cased ("" for the run). */
-const subjectKey = (s: Subject | undefined) => (s ? s.name.trim().toLowerCase() : "");
+const subjectKey = (s: Subject | undefined) => (s ? subjectLabelOf(s).trim().toLowerCase() : "");
 /** A variable's values as a list. */
 const listOf = (v: VarValue): string[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]).map(String).filter((x) => x.trim() !== "");
 const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -3921,13 +3922,48 @@ const hashText = (s: string) => Bun.hash(s.trim()).toString(36);
 
 /** A run's subjects: the ones it was given, or its title. */
 function subjectsOf(run: Run): Subject[] {
-  return run.meta?.subjects?.length ? run.meta.subjects : [{ name: run.title }];
+  return withIds(run.meta?.subjects?.length ? run.meta.subjects : [{ name: run.title }]);
 }
 
+/**
+ * Subjects that share a name told apart: by their address, then by number
+ * ("Office Building · 900-910 Broadway", "Office Building (2)"). A run whose
+ * names all differ is left as it is (its variables and research are keyed
+ * by name).
+ */
+export function withIds(subjects: Subject[]): Subject[] {
+  const norm = (x: string) => x.trim().toLowerCase();
+  const count = (key: (s: Subject) => string) => {
+    const m = new Map<string, number>();
+    for (const s of subjects) m.set(key(s), (m.get(key(s)) ?? 0) + 1);
+    return m;
+  };
+  const byName = count((s) => norm(s.name));
+  if ([...byName.values()].every((n) => n === 1) && subjects.every((s) => !s.id)) return subjects;
+  const where = (s: Subject) => (s.address ?? "").split(",")[0]!.trim();
+  const labels = subjects.map((s) => (s.id ? s.id : byName.get(norm(s.name))! > 1 && where(s) ? `${s.name} · ${where(s)}` : s.name));
+  const byLabel = new Map<string, number>();
+  for (const l of labels) byLabel.set(norm(l), (byLabel.get(norm(l)) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return subjects.map((s, i) => {
+    let label = labels[i]!;
+    if (byLabel.get(norm(label))! > 1) {
+      const n = (seen.get(norm(label)) ?? 0) + 1;
+      seen.set(norm(label), n);
+      if (n > 1) label = `${label} (${n})`;
+    }
+    return label === s.name ? s : { ...s, id: label };
+  });
+}
+
+/** A subject's label where it must be unique: its id, else its name. */
+const subjectLabelOf = (s: Subject) => s.id ?? s.name;
+
 /** A subjects loop's item as the subject it stands for: "**Palace Theater** (building), 791 Broadway". */
-function subjectLabel(run: Run, text: string): string {
-  const s = subjectsOf(run).find((x) => subjectItem(x) === text);
-  return s ? `**${s.name}**${s.kind ? ` (${s.kind})` : ""}${s.address ? `, ${s.address}` : ""}` : firstLine(text);
+function subjectLabel(run: Run, it: LoopItem): string {
+  const all = subjectsOf(run);
+  const s = typeof it.subject === "number" && all[it.subject] ? all[it.subject] : all.find((x) => subjectItem(x) === it.text);
+  return s ? `**${s.name}**${s.kind ? ` (${s.kind})` : ""}${s.address ? `, ${s.address}` : ""}` : firstLine(it.text);
 }
 
 function subjectItem(s: Subject): string {

@@ -282,3 +282,43 @@ stages:
   const vars = engine.runVariables(run.id);
   expect(Object.values(vars).flatMap((v) => v.said ?? [])).toEqual(["person Mary Jones"]);
 });
+
+test("subjects with the same name: each researched once, each its own readback, and nothing in the Research tab repeats", async () => {
+  const engine = await pack((dir) => garyEditions(dir));
+  const run = await engine.createRun({
+    pipelineId: "p",
+    title: "Survey sheet",
+    issue: "",
+    subjects: [
+      { name: "Office Building", kind: "building", address: "900-910 Broadway, Gary, IN" },
+      { name: "Office Building", kind: "building", address: "791 Broadway, Gary, IN" },
+      { name: "Office Building", kind: "building", address: "900-910 Broadway, Gary, IN" },
+    ],
+  });
+  const waiting = await until(engine, run.id, "waiting", "failed", "succeeded");
+  expect(waiting.stage).toBe("review");
+
+  // Three checklists, one per subject: the third, the same as the first, isn't folded into it.
+  const labels = ["Office Building · 900-910 Broadway", "Office Building · 791 Broadway", "Office Building · 900-910 Broadway (2)"];
+  const cards = engine.store.log(run.id).filter((e) => e.data?.research);
+  expect(cards.map((e) => e.data?.subject)).toEqual(labels);
+  expect(engine.researchDigests(run.id).map((d) => d.subject)).toEqual(labels);
+  expect(Object.keys(engine.runVariables(run.id)).filter((k) => /office/i.test(k))).toHaveLength(3);
+
+  const { createApp } = await import("../src/server/app");
+  const app = createApp(engine, { version: "test", webDir: mkdtempSync(join(tmpdir(), "web-")), trustAll: true });
+  const r = (await (await app.request(`http://127.0.0.1/api/runs/${run.id}/research`)).json()) as {
+    subjects: { id: string }[];
+    hits: { id: string }[];
+  };
+  expect(r.subjects.map((s) => s.id)).toEqual(labels);
+  expect(new Set(r.hits.map((h) => h.id)).size).toBe(r.hits.length);
+  const one = await app.request(`http://127.0.0.1/api/runs/${run.id}/research?subject=${encodeURIComponent(labels[1]!)}`);
+  expect(((await one.json()) as { digest: { subject: string } }).digest.subject).toBe(labels[1]!);
+
+  const page = await app.request(`http://127.0.0.1/api/runs/${run.id}/research.md`);
+  expect(page.headers.get("content-type")).toContain("text/markdown");
+  const text = await page.text();
+  for (const l of labels) expect(text).toContain(`## ${l}`);
+  expect(readFileSync(join(waiting.workspace!, "RESEARCH.md"), "utf8")).toBe(text);
+});

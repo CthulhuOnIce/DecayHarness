@@ -30,6 +30,8 @@
   type Tab = "conversation" | "article" | "research" | "bundle" | "answer" | "agents" | "graph";
   const TABS: Tab[] = ["conversation", "article", "research", "bundle", "answer", "agents", "graph"];
   let d = $state<RunDetail | null>(null);
+  /** RESEARCH.md, shown if the Research tab fails to render. */
+  let researchFallback = $state<string | null>(null);
   let notFound = $state(false);
   const startTab = untrack(() => initialTab);
   let tab = $state<Tab>((TABS.includes(startTab as Tab) ? startTab : "conversation") as Tab);
@@ -588,7 +590,23 @@
           {/if}
         </div>
       {:else if tab === "research"}
-        <ResearchPanel runId={id} onchanged={() => (articleStale = true)} />
+        <svelte:boundary onerror={(e) => { console.error(e); void api.researchMarkdown(id).then((t) => (researchFallback = t)).catch(() => (researchFallback = "")); }}>
+          <ResearchPanel runId={id} onchanged={() => (articleStale = true)} />
+          {#snippet failed(error, reset)}
+            <div class="card card-pad">
+              <div class="row wrap gap" style="justify-content:space-between;align-items:center">
+                <strong>The Research tab hit a problem, so here is the same research as one page.</strong>
+                <button class="btn sm" onclick={() => { researchFallback = null; reset(); }}>Try again</button>
+              </div>
+              <p class="muted small">{(error as Error)?.message ?? String(error)}</p>
+            </div>
+            <article class="card card-pad md" style="margin-top:12px">
+              {#if researchFallback === null}<div class="spinner" style="margin:auto"></div>
+              {:else if researchFallback}{@html md(researchFallback)}
+              {:else}<p class="muted">The readback couldn't be loaded either. RESEARCH.md is in the article folder.</p>{/if}
+            </article>
+          {/snippet}
+        </svelte:boundary>
       {:else if tab === "bundle"}
         <BundleTab {run} {files} revisions={d.revisions} bind:rev onsaved={load} />
       {/if}

@@ -299,7 +299,13 @@ export const api = {
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
   research: (id: string, subject?: string) =>
-    call<{ hits: ResearchHit[]; digest: ResearchDigest; subjects: { name: string; flow?: string; summary: string }[] }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+    call<{ hits: ResearchHit[]; digest: ResearchDigest; subjects: { id: string; name: string; flow?: string; summary: string }[] }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+  researchMarkdown: async (id: string): Promise<string> => {
+    const r = await fetch(`/api/runs/${id}/research.md`);
+    if (r.status === 401) auth.needed = true;
+    if (!r.ok) throw new Error(`couldn't read RESEARCH.md (${r.status})`);
+    return r.text();
+  },
   researchAction: (id: string, hit: string, b: { action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }) =>
     call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
   vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),

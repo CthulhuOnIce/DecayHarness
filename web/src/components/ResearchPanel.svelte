@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from "svelte";
   import { type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
   import { copyText } from "../lib/clipboard";
-  import { ago } from "../lib/format";
+  import { ago, md } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { attempt, toasts } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
@@ -17,10 +17,12 @@
   let hits = $state<ResearchHit[] | null>(null);
   let digest = $state<ResearchDigest | null>(null);
   /** In a run of several subjects: each one's line, and the one shown. */
-  let subjects = $state<{ name: string; flow?: string; summary: string }[]>([]);
+  let subjects = $state<{ id: string; name: string; flow?: string; summary: string }[]>([]);
   let subject = $state("");
-  /** What to read first, or every result. */
-  let view = $state<"first" | "all">("first");
+  /** RESEARCH.md, every subject's readback as one page. */
+  let page = $state<string | null>(null);
+  /** What to read first, every result, or the whole readback as one page. */
+  let view = $state<"first" | "all" | "page">("first");
   let vars = $state<RunVars>({});
   let filter = $state("");
   let source = $state("");
@@ -35,9 +37,12 @@
   async function load() {
     try {
       const [r, v] = await Promise.all([api.research(runId, subject || undefined), api.vars(runId)]);
-      hits = r.hits;
+      // Once each, whatever the file holds: a repeated id would take the tab down.
+      const seen = new Set<string>();
+      hits = r.hits.filter((h) => !seen.has(h.id) && !!seen.add(h.id));
       digest = r.digest;
-      subjects = r.subjects;
+      subjects = r.subjects.map((x) => ({ ...x, id: x.id ?? x.name }));
+      if (view === "page") page = await api.researchMarkdown(runId);
       if (!subject && r.digest.subject) subject = r.digest.subject;
       vars = v.vars;
     } catch (err) {
@@ -141,10 +146,10 @@
         What this run's stages built up (<code>vars</code> stages, a stage's <code>vars</code>): later stages read them as <code>${"{name}"}</code>, or run once per value with
         <code>for_each</code>. Change them here and retry or re-run a stage to use them. They're never written into the article.
       </p>
-      {#each Object.entries(vars) as [scope, list] (scope)}
+      {#each Object.entries(vars) as [scope, list], i (`${i}:${scope}`)}
         {#if scope}<h4 class="small">For {scope}</h4>{/if}
         <ul class="var-list">
-          {#each Object.entries(list) as [name, values] (name)}
+          {#each Object.entries(list) as [name, values], i (`${i}:${name}`)}
             <li>
               <div class="row wrap">
                 <code class="grow">{name}</code>
@@ -180,13 +185,20 @@
     <div class="row wrap gap views" role="tablist">
       <button class="btn sm" class:primary={view === "first"} onclick={() => (view = "first")}>Read first</button>
       <button class="btn sm" class:primary={view === "all"} onclick={() => (view = "all")}>Every result ({hits.length - dismissedCount})</button>
+      <button class="btn sm" class:primary={view === "page"} onclick={() => ((view = "page"), void load())} title="RESEARCH.md: every subject's readback, one after the other">Read as one page</button>
     </div>
+  {/if}
+
+  {#if view === "page"}
+    <article class="card card-pad md onepage">
+      {#if page === null}<div class="spinner" style="margin:auto"></div>{:else}{@html md(page)}{/if}
+    </article>
   {/if}
 
   {#if view === "first" && subjects.length > 1}
     <div class="card subjects">
-      {#each subjects as s (s.name)}
-        <button class="subj" class:on={s.name === subject} onclick={() => ((subject = s.name), void load())}>
+      {#each subjects as s, i (`${i}:${s.id}`)}
+        <button class="subj" class:on={s.id === subject} onclick={() => ((subject = s.id), void load())}>
           <b>{s.name}</b>{#if s.flow}<span class="small muted"> · {s.flow}</span>{/if}
           <span class="small muted sum">{s.summary}</span>
         </button>
@@ -253,16 +265,16 @@
     {/if}
     {#if digest.first.length}
       <h3 class="sec">Read first</h3>
-      <ul class="hits">{#each digest.first as h (h.id)}{@render hitCard(h)}{/each}</ul>
+      <ul class="hits">{#each digest.first as h, i (`${i}:${h.id}`)}{@render hitCard(h)}{/each}</ul>
     {/if}
     {#if digest.place.length}
       <h3 class="sec">At the place</h3>
-      <ul class="hits">{#each digest.place as h (h.id)}{@render hitCard(h)}{/each}</ul>
+      <ul class="hits">{#each digest.place as h, i (`${i}:${h.id}`)}{@render hitCard(h)}{/each}</ul>
     {/if}
     {#if digest.aerials?.length}
       <h3 class="sec">Aerial photos, year by year</h3>
       <div class="strip">
-        {#each digest.aerials as a (a.id)}
+        {#each digest.aerials as a, i (`${i}:${a.id}`)}
           <a class="aerial" href={a.item.url ?? a.item.image} target="_blank" rel="noopener" title={a.item.title}>
             {#if a.item.image}<img src={a.item.image} alt={a.item.title} loading="lazy" />{/if}
             <span class="small">{(a.item.date ?? a.item.title).slice(0, 10)}</span>
@@ -279,12 +291,12 @@
         <ul class="small">{#each digest.searched.lines as l, i (i)}<li>{l}</li>{/each}</ul>
       </section>
     {/if}
-  {:else}
+  {:else if view === "all"}
   <div class="row wrap gap filters">
     <input type="search" bind:value={filter} placeholder="Filter: a name, a word, a year" />
     <select bind:value={source}>
       <option value="">Every source</option>
-      {#each sources as [id, title] (id)}<option value={id}>{title}</option>{/each}
+      {#each sources as [id, title], i (`${i}:${id}`)}<option value={id}>{title}</option>{/each}
     </select>
     {#if dismissedCount}<label class="small"><input type="checkbox" bind:checked={showDismissed} /> Dismissed ({dismissedCount})</label>{/if}
   </div>
@@ -300,7 +312,7 @@
   {:else}
     <p class="small muted">{shown.length} of {hits.length - dismissedCount} results. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
     <ul class="hits">
-      {#each shown as h (h.id)}
+      {#each shown as h, i (`${i}:${h.id}`)}
         {@render hitCard(h)}
       {/each}
     </ul>
@@ -596,5 +608,22 @@
     object-fit: cover;
     border-radius: 4px;
     border: 1px solid var(--line, #ddd);
+  }
+  .onepage {
+    line-height: 1.5;
+  }
+  .onepage :global(table) {
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .onepage :global(td),
+  .onepage :global(th) {
+    border-bottom: 1px solid var(--line, #ddd);
+    padding: 4px 8px;
+    vertical-align: top;
+    text-align: left;
+  }
+  .onepage :global(img) {
+    max-width: 240px;
   }
 </style>
