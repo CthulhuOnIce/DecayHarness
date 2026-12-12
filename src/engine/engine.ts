@@ -1116,7 +1116,8 @@ export class Engine {
         return;
       }
       const maxSteps = stepLimit(p, run);
-      if (run.steps - (run.meta?.stepBase ?? 0) >= maxSteps) return this.fail(runId, `the step limit (${maxSteps}: limits.max_steps${p.limits.steps_per_subject ? " and steps_per_subject" : ""}) was reached`);
+      if (run.steps - (run.meta?.stepBase ?? 0) >= maxSteps)
+        return this.fail(runId, `this pipeline's step limit (${maxSteps}, set in limits.max_steps${p.limits.steps_per_subject ? " and steps_per_subject" : ""}) was reached; Retry carries on from here`);
       const cap = this.costCap(p);
       const spent = run.costUsd - (run.meta?.costBase ?? 0);
       if (cap && spent >= cap) return this.fail(runId, `cost limit ($${cap}) reached: spent $${spent.toFixed(2)}${run.meta?.costBase ? " since the last retry" : ""}`);
@@ -3901,8 +3902,9 @@ function checkGroups(groups: { name?: string; items: number[] }[], n: number): {
   return out;
 }
 
-/** How many stage executions a run may take: more for a run that writes many articles. */
+/** How many stage executions a run may take: no limit unless the pipeline sets max_steps. */
 export function stepLimit(p: Pipeline, run: Run): number {
+  if (p.limits.max_steps === undefined) return Infinity;
   return p.limits.max_steps + (p.limits.steps_per_subject ?? 0) * Math.max(0, subjectsOf(run).length - 1);
 }
 

@@ -31,7 +31,7 @@ describe("schema", () => {
     expect(a.type === "agent" && a.role).toBe("worker");
     expect(pipeline!.article.revisions).toBe(true);
     expect(pipeline!.article.place).toBe(true);
-    expect(pipeline!.limits.max_steps).toBe(60);
+    expect(pipeline!.limits.max_steps).toBeUndefined();
   });
 
   test("reviewer outcomes come from verdicts", () => {
@@ -79,7 +79,15 @@ stages:
     expect(msgs.some((m) => m.startsWith("error:dev:") && m.includes('never produces "pass"'))).toBe(true);
     expect(msgs.some((m) => m.startsWith("warning:rev:") && m.includes('"pass" has no route'))).toBe(true);
     expect(msgs.some((m) => m.startsWith("warning:orphan:") && m.includes("unreachable"))).toBe(true);
-    expect(msgs.some((m) => m.startsWith("info:") && m.includes("loop dev → rev"))).toBe(true);
+    expect(msgs.some((m) => m.startsWith("warning:") && m.includes("loop dev → rev") && m.includes("set max_visits"))).toBe(true);
+    // A person answering each round bounds a cycle as much as a visit cap.
+    const asked = loadPipeline(`name: y
+stages:
+  q: { type: ask, prompt: p, choices: { done: Finish, search: Search }, on: { done: d, search: s } }
+  s: { type: vars, set: { x: [a] }, on: { done: q } }
+  d: { type: end }
+`).diagnostics.map((d) => d.message);
+    expect(asked.some((m) => m.includes("has no max_visits"))).toBe(false);
   });
 });
 

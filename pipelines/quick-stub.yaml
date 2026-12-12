@@ -5,7 +5,6 @@ description: A short cited stub, checked but not reviewed.
 
 guides: [research-rules.md]
 
-limits: { max_steps: 16 }
 
 stages:
   write:

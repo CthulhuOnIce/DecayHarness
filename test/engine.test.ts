@@ -197,6 +197,34 @@ stages:
     expect(verdicts[0]!.data!.findings).toEqual([{ severity: "major", issue: "bad" }]);
   });
 
+  test("no step limit unless the pipeline sets one: a long run isn't cut short", async () => {
+    const yaml = `name: long
+stages:
+  a: { type: command, run: "true", max_visits: 40, on: { pass: b, fail: b, exhausted: ok } }
+  b: { type: command, run: "true", on: { pass: a, fail: a } }
+  ok: { type: end }
+`;
+    const { engine } = await setup(yaml);
+    const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
+    const done = await until(engine, run.id, "succeeded", "failed");
+    expect(done.error ?? null).toBeNull();
+    expect(done.status).toBe("succeeded");
+    expect(done.steps).toBeGreaterThan(60);
+  }, 60000);
+
+  test("a step limit the pipeline sets still stops it, and says Retry carries on", async () => {
+    const yaml = `name: short
+limits: { max_steps: 5 }
+stages:
+  a: { type: command, run: "true", on: { pass: b, fail: b } }
+  b: { type: command, run: "true", on: { pass: a, fail: a } }
+`;
+    const { engine } = await setup(yaml);
+    const run = await engine.createRun({ pipelineId: "p", title: "t", issue: "i" });
+    const done = await until(engine, run.id, "failed");
+    expect(done.error).toBe("this pipeline's step limit (5, set in limits.max_steps) was reached; Retry carries on from here");
+  });
+
   test("agent that never calls its tool is nudged, then errors", async () => {
     const yaml = `name: lazy
 stages:

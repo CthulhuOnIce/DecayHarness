@@ -113,8 +113,8 @@ export function checkGraph(p: Pipeline): Diagnostic[] {
 
   for (const cycle of uncappedCycles(p)) {
     d.push({
-      severity: "info",
-      message: `loop ${cycle.join(" → ")} → ${cycle[0]} has no max_visits; only limits.max_steps (${p.limits.max_steps}) stops it`,
+      severity: "warning",
+      message: `loop ${cycle.join(" → ")} → ${cycle[0]} has no max_visits, so nothing stops it if it never passes: set max_visits on one of its stages`,
       path: ["stages", cycle[0]!],
       stage: cycle[0],
     });
@@ -232,7 +232,7 @@ export function reachable(p: Pipeline, from: string): Set<string> {
   return seen;
 }
 
-/** Strongly connected components with >1 node (or a self loop) where no stage sets max_visits. */
+/** Strongly connected components with >1 node (or a self loop) where no stage sets max_visits and no person answers. */
 function uncappedCycles(p: Pipeline): string[][] {
   const ids = Object.keys(p.stages);
   const succ = (id: string) => {
@@ -266,7 +266,8 @@ function uncappedCycles(p: Pipeline): string[][] {
       } while (w !== v);
       const loop = comp.length > 1 || succ(v).includes(v);
       // A loop stage bounds its own cycle: it runs out of items (max_items at most).
-      const bounded = comp.some((c) => (p.stages[c] as { max_visits?: number }).max_visits !== undefined || p.stages[c]!.type === "loop");
+      // A person answering each round (a gate or an ask) is what stops it, as much as a visit cap.
+    const bounded = comp.some((c) => (p.stages[c] as { max_visits?: number }).max_visits !== undefined || ["loop", "gate", "ask"].includes(p.stages[c]!.type));
       if (loop && !bounded) out.push(comp.reverse());
     }
   };

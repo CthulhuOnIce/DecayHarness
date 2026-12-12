@@ -17,7 +17,6 @@
 name: Skeleton (no AI)
 description: Lookups fill the page in and a template writes a cited skeleton article. No agent, no model.
 
-limits: { max_steps: 30 }
 
 stages:
   basics:

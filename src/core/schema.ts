@@ -508,9 +508,9 @@ export const Pipeline = z.object({
     .prefault({}),
   limits: z
     .object({
-      /** Total stage executions per run. */
-      max_steps: z.number().int().positive().default(60),
-      /** Steps added to max_steps for each subject past the first, so a run that writes many articles isn't cut short. */
+      /** Optional: stop after this many stage executions. No limit unless set: max_visits, loop limits and max_cost_usd bound runaway cycles. */
+      max_steps: z.number().int().positive().optional(),
+      /** With max_steps: steps added for each subject past the first. */
       steps_per_subject: z.number().int().nonnegative().optional(),
       /** Abort when reported agent cost exceeds this (USD). */
       max_cost_usd: z.number().positive().optional(),

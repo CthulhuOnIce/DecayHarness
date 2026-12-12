@@ -9,7 +9,6 @@ description: Sanborn, internet, directory and parcel passes; strict checks; fact
 
 guides: [research-rules.md, nwi-research.md]
 
-limits: { max_steps: 90 }
 
 stages:
   passes:

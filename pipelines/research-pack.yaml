@@ -33,7 +33,6 @@
 name: "Research (no AI)"
 description: For each subject in turn, works out whether it is a person, an organization or a building, searches the surveys, parcels, your directories (every form of the name, each number of an address range), the newspapers, the archives, the maps and aerials, writes a skeleton, and gives you what to read first.
 
-limits: { max_steps: 30, steps_per_subject: 8 }
 
 stages:
   subjects:

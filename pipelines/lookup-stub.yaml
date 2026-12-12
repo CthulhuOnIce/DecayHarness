@@ -11,7 +11,6 @@ description: Lookups gather the evidence (no agent); one writer writes a cited s
 
 guides: [research-rules.md]
 
-limits: { max_steps: 30, steps_per_subject: 10 }
 
 stages:
   aerials:

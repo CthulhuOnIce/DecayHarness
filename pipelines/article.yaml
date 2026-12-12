@@ -8,7 +8,6 @@ description: Plan, write, check and fact-check one article.
 
 guides: [research-rules.md]
 
-limits: { max_steps: 40 }
 
 stages:
   plan:

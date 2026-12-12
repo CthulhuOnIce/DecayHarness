@@ -265,8 +265,9 @@ name: Article
 guides: [research-rules.md]   # house rules every agent reads first: files (next to the pipelines,
                               # or bundled: research-rules.md, nwi-research.md) or inline text
 limits:
-  max_steps: 40               # stage executions per run
-  steps_per_subject: 12       # added for each subject past the first (a run writing 45 articles gets 568)
+  max_cost_usd: 20            # optional: stop when the agents' reported cost passes this
+  # max_steps: 200            # optional: stop after this many stage executions. No limit unless set;
+                              # cycles are bounded by max_visits on their stages instead
 article:
   dir: ../articles            # where run folders go (default: --articles, <data>/articles)
   revisions: true             # a revision after each writer submission
