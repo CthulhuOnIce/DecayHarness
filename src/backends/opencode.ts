@@ -11,7 +11,8 @@
 import { OpenCode, type OpenCodeClient, type OpenCodeEvent } from "@opencode/client";
 import { Service } from "@opencode/client/service";
 import type { ModelOption, SessionState } from "../core/types";
-import type { AgentBackend, BackendHooks, SessionSpec, TurnResult } from "./types";
+import { type McpControl, type ToolState, ToolAttachments } from "./tools";
+import type { AgentBackend, BackendHooks, SessionSpec, ToolCheck, TurnResult } from "./types";
 
 export interface OpencodeOptions {
   /** Base URL of the OpenCode service. Discovered from the local registration file when omitted. */
@@ -33,6 +34,8 @@ interface Waiter {
 
 const MCP_SERVER = "decay";
 const MAX_TOOL_OUTPUT = 4000;
+/** decay_ask waits on a person and lookups on slow archives: never time the connection out on them. */
+const TOOL_EXECUTION_MS = 3_600_000;
 
 export class OpencodeBackend implements AgentBackend {
   readonly name = "opencode";
@@ -42,10 +45,33 @@ export class OpencodeBackend implements AgentBackend {
   private waiters = new Map<string, Waiter>();
   private tools = new Map<string, { name: string; input?: unknown }>();
   private owners = new Map<string, { runId: string; stage: string }>();
-  private attached = new Set<string>();
+  private tooling = new ToolAttachments(this.mcpControl());
   baseUrl = "";
 
   constructor(private opts: OpencodeOptions = {}) {}
+
+  private mcpControl(): McpControl {
+    return {
+      add: async (directory, url) => {
+        await this.client.mcp.add({
+          server: MCP_SERVER,
+          location: { directory },
+          config: { type: "remote", url, oauth: false, timeout: { execution: TOOL_EXECUTION_MS } },
+        });
+        // Adding may already connect it; a failed connect shows in its status.
+        await this.client.mcp.connect({ server: MCP_SERVER, location: { directory } } as never).catch(() => {});
+      },
+      remove: async (directory) => {
+        await this.client.mcp.remove({ server: MCP_SERVER, location: { directory } });
+      },
+      status: async (directory) => {
+        const list = await this.client.mcp.list({ location: { directory } });
+        const s = list.data.find((x) => x.name === MCP_SERVER);
+        const st = s?.status as { status: ToolState; error?: string } | undefined;
+        return { resolved: String(list.location?.directory ?? directory), state: st?.status ?? "missing", error: st?.error };
+      },
+    };
+  }
 
   async connect(hooks: BackendHooks): Promise<void> {
     this.hooks = hooks;
@@ -67,7 +93,7 @@ export class OpencodeBackend implements AgentBackend {
 
   async close(): Promise<void> {
     this.abort.abort();
-    for (const dir of this.attached) await this.detachTools(dir).catch(() => {});
+    for (const dir of this.tooling.folders()) await this.detachTools(dir).catch(() => {});
   }
 
   async createSession(spec: SessionSpec): Promise<string> {
@@ -165,19 +191,16 @@ export class OpencodeBackend implements AgentBackend {
     await this.client.session.interrupt({ sessionID: sessionId });
   }
 
-  async attachTools(directory: string, mcpUrl: string): Promise<void> {
-    await this.client.mcp.add({
-      server: MCP_SERVER,
-      location: { directory },
-      config: { type: "remote", url: mcpUrl, oauth: false },
-    });
-    this.attached.add(directory);
-    await this.client.mcp.connect({ server: MCP_SERVER, location: { directory } } as never).catch(() => {});
+  attachTools(directory: string, mcpUrl: string) {
+    return this.tooling.attach(directory, mcpUrl);
   }
 
-  async detachTools(directory: string): Promise<void> {
-    this.attached.delete(directory);
-    await this.client.mcp.remove({ server: MCP_SERVER, location: { directory } });
+  detachTools(directory: string) {
+    return this.tooling.detach(directory);
+  }
+
+  ensureTools(directory: string, mcpUrl: string): Promise<ToolCheck> {
+    return this.tooling.ensure(directory, mcpUrl);
   }
 
   async replyPermission(sessionId: string, requestId: string, reply: "allow" | "deny"): Promise<void> {
@@ -216,6 +239,13 @@ export class OpencodeBackend implements AgentBackend {
 
   private onEvent(ev: OpenCodeEvent) {
     const data = (ev as { data?: Record<string, any> }).data ?? {};
+    // The tools' folder was shut down (its runtime-added servers with it), or their connection changed.
+    if (ev.type === "location.shutdown" || (ev.type === "mcp.status.changed" && data.server === MCP_SERVER)) {
+      const at = (ev as { location?: { directory?: string } }).location?.directory;
+      const why = ev.type === "location.shutdown" ? "the agent service shut the folder's workspace down" : "the tools' connection changed";
+      for (const dir of this.tooling.foldersAt(at)) this.hooks.toolsDropped?.({ directory: dir }, why);
+      return;
+    }
     const sid: string | undefined = data.sessionID;
     if (!sid) return;
 
@@ -260,6 +290,9 @@ export class OpencodeBackend implements AgentBackend {
       case "session.tool.failed": {
         const t = this.tools.get(data.id) ?? { name: "tool" };
         this.tools.delete(data.id);
+        // A decay_ tool the service no longer has: check and put them back.
+        if (ev.type === "session.tool.failed" && /^decay[_.]/.test(t.name) && /not (found|available)|unknown tool|unavailable|no such tool|disconnected|not connected/i.test(String(data.error?.message ?? "")))
+          this.hooks.toolsDropped?.({ runId: own.runId }, `a ${t.name} call failed: ${data.error?.message}`);
         const out = (data.content ?? [])
           .map((c: { type: string; text?: string }) => (c.type === "text" ? c.text : `[${c.type}]`))
           .join("\n");

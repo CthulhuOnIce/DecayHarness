@@ -215,6 +215,10 @@ interface LiveRun {
 export class Engine {
   readonly bus = new Bus<ServerEvent>();
   private live = new Map<string, LiveRun>();
+  /** Runs told their tools share a place with another run's, so it's said once. */
+  private toolsShared = new Set<string>();
+  /** A tool check under way, per run, so overlapping events don't repeat it. */
+  private toolChecks = new Map<string, Promise<boolean>>();
   private sessionRun = new Map<string, { runId: string; stage: string }>();
   readonly store: Store;
   readonly backend: AgentBackend;
@@ -269,6 +273,7 @@ export class Engine {
       permission: (p) => this.onPermission(p),
       tool: (runId, name, args) => this.handleTool(runId, name, args),
       owner: (sessionId) => this.sessionRun.get(sessionId),
+      toolsDropped: (where, why) => this.onToolsDropped(where, why),
     });
     // Anything that was mid-flight when DecayHarness stopped is paused, not lost.
     for (const run of this.store.runsWithStatus("running", "waiting")) {
@@ -1307,6 +1312,7 @@ export class Engine {
       if (l.signal?.forcedBy) break;
       this.emitActivity(run.id, stageId, sessionId, "prompt", label, text);
       this.updateSession(sessionId, { state: "busy" });
+      await this.ensureTools(this.mustRun(run.id), stageId);
       const res = await this.backend.turn(sessionId, text, l.abort.signal);
       this.updateSession(sessionId, { state: res.ok ? "idle" : "error" });
       if (l.abort.signal.aborted) {
@@ -1338,7 +1344,8 @@ export class Engine {
       }
       nudges++;
       label = `Nudge ${nudges}`;
-      text = nudge(stage, nudges, stage.nudges);
+      // Going idle can be the tools having dropped: put them back first, and tell the agent.
+      text = nudge(stage, nudges, stage.nudges, await this.ensureTools(this.mustRun(run.id), stageId));
     }
 
     const sig = l.signal!;
@@ -1829,6 +1836,7 @@ export class Engine {
     for (let nudges = 0; ; nudges++) {
       this.emitActivity(run.id, loopId, sessionId, "prompt", nudges ? `Nudge ${nudges}` : `Item ${item.n}`, text);
       this.updateSession(sessionId, { state: "busy" });
+      await this.ensureTools(this.mustRun(run.id), loopId);
       const res = await this.backend.turn(sessionId, text, l.abort.signal);
       this.updateSession(sessionId, { state: res.ok ? "idle" : "error" });
       if (l.abort.signal.aborted) {
@@ -3060,9 +3068,48 @@ export class Engine {
     const base = this.opts.mcpBaseUrl?.();
     if (!base) return;
     try {
-      await this.backend.attachTools(run.workspace, `${base}/mcp/${run.id}`);
+      const r = await this.backend.attachTools(run.workspace, `${base}/mcp/${run.id}`);
+      if (r?.warning && !this.toolsShared.has(run.id)) {
+        this.toolsShared.add(run.id);
+        this.log(run.id, { kind: "system", outcome: "error", body: r.warning });
+      }
     } catch (err) {
       this.log(run.id, { kind: "system", body: `Could not register DecayHarness tools with ${this.backend.name}: ${(err as Error).message}` });
+    }
+  }
+
+  /**
+   * Check the run's DecayHarness tools are still attached and connected, and
+   * put them back if not, saying so. True when they had dropped.
+   */
+  private ensureTools(run: Run, stage?: string): Promise<boolean> {
+    const base = this.opts.mcpBaseUrl?.();
+    if (!base || !this.backend.ensureTools || !run.workspace) return Promise.resolve(false);
+    const going = this.toolChecks.get(run.id);
+    if (going) return going;
+    const check = (async () => {
+      try {
+        const r = await this.backend.ensureTools!(run.workspace, `${base}/mcp/${run.id}`);
+        if (!r.repaired) return false;
+        this.log(run.id, { kind: "system", stage, body: `The DecayHarness tools had dropped (${r.was ?? "missing"}); reconnected them.` });
+        return true;
+      } catch (err) {
+        this.log(run.id, { kind: "system", stage, outcome: "error", body: `Couldn't check the DecayHarness tools with ${this.backend.name}: ${(err as Error).message}` });
+        return false;
+      } finally {
+        this.toolChecks.delete(run.id);
+      }
+    })();
+    this.toolChecks.set(run.id, check);
+    return check;
+  }
+
+  /** The backend says a run's tools may have dropped: check now, for a run that's going. */
+  private onToolsDropped(where: { directory?: string; runId?: string }, _why: string) {
+    for (const [id, l] of this.live) {
+      const run = this.store.getRun(id);
+      if (!run || (where.runId ? id !== where.runId : run.workspace !== where.directory)) continue;
+      void this.ensureTools(run, l.activeStage ?? undefined);
     }
   }
 

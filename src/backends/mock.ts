@@ -4,6 +4,7 @@
  * demos and developing the UI without spending tokens.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type McpControl, type ToolState, ToolAttachments } from "./tools";
 import { join } from "node:path";
 import type { ModelOption } from "../core/types";
 import type { AgentBackend, BackendHooks, SessionSpec, TurnResult } from "./types";
@@ -38,7 +39,17 @@ export class MockBackend implements AgentBackend {
   private n = 0;
   private inflight = new Map<string, AbortController>();
 
+  /** A stand-in for the agent service's MCP servers: which folders have the tools, and where each folder is to it. */
+  readonly mcp = new FakeMcp();
+  private tooling = new ToolAttachments(this.mcp);
+
   constructor(private opts: { delayMs?: number; script?: MockScript; models?: ModelOption[] } = {}) {}
+
+  /** Tests: drop a folder's tools, as the service shutting it down or losing the connection would. */
+  dropTools(directory: string, how: "missing" | "failed" = "missing", tell = false) {
+    this.mcp.drop(directory, how);
+    if (tell) this.hooks.toolsDropped?.({ directory }, how === "missing" ? "the agent service shut the folder's workspace down" : "the tools' connection changed");
+  }
 
   async connect(hooks: BackendHooks) {
     this.hooks = hooks;
@@ -77,8 +88,15 @@ export class MockBackend implements AgentBackend {
   async interrupt(sessionId: string) {
     this.inflight.get(sessionId)?.abort();
   }
-  async attachTools() {}
-  async detachTools() {}
+  attachTools(directory: string, url: string) {
+    return this.tooling.attach(directory, url);
+  }
+  detachTools(directory: string) {
+    return this.tooling.detach(directory);
+  }
+  ensureTools(directory: string, url: string) {
+    return this.tooling.ensure(directory, url);
+  }
   async replyPermission() {}
 
   async listModels() {
@@ -302,4 +320,35 @@ export function writeMockArticle(dir: string, opts: { round: number; only?: stri
     images,
     `## Image 1\n\n![${b.pages[0]!.name}, c. 1930](https://example.org/photos/front-1930.jpg)\n\n**Source URL**: https://example.org/record/front-1930\n**Taken Date**: c. 1930\n**Description**: Postcard view of the front from the street, Example Historical Society, no. 1234. Public domain.\n`,
   );
+}
+
+/** In-memory MCP registry: a folder's tools, keyed by where the service puts the folder (tests can map several folders to one place). */
+export class FakeMcp implements McpControl {
+  servers = new Map<string, { url: string; state: ToolState; error?: string }>();
+  /** Every add: what a run's tools were registered with. */
+  adds: { directory: string; url: string }[] = [];
+  removes: string[] = [];
+  where: (directory: string) => string = (d) => d;
+
+  async add(directory: string, url: string) {
+    this.adds.push({ directory, url });
+    this.servers.set(this.where(directory), { url, state: "connected" });
+  }
+  async remove(directory: string) {
+    this.removes.push(directory);
+    this.servers.delete(this.where(directory));
+  }
+  async status(directory: string) {
+    const s = this.servers.get(this.where(directory));
+    return { resolved: this.where(directory), state: s?.state ?? ("missing" as ToolState), error: s?.error };
+  }
+  drop(directory: string, how: "missing" | "failed") {
+    const at = this.where(directory);
+    if (how === "missing") this.servers.delete(at);
+    else this.servers.set(at, { url: this.servers.get(at)?.url ?? "", state: "failed", error: "fetch failed" });
+  }
+  /** Which run's URL a folder's tool calls would go to. */
+  urlAt(directory: string) {
+    return this.servers.get(this.where(directory))?.url;
+  }
 }

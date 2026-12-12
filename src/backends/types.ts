@@ -1,5 +1,8 @@
 import type { PermissionRule } from "../core/schema";
 import type { ActivityKind, ModelOption, SessionState } from "../core/types";
+import type { ToolCheck } from "./tools";
+
+export type { ToolCheck };
 
 export interface SessionSpec {
   runId: string;
@@ -51,6 +54,8 @@ export interface BackendHooks {
   owner?(sessionId: string): { runId: string; stage: string } | undefined;
   /** DecayHarness tool call (used by backends that don't go through MCP, e.g. the mock). */
   tool(runId: string, name: string, args: Record<string, unknown>): Promise<string>;
+  /** A run's DecayHarness tools may have dropped (by folder, or by run when only the session is known). */
+  toolsDropped?(where: { directory?: string; runId?: string }, why: string): void;
 }
 
 export interface AgentBackend {
@@ -61,9 +66,11 @@ export interface AgentBackend {
   /** Send `text` and resolve once the session is idle again. */
   turn(sessionId: string, text: string, signal: AbortSignal): Promise<TurnResult>;
   interrupt(sessionId: string): Promise<void>;
-  /** Make the DecayHarness MCP tools available to sessions in `directory`. */
-  attachTools(directory: string, mcpUrl: string): Promise<void>;
+  /** Make the DecayHarness MCP tools available to sessions in `directory`. A warning when they can collide with another run's. */
+  attachTools(directory: string, mcpUrl: string): Promise<{ warning?: string } | void>;
   detachTools(directory: string): Promise<void>;
+  /** Check the tools are still there and connected, and put them back if not. */
+  ensureTools?(directory: string, mcpUrl: string): Promise<ToolCheck>;
   replyPermission(sessionId: string, requestId: string, reply: "allow" | "deny"): Promise<void>;
   /** Models the backend can run, and its own default. */
   listModels?(): Promise<{ models: ModelOption[]; opencodeDefault: string | null }>;

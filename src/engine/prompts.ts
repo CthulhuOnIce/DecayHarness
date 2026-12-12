@@ -406,7 +406,7 @@ function reminder(s: AgentStage): string {
   return `Review the article as it is now and call \`${TOOL_NAMES.verdict}\` (${s.verdicts.join(" / ")}).`;
 }
 
-export function nudge(s: AgentStage, attempt: number, max: number): string {
+export function nudge(s: AgentStage, attempt: number, max: number, reconnected = false): string {
   const tool = finishTool(s);
   const what =
     s.role === "worker"
@@ -417,7 +417,8 @@ export function nudge(s: AgentStage, attempt: number, max: number): string {
           ? `When you can answer, call \`${tool}\` with the answer, its sources and your confidence. If you cannot find out, answer with what you found and confidence low.`
           : `Finish your review and call \`${tool}\` with one of: ${s.verdicts.join(", ")}.`;
   const ask = s.ask_human ? ` If you are stuck on a decision only the human can make, call \`${TOOL_NAMES.ask}\` instead.` : "";
-  return `You went idle without calling \`${tool}\` (reminder ${attempt} of ${max}). ${what}${ask}`;
+  const back = reconnected ? ` Your DecayHarness tools (\`decay_…\`) had dropped and are reconnected now, so \`${tool}\` is available again.` : "";
+  return `You went idle without calling \`${tool}\` (reminder ${attempt} of ${max}).${back} ${what}${ask}`;
 }
 
 /** The message that resumes an agent after the human answered its questions. */
