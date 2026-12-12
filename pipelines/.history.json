@@ -4,15 +4,18 @@
  ],
  "article.yaml": [
   "2b1c24da3d563236d6692614bc045518",
+  "aebe12d6677ec80805f76a53a0882d0a",
   "c07e2ee3bcd79beb858a75e0b352b294",
   "e6d0b5da34b3fb95d7bca17e37b528b3"
  ],
  "group.yaml": [
   "4af13580acdaa38e54a3cde754cbad2f",
   "57af351cee28e1e7bac76fda34f5fc9a",
+  "6b87073007288d1d23020d7da9e03908",
   "cab8e6fe47db7d8333341395a0130c02"
  ],
  "lookup-stub.yaml": [
+  "1fa37ef85efa81bd490661827ed9ba4d",
   "c5dec0cdaf9bf8da961f3dd80cf68061",
   "f4e254328776efa2d1c8ecb2523329bf"
  ],
@@ -21,6 +24,7 @@
  ],
  "nwi-rewrite.yaml": [
   "3751c93691b0fb26b785e47b58af18a1",
+  "53e0d2af6abf9295ff63631c7230f446",
   "695e3aa3211bb614cf7dadbfa113eda0",
   "a03864abdbc594c4ea6dc2feefce0fc0"
  ],
@@ -34,11 +38,13 @@
   "326e130486952dfef925236173131efb"
  ],
  "quick-stub.yaml": [
+  "026e521334e0fd7e71f250ba00583e42",
   "b8f6eee01c03a56c80451378dcdd3ac0",
   "f316c7a8828b65ed55e312a9bef7821a"
  ],
  "research-pack.yaml": [
   "07514c4a71bdb386a3b292ea84d62acd",
+  "4e9b6f1e14257c5143c81ccce7bd4439",
   "51e3e0c81ac54544d6487ee07d5eb584",
   "7c98fde1c365d49a0d67a3c5aee2ed45",
   "a8e96db505d20b6bc08708f00af12a03",
@@ -51,9 +57,11 @@
   "b767c359bc6565daa3c41d148d1fc869"
  ],
  "search.yaml": [
+  "99498e7f414e19f2c7eb550fb9232443",
   "ef143c99f29bf320e2f4f1e1232d253c"
  ],
  "skeleton.yaml": [
+  "00b2905482bf0163847df66fb4be4b2a",
   "4397c6edcad1eeb6838cd40b51a9cc83",
   "537a2732796a327e5cbd990e5ad82058",
   "7abf9e5c75a4bbecd55d70f11eff9dd7"
