@@ -8,6 +8,7 @@ import { loc, sanborn } from "./loc";
 import { corpusSource } from "./corpus";
 import { allmaps, hoosierChronicles, indianaParcelHistory, openHistoricalMap } from "./history";
 export { useCorpus } from "./corpus";
+export { cropUrl, useMaps, yourMaps } from "./mymaps";
 import type { LookupItem, SourceImpl } from "./types";
 import { clip } from "./util";
 

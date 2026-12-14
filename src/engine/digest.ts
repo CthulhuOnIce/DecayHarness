@@ -85,6 +85,9 @@ export interface Digest {
 
 const PLACE_ONLY = new Set(SOURCE_CATALOG.filter((s) => s.needs.length === 1 && s.needs[0] === "place").map((s) => s.id));
 const AERIALS = new Set(["indiana_aerials", "naip"]);
+const isAerial = (h: ResearchHit) => AERIALS.has(h.source);
+/** Of the place: a place-only source's, or a crop of one of your maps (which the Sanborn lookup returns too). */
+const atPlace = (h: ResearchHit) => PLACE_ONLY.has(h.source) || !!h.item.data?.yours;
 const MAYBE = 0.6;
 const STRONG = 0.85;
 
@@ -183,11 +186,11 @@ export function buildDigest(
   // A result that only matches a short form of the name ("Sears") is a lead, not something to read first.
   const first = pick(
     live.filter(
-      (h) => h.source !== "corpus" && !PLACE_ONLY.has(h.source) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
+      (h) => h.source !== "corpus" && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
     ),
   );
-  const place = pick(live.filter((h) => PLACE_ONLY.has(h.source) && !AERIALS.has(h.source)));
-  const aerials = live.filter((h) => AERIALS.has(h.source)).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
+  const place = pick(live.filter((h) => atPlace(h) && !isAerial(h)));
+  const aerials = live.filter(isAerial).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
   const maybeKept = maybe.sort((a, b) => b.strength - a.strength).slice(0, 12).map(({ strength: _s, ...row }) => row);
   const shown = new Set([...first, ...place, ...aerials].map((h) => h.id));
   for (const m of maybeKept) shown.add(m.hit);

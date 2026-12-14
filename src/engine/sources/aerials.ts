@@ -7,14 +7,19 @@
 import type { BBox } from "../../core/geo";
 import { type LookupItem, type SourceImpl } from "./types";
 import { boxAround, cropSize, enc, inYears, needPlace } from "./util";
+import { yourMaps } from "./mymaps";
 
 export const INDIANA_IMAGERY = "https://di-ingov.img.arcgis.com/arcgis/rest/services/DynamicWebMercator";
 
 /** One service per flight year (statewide), checked at the spot; and services that hold several years. */
-const YEARLY = ["1970s", "2005", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2021", "2022", "2023", "2024", "2025"].map((year) => ({
-  year,
-  service: `Indiana_${year}_Imagery`,
-}));
+const YEARLY = [
+  { year: "1970s", service: "Indiana_1970s_Imagery" },
+  // USDA NRCS's 1998 statewide flight (black and white).
+  { year: "1998", service: "NRCS_1998" },
+  ...["2005", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2021", "2022", "2023", "2024", "2025", "2026"].map((year) => ({ year, service: `Indiana_${year}_Imagery` })),
+  // Counties' own 2024 flights, where they flew one.
+  { year: "2024", service: "Indiana_County_Collect_2024_Imagery" },
+];
 const MULTI = ["Lake_Michigan_Rim_Historical_Imagery"];
 
 const exportUrl = (service: string, b: BBox, size: [number, number], lock?: number[]) =>
@@ -62,8 +67,10 @@ export const indianaAerials: SourceImpl = async (q, ctx) => {
     const have = byYear.get(it.date!);
     if (!have || (have.data?.raster && !it.data?.raster)) byYear.set(it.date!, it);
   }
-  const list = inYears([...byYear.values()], q).sort((a, b) => a.date!.localeCompare(b.date!));
-  return { query: `aerial photos at ${c[1].toFixed(5)}, ${c[0].toFixed(5)}`, items: list.slice(0, Math.max(q.limit, 30)), notes };
+  // Your own aerials (the county's 1978, 1980, 1998 flights, converted) that show the place.
+  const mine = await yourMaps(q, "aerial", Number(q.args.pad) || 60);
+  const list = [...mine.items, ...inYears([...byYear.values()], q)].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return { query: `aerial photos at ${c[1].toFixed(5)}, ${c[0].toFixed(5)}`, items: list.slice(0, Math.max(q.limit, 40)), notes: [...mine.notes, ...notes] };
 };
 
 function item(year: string, service: string, image: string, raster?: string): LookupItem {

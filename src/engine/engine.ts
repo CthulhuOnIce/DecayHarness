@@ -60,7 +60,9 @@ import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
 import { Corpus } from "./corpus";
 import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdown } from "./digest";
-import { useCorpus } from "./sources";
+import { useCorpus, useMaps } from "./sources";
+import { type MapMeta, MapLibrary } from "./maps/library";
+import { CountyAerials } from "./maps/county";
 import { describeSources, sourceInfo } from "../core/lookups";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
@@ -238,6 +240,12 @@ export class Engine {
   readonly library: Library;
   /** Your own files to search (CSV and text), in <data>/corpus. */
   readonly corpus: Corpus;
+  /** Your maps (Workbench books, county aerials), in <data>/maps: every place lookup crops them. */
+  readonly maps: MapLibrary;
+  /** County aerials offered only as downloads, converted into Your maps with GDAL. */
+  readonly countyAerials: CountyAerials;
+  /** Maps being added (a book's scans take a while): progress, or what went wrong. */
+  readonly mapImports = new Map<string, { id: string; name: string; title: string; state: "working" | "done" | "failed"; message: string; mapId?: string; skipped?: { name: string; why: string }[] }>();
   /** The sources DecayHarness looks things up in (aerial photos, records, newspapers…). */
   readonly lookups: Lookups;
   private siteFetch: typeof fetch;
@@ -252,6 +260,9 @@ export class Engine {
     this.library = new Library(this.store.db);
     this.corpus = new Corpus(this.store.db, join(this.opts.dataDir, "corpus"));
     useCorpus(this.corpus);
+    this.maps = new MapLibrary(join(this.opts.dataDir, "maps"));
+    useMaps(this.maps);
+    this.countyAerials = new CountyAerials(this.maps, join(this.opts.dataDir, "maps", "downloads"), () => {}, ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.siteFetch = this.cache.fetcher("site");
     this.lookups = new Lookups({
       cache: this.cache,
@@ -3076,6 +3087,18 @@ export class Engine {
     } catch (err) {
       this.log(run.id, { kind: "system", body: `Could not register DecayHarness tools with ${this.backend.name}: ${(err as Error).message}` });
     }
+  }
+
+  /** Add a map (a Workbench book zip, or a zip of GeoTIFFs with world files) to Your maps, in the background. */
+  importMap(bytes: Uint8Array, name: string, meta: MapMeta): string {
+    const id = Math.random().toString(36).slice(2, 10);
+    const job: Engine["mapImports"] extends Map<string, infer J> ? J : never = { id, name, title: meta.title, state: "working", message: "Reading the zip…" };
+    this.mapImports.set(id, job);
+    void this.maps
+      .importZip(bytes, name, meta, (m) => (job.message = m))
+      .then((entry) => Object.assign(job, { state: "done", mapId: entry.id, skipped: entry.skipped, message: `Added ${entry.sheets.length} sheet${entry.sheets.length === 1 ? "" : "s"}${entry.skipped.length ? `; ${entry.skipped.length} couldn't be used` : ""}.` }))
+      .catch((err) => Object.assign(job, { state: "failed", message: (err as Error).message }));
+    return id;
   }
 
   /**

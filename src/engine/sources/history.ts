@@ -8,6 +8,7 @@ import { type Pos, metersBetween } from "../../core/geo";
 import type { LookupContext, LookupItem, SourceImpl } from "./types";
 import { LookupRefused } from "./types";
 import { arcgisQuery, clip, enc, inYears, needPlace, needText, stripHtml, yearOf } from "./util";
+import { yourMaps } from "./mymaps";
 
 // ------------------------------------------------------------------ Allmaps
 
@@ -146,9 +147,11 @@ export const allmaps: SourceImpl = async (q, ctx) => {
       data: { map_id: m.mapId, annotation: m.id, viewer, crop, iiif: m.service, manifest: m.manifest, area_km2: Math.round(m.area! * 1000) / 1000, gcps: m.gcps.length },
     });
   }
+  // Your own maps (Workbench exports) that show the place, cropped there, first.
+  const mine = await yourMaps(q, "map", radius);
   return {
-    query: `georeferenced maps covering the place (at most ${maxArea} km², the most detailed first)`,
-    items: inYears(items, q),
+    query: `georeferenced maps covering the place (at most ${maxArea} km², the most detailed first)${mine.items.length ? ", and your maps of it" : ""}`,
+    items: [...mine.items, ...inYears(items, q)],
     notes: maps.length && !wanted.length ? [`${maps.length} maps cover the place, all of them larger than ${maxArea} km² (give max_area to see them).`] : [],
   };
 };

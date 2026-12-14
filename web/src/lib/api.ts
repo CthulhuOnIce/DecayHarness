@@ -234,6 +234,49 @@ async function call<T>(path: string, init?: RequestInit & { json?: unknown }): P
   return body as T;
 }
 
+export type MapKind = "sanborn" | "map" | "aerial";
+export interface MapMeta {
+  title: string;
+  year?: string;
+  kind: MapKind;
+  description?: string;
+  citation?: string;
+  license?: string;
+}
+export interface MapEntry extends MapMeta {
+  id: string;
+  source: "workbench" | "geotiff" | "county";
+  file?: string;
+  added: string;
+  sheets: { id: string; name: string; depicts?: string; width: number; height: number; cropOf?: string }[];
+  skipped: { name: string; why: string }[];
+  bbox: [number, number, number, number];
+}
+export interface MapImport {
+  id: string;
+  name: string;
+  title: string;
+  state: "working" | "done" | "failed";
+  message: string;
+  mapId?: string;
+  skipped?: { name: string; why: string }[];
+}
+export interface CountyAerial {
+  key: string;
+  county: string;
+  state: string;
+  year: string;
+  size: number;
+  added: string | null;
+  job: { state: "downloading" | "converting" | "adding" | "done" | "failed"; progress: number; message: string } | null;
+}
+export interface Gdal {
+  dir: string | null;
+  ecw: boolean;
+  version?: string;
+  why?: string;
+}
+
 export const api = {
   info: () => call<{ version: string; backend: string; pipelinesDir: string; maxConcurrent: number; running: number }>("/info"),
   pipelines: () => call<PipelineSummary[]>("/pipelines"),
@@ -310,6 +353,17 @@ export const api = {
     call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
   vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),
   setVars: (id: string, scope: string, vars: Record<string, string[] | null>) => call<{ vars: RunVars }>(`/runs/${id}/vars`, { method: "PUT", json: { scope, vars } }),
+  maps: () => call<{ maps: MapEntry[]; imports: MapImport[] }>("/maps"),
+  /** The zip goes as the body (not JSON); what it is goes in the query. */
+  addMap: (file: Blob, name: string, meta: MapMeta) => {
+    const p = new URLSearchParams({ name });
+    for (const [k, v] of Object.entries(meta)) if (v) p.set(k, String(v));
+    return call<{ import: string }>(`/maps?${p}`, { method: "POST", headers: { "content-type": "application/zip" }, body: file });
+  },
+  updateMap: (id: string, meta: Partial<MapMeta>) => call<MapEntry>(`/maps/${encodeURIComponent(id)}`, { method: "PATCH", json: meta }),
+  removeMap: (id: string) => call<{ removed: boolean }>(`/maps/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  countyAerials: () => call<{ aerials: CountyAerial[]; gdal: Gdal }>("/maps/county"),
+  addCountyAerial: (key: string) => call<{ started: string }>(`/maps/county/${encodeURIComponent(key)}`, { method: "POST", json: {} }),
   corpus: () => call<{ files: CorpusFile[]; stats: { files: number; units: number; collections: string[] } }>("/corpus"),
   addCorpusFile: (b: { collection?: string; name: string; content: string; meta?: Partial<CorpusMeta> }) => call<CorpusFile>("/corpus", { method: "POST", json: b }),
   describeCorpusFile: (id: string, meta: Partial<CorpusMeta>) => call<CorpusFile>(`/corpus/${encodeURIComponent(id)}`, { method: "PUT", json: meta }),

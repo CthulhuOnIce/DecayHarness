@@ -206,6 +206,8 @@ export function addImages(images: string, items: FormattedItem[], max: number): 
   for (const it of items) {
     if (blocks.length >= max) break;
     if (!it.image || urls.has(it.image) || (it.url && urls.has(it.url))) continue;
+    // A crop of your own map is served by DecayHarness only, not a web address the site can use.
+    if (!/^https?:\/\//.test(it.image)) continue;
     if (/link and cite only/i.test(it.license ?? "")) continue;
     n++;
     const alt = `${it.title.replace(/[[\]]/g, "")}${it.date ? `, ${it.date}` : ""}`;

@@ -1,4 +1,5 @@
 /** HTTP API, live event stream, MCP endpoint and the web UI. */
+import { findGdal } from "../engine/maps/county";
 import { runDigestMarkdown, summaryLine } from "../engine/digest";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -93,7 +94,10 @@ export function createApp(engine: Engine, opts: AppOptions) {
   // Mutations must be JSON, which a cross-site form cannot send.
   app.use("/api/*", async (c, next) => {
     // DELETE has no body, and cross-site pages can't send it without a CORS preflight.
-    if (["POST", "PUT", "PATCH"].includes(c.req.method) && !c.req.header("content-type")?.includes("application/json")) {
+    // A map upload is the zip itself: application/zip isn't a type a cross-site form can send either.
+    const type = c.req.header("content-type") ?? "";
+    const upload = c.req.method === "POST" && c.req.path === "/api/maps" && type.startsWith("application/zip");
+    if (["POST", "PUT", "PATCH"].includes(c.req.method) && !type.includes("application/json") && !upload) {
       return c.json({ error: "expected application/json" }, 415);
     }
     await next();
@@ -582,6 +586,39 @@ export function createApp(engine: Engine, opts: AppOptions) {
       off();
     }),
   );
+
+  // Your maps: Workbench books and aerials, cropped by the map lookups at every place ------------
+  api.get("/maps", (c) => c.json({ maps: engine.maps.list(), imports: [...engine.mapImports.values()] }));
+  // The zip is the body; what it is comes in the query (title, year, kind, description, citation, license, name).
+  api.post("/maps", async (c) => {
+    const q = c.req.query();
+    if (!q.title?.trim()) return c.json({ error: "give the map a title" }, 400);
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (!bytes.length) return c.json({ error: "send the zip as the request body" }, 400);
+    const id = engine.importMap(bytes, q.name || "map.zip", { title: q.title, year: q.year, kind: (q.kind as never) ?? "map", description: q.description, citation: q.citation, license: q.license });
+    return c.json({ import: id });
+  });
+  api.patch("/maps/:id", async (c) => {
+    try {
+      return c.json(engine.maps.update(c.req.param("id"), await c.req.json()));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+  api.delete("/maps/:id", (c) => c.json({ removed: engine.maps.remove(c.req.param("id")) }));
+  api.get("/maps/crops/:file", (c) => {
+    const p = engine.maps.cropPath(c.req.param("file"));
+    if (!p) return c.json({ error: "no such crop" }, 404);
+    return new Response(Bun.file(p), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
+  });
+  api.get("/maps/county", async (c) => c.json({ aerials: engine.countyAerials.list(), gdal: await findGdal() }));
+  api.post("/maps/county/:key", (c) => {
+    const key = c.req.param("key");
+    const job = engine.countyAerials.jobs.get(key);
+    if (job && !["done", "failed"].includes(job.state)) return c.json({ error: "already being added" }, 409);
+    void engine.countyAerials.add(key).catch(() => {});
+    return c.json({ started: key });
+  });
 
   // the source library ------------------------------------------------------
   // Your own files (CSV and text) for the corpus source.

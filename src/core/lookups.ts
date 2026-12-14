@@ -53,7 +53,7 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     id: "indiana_aerials",
     title: "Indiana aerial photos (IndianaMap)",
     description:
-      "Every year of statewide and Lake Michigan rim orthophotography that covers the place (2005 onward; some 1970s), each cropped to the footprint. A dated series shows when a building stood, and when it was gone.",
+      "Every year of the state's orthophotography that covers the place (1998, then 2005 onward; the Lake Michigan rim yearly 2012–2020; 1970s where flown), each cropped to the footprint. A dated series shows when a building stood, and when it was gone. Plus your own aerials (Library › Your maps, such as Lake County's 1978 and 1980 flights) that show the place.",
     needs: ["place"],
     license: "Public (State of Indiana, IndianaMap). The crops can go in images.md.",
     coverage: "Indiana",
@@ -95,8 +95,9 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     id: "sanborn",
     title: "Sanborn fire insurance maps (Library of Congress)",
     description:
-      "The Sanborn atlases of the subject's town in the Library of Congress (Gary: 13 editions, 1907–1951), each with its volume, sheet count and links to its street index (which gives the sheet for an address). Give `sheet` (from the index) to get that sheet in every edition.",
-    needs: ["text"],
+      "The Sanborn atlases of the subject's town in the Library of Congress (Gary: 13 editions, 1907–1951), each with its volume, sheet count and links to its street index (which gives the sheet for an address). Give `sheet` (from the index) to get that sheet in every edition. " +
+      "With a place: the sheets of your own Sanborn books (Workbench exports, in Library › Your maps) that show it, cropped there, first.",
+    needs: ["text", "place"],
     needsLabel: "a town: `city` (and `state`), an address with its town, or Settings' region",
     license: "Public domain (Library of Congress, Geography and Map Division). Cite the edition, volume and sheet: sheets are evidence, not page images.",
     coverage: "United States towns the Library of Congress holds",

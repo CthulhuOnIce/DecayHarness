@@ -141,6 +141,7 @@ async function serve(argv: string[]) {
       hostname,
       port,
       idleTimeout: 255, // SSE keepalives every 20s keep long streams open
+      maxRequestBodySize: 4 * 1024 ** 3, // a Workbench book with its scans
       fetch: (req, server) => app.fetch(req, { server }),
     }),
   );

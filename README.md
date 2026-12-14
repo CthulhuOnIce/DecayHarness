@@ -476,12 +476,12 @@ each):
 
 | Source (`id`) | Gives | Needs |
 |---|---|---|
-| Indiana aerial photos (`indiana_aerials`) | every year of IndianaMap orthophotography over the place (statewide 2005, 2013, 2018, 2023…; Lake Michigan rim 2016–2019), cropped to the footprint | a place, in Indiana |
+| Indiana aerial photos (`indiana_aerials`) | every year of IndianaMap orthophotography over the place (USDA's 1998 flight, then statewide 2005, 2011–2026; Lake Michigan rim 2012–2020), cropped to the footprint, plus your own aerials that cover it (such as Lake County's 1978 and 1980 flights, see *Your maps*), oldest first | a place, in Indiana |
 | NAIP aerial photos (`naip`) | USDA NAIP over the place, one per flight (2012–2025 in Gary), cropped | a place |
 | Google Street View (`streetview`) | the nearest capture's date and a link facing the subject (cite and link only) | a place; a Google key |
 | Wikimedia Commons (`commons`) | photos near the place or matching words, with date, author, licence | a place or words |
 | Flickr (`flickr`) | Creative Commons and public-domain photos near the place or matching words | a Flickr key |
-| Sanborn maps (`sanborn`) | the Library of Congress's Sanborn atlases of the town (Gary: 13 editions, 1907–1951) with volume, sheet count and street-index links; with `sheet`, that sheet in every edition | a town (from the address or *Where the subjects are*) |
+| Sanborn maps (`sanborn`) | the Library of Congress's Sanborn atlases of the town (Gary: 13 editions, 1907–1951) with volume, sheet count and street-index links; with `sheet`, that sheet in every edition. Your own Sanborn books (*Your maps*) that cover the place come first, cropped there | a town (from the address or *Where the subjects are*) |
 | Library of Congress (`loc`) | the catalogue beyond newspapers: photographs (`format: photo`; Camilo Vergara's dated Gary photos), maps, HABS drawings and histories (`format: habs`), manuscripts, books | words |
 | Newspapers (`loc_newspapers`) | Chronicling America pages matching words, with the OCR around the match (`state` narrows it) | words; slow |
 | Internet Archive (`internet_archive`) | catalogue records matching words (books, directories, films) | words |
@@ -490,7 +490,7 @@ each):
 | SHAARD (`shaard`) | Indiana Historic Sites and Structures Survey entries near the place or by name, with their rating (including *Demolished*) | a place or words, in Indiana |
 | Gary Black Heritage survey (`gary_heritage_survey`) | Indiana Landmarks' survey: names, construction and demolition dates, descriptions, histories and their sources | a place or words, in Gary |
 | Lake County parcels (`lake_county_parcels`) | the parcel: number, property class, legal description (subdivision and block), assessor and recorder links; owners only if asked | a place, in Lake County |
-| Historic maps (`allmaps`) | georeferenced historic maps over the place (Allmaps, any IIIF collection: the Library of Congress, university map libraries), smallest first, each with a crop of the map at the place and a viewer link | a place |
+| Historic maps (`allmaps`) | georeferenced historic maps over the place (Allmaps, any IIIF collection: the Library of Congress, university map libraries), smallest first, each with a crop of the map at the place and a viewer link, after your own maps of the place (*Your maps*) | a place |
 | OpenHistoricalMap (`openhistoricalmap`) | mapped features at the place with their `start_date`/`end_date`: former names, buildings that are gone (a building with an end date is saved as demolished, *probable*) | a place |
 | Indiana parcel history (`indiana_parcel_history`) | the statewide parcel layer (IGIO) for every year published (2015 on), at the place: the address, parcel and class each year, and when the address changed | a place, in Indiana |
 | Hoosier State Chronicles (`hoosier_chronicles`) | Indiana's digitized newspapers (Veridian) matching words, with the page and snippet (`paper` narrows it). The site sits behind Cloudflare, which refuses some networks; the lookup then says so | words |
@@ -574,6 +574,59 @@ Avenue" finds `404 W 5th av` and `404-18 W Fifth`, "Palace Theater" finds
 `Palace Theatre`. Each hit has a score (`min_score`, default 0.6) and says
 why it matched. The rows themselves never go into the source library or the
 bundle: citing one cites the document, `p. 214` as the row's detail.
+
+### Your maps
+
+Maps you've assembled yourself, cropped by the lookups you already use. In
+the Decaynet Workbench, align the sheets of a book (a Sanborn atlas, a plat
+book, a map you pieced together) and export it with **Put the scans in the
+export too** ticked. Then in Library › *Your maps* add the zip with its
+title, what it is (Sanborn map, other map or plat, aerial photograph), the
+year it shows, how to cite it, a description and its licence.
+
+That's all: there's no lookup to add and no stage to run. Whenever the
+Sanborn lookup, the historic maps lookup or the aerial photos lookup is asked
+about a place, it finds every one of your sheets that covers the point (by
+its alignment, leaving out the parts you cut out as sub-maps, which are
+cropped from the sub-map instead), crops it there, north up, and returns the
+crop with the rest of its results:
+
+- **Sanborn maps** in the Sanborn lookup, first, even when no town is known;
+- **other maps** in the historic maps lookup, before Allmaps' results;
+- **aerial photographs** in the aerial photos lookup, in year order with the
+  state's flights.
+
+So every pipeline and agent that looks up a place (the research stage, the
+no-AI pipelines, `decay_lookup`) gets them, and they show in the Research
+tab's *At the place* and aerial strip like any other result. Citing one cites
+the map as you described it (its title, year and citation), never the crop.
+Crops are kept in `<data>/maps/crops/` and served by DecayHarness only, so
+they aren't put in images.md.
+
+What the zip can hold: the Workbench's alignment files (corners, masks,
+sub-maps), or a world file (`.jgw`, `.pgw`, `.tfw`, `.wld`) beside each image, in
+Web Mercator or WGS 84 (a `.prj` says which; without one it's told from the
+numbers). Scans can be JPEG, PNG, TIFF or
+JPEG 2000 (the Library of Congress's `.jp2`). A sheet that can't be used is
+listed with why: not placed yet in the Workbench, its scan not in the zip, or
+a projection other than those two (reproject it in QGIS first). Each sheet is
+stored once as a tiled TIFF in `<data>/maps/`, so cropping a 6,000-pixel scan
+takes a fraction of a second.
+
+**The county's 20th-century aerials.** Lake County, Indiana offers its 1978,
+1980 and 1998 countywide flights only as ECW downloads (725 MB, 641 MB and
+9 GB). *Your maps* lists them with an *Add* button: DecayHarness downloads
+the zip (resuming if the connection drops), converts it once with GDAL to a
+tiled GeoTIFF in Web Mercator, and adds it as an aerial photograph citing the
+Lake County Surveyor's Office (its licence asks for that attribution and
+allows no commercial use). After that the aerial photos lookup includes the
+year at every place in the county.
+ECW needs GDAL built with the maker's SDK, which QGIS includes: DecayHarness
+looks for it on PATH, in `C:\Program Files\QGIS*\bin`, `C:\OSGeo4W\bin` and
+`/Applications/QGIS*.app`, or in the folder `DECAYHARNESS_GDAL` names. Without
+it, the panel says so and how to convert the file in QGIS yourself (Raster ›
+Projections › Warp to EPSG:3857); add the result, zipped with its `.tfw`, as
+an aerial photograph.
 
 The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
 MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
@@ -862,6 +915,7 @@ ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research` (the results and the digest),
 `POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
 `GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET/POST/DELETE /api/corpus/links` (`path`, `collection`), `GET /api/corpus/:id/asset?path=…` (a listing's crop), `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
+`GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`, `GET /api/maps/county`, `POST /api/maps/county/:key`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 

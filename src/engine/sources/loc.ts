@@ -6,6 +6,7 @@
 import type { LookupItem, LookupQuery, SourceImpl } from "./types";
 import { LookupRefused } from "./types";
 import { clip, first, inYears, stripHtml, yearOf } from "./util";
+import { yourMaps } from "./mymaps";
 
 const STATES: Record<string, string> = {
   AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware", DC: "District of Columbia",
@@ -47,8 +48,13 @@ interface LocFile {
 }
 
 export const sanborn: SourceImpl = async (q, ctx) => {
+  // Your own Sanborn books (Workbench exports) that show the place, cropped there.
+  const mine = await yourMaps(q, "sanborn", Number(q.args.pad) || 80);
   const { city, state } = townOf(q);
-  if (!city) throw new LookupRefused("needs a town: give `city` (and `state`), an address with its town, or set where the subjects are in Settings › Sources");
+  if (!city) {
+    if (mine.items.length) return { query: "your Sanborn books at the place", items: mine.items, notes: mine.notes };
+    throw new LookupRefused("needs a town: give `city` (and `state`), an address with its town, or set where the subjects are in Settings › Sources");
+  }
   const p = new URLSearchParams({ q: city, fo: "json", c: "100", at: "results,pagination" });
   if (state) p.set("fa", `location_state:${state}`);
   const d = await ctx.json<{ results?: Record<string, any>[] }>(`${LOC}/collections/sanborn-maps/?${p}`, { timeoutMs: 60_000 });
@@ -108,9 +114,9 @@ export const sanborn: SourceImpl = async (q, ctx) => {
   };
   for (let i = 0; i < picked.length; i += 4) await Promise.all(picked.slice(i, i + 4).map((_, k) => one(i + k)));
   return {
-    query: `Sanborn atlases of ${title(city)}${state ? `, ${title(state)}` : ""}${sheet ? `, sheet ${sheet}` : ""}`,
-    items,
-    notes: atlases.length && !sheet ? ["Find the subject's address in an atlas's street index, then look up again with `sheet` to get that sheet in every edition."] : [],
+    query: `Sanborn atlases of ${title(city)}${state ? `, ${title(state)}` : ""}${sheet ? `, sheet ${sheet}` : ""}${mine.items.length ? ", and your Sanborn books at the place" : ""}`,
+    items: [...mine.items, ...items],
+    notes: [...mine.notes, ...(atlases.length && !sheet && !mine.items.length ? ["Find the subject's address in an atlas's street index, then look up again with `sheet` to get that sheet in every edition."] : [])],
   };
 };
 
