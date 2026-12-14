@@ -8,7 +8,8 @@
  * stages validate it, and everything that happens is appended to the run's
  * conversation log. Several runs work at once, up to settings.maxConcurrent.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentBackend } from "../backends/types";
 import { type Bundle, type BundlePage, type BundleSource, addressesOf, articleOf, namesOf, asBundle, bundleDelta, bundleStats, mergeBundles, pageName, parseBundleText, starterBundle } from "../core/bundle";
@@ -63,6 +64,7 @@ import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdow
 import { useCorpus, useMaps } from "./sources";
 import { type MapMeta, MapLibrary } from "./maps/library";
 import { CountyAerials } from "./maps/county";
+import { directLink, download, linkName, mb } from "./maps/download";
 import { describeSources, sourceInfo } from "../core/lookups";
 import { bodyToText } from "./text";
 import { Bus } from "./bus";
@@ -3098,6 +3100,42 @@ export class Engine {
       .importZip(bytes, name, meta, (m) => (job.message = m))
       .then((entry) => Object.assign(job, { state: "done", mapId: entry.id, skipped: entry.skipped, message: `Added ${entry.sheets.length} sheet${entry.sheets.length === 1 ? "" : "s"}${entry.skipped.length ? `; ${entry.skipped.length} couldn't be used` : ""}.` }))
       .catch((err) => Object.assign(job, { state: "failed", message: (err as Error).message }));
+    return id;
+  }
+
+  /**
+   * Add a map from a link: downloaded onto this machine (resuming after a drop), then added as an
+   * upload is. With `replace`, the download becomes that map's sheets (Download again).
+   */
+  importMapFromLink(link: string, meta: MapMeta | null, replace?: string): string {
+    const old = replace ? this.maps.get(replace) : undefined;
+    if (replace && !old) throw new Error(`no map ${replace}`);
+    const url = directLink(link);
+    const title = old?.title ?? meta?.title?.trim();
+    if (!title) throw new Error("give the map a title");
+    const id = Math.random().toString(36).slice(2, 10);
+    const name = linkName(link) || linkName(url) || `${title}.zip`;
+    const job: Engine["mapImports"] extends Map<string, infer J> ? J : never = { id, name, title, state: "working", message: "Downloading…" };
+    this.mapImports.set(id, job);
+    const dir = join(this.opts.dataDir, "maps", "downloads");
+    // One download file per link, so trying again carries on from where it stopped.
+    const zip = join(dir, `link-${createHash("sha1").update(url).digest("hex").slice(0, 16)}.zip`);
+    void (async () => {
+      try {
+        mkdirSync(dir, { recursive: true });
+        await download(((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch, url, zip, {
+          zip: true,
+          progress: (_p, got, total) => (job.message = `Downloading… ${mb(got)}${total ? ` of ${mb(total)}` : ""}`),
+        });
+        job.message = "Reading the zip…";
+        const entry = await this.maps.importZip(new Uint8Array(readFileSync(zip)), name, old ?? meta!, (m) => (job.message = m), { replace, url: link.trim() });
+        rmSync(zip, { force: true });
+        const n = `${entry.sheets.length} sheet${entry.sheets.length === 1 ? "" : "s"}`;
+        Object.assign(job, { state: "done", mapId: entry.id, skipped: entry.skipped, message: `${replace ? "Replaced with" : "Added"} ${n}${entry.skipped.length ? `; ${entry.skipped.length} couldn't be used` : ""}.` });
+      } catch (err) {
+        Object.assign(job, { state: "failed", message: (err as Error).message });
+      }
+    })();
     return id;
   }
 

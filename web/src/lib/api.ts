@@ -247,7 +247,9 @@ export interface MapEntry extends MapMeta {
   id: string;
   source: "workbench" | "geotiff" | "county";
   file?: string;
+  url?: string;
   added: string;
+  updated?: string;
   sheets: { id: string; name: string; depicts?: string; width: number; height: number; cropOf?: string }[];
   skipped: { name: string; why: string }[];
   bbox: [number, number, number, number];
@@ -360,6 +362,9 @@ export const api = {
     for (const [k, v] of Object.entries(meta)) if (v) p.set(k, String(v));
     return call<{ import: string }>(`/maps?${p}`, { method: "POST", headers: { "content-type": "application/zip" }, body: file });
   },
+  /** This machine downloads the zip from the link. */
+  addMapFromLink: (url: string, meta: MapMeta) => call<{ import: string }>("/maps/link", { method: "POST", json: { url, ...meta } }),
+  refreshMap: (id: string) => call<{ import: string }>(`/maps/${encodeURIComponent(id)}/refresh`, { method: "POST", json: {} }),
   updateMap: (id: string, meta: Partial<MapMeta>) => call<MapEntry>(`/maps/${encodeURIComponent(id)}`, { method: "PATCH", json: meta }),
   removeMap: (id: string) => call<{ removed: boolean }>(`/maps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   countyAerials: () => call<{ aerials: CountyAerial[]; gdal: Gdal }>("/maps/county"),

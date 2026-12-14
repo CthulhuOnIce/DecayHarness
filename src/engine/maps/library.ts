@@ -8,7 +8,7 @@
  * aerials through `addRaster`.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { type Affine, type XY, apply, fromMerc, inPolygon, invert, mercScale, outlineOf, pixelSize, rotationOf, toMerc } from "./geo";
@@ -52,7 +52,11 @@ export interface MapEntry extends MapMeta {
   source: "workbench" | "geotiff" | "county";
   /** The file it came from. */
   file?: string;
+  /** The link it was downloaded from (Download again fetches it anew). */
+  url?: string;
   added: string;
+  /** When its sheets were last replaced (Download again). */
+  updated?: string;
   sheets: MapSheet[];
   /** Sheets that couldn't be used, and why. */
   skipped: { name: string; why: string }[];
@@ -97,14 +101,29 @@ export class MapLibrary {
   }
 
   /** A Workbench book zip, or a zip of georeferenced images (GeoTIFF/JPEG/PNG with world files). */
-  async importZip(bytes: Uint8Array, fileName: string, meta: MapMeta, progress: (msg: string) => void = () => {}): Promise<MapEntry> {
+  /**
+   * A zip's sheets as a new map; or, with `replace`, as that map's sheets (a re-export: its id and
+   * what you said about it stay, the old sheets go).
+   */
+  async importZip(
+    bytes: Uint8Array,
+    fileName: string,
+    meta: MapMeta,
+    progress: (msg: string) => void = () => {},
+    opts: { replace?: string; url?: string } = {},
+  ): Promise<MapEntry> {
+    const old = opts.replace ? this.get(opts.replace) : undefined;
+    if (opts.replace && !old) throw new Error(`no map ${opts.replace}`);
     const book = readZip(bytes, fileName);
     if (!book.sheets.length) {
       const why = book.skipped.map((s) => `${s.name}: ${s.why}`).join("; ");
       throw new Error(`Nothing in ${fileName} can be placed${why ? ` (${why})` : ""}.`);
     }
-    const id = this.newId(meta.title);
-    const folder = join(this.dir, id);
+    const id = old?.id ?? this.newId(meta.title);
+    // A replacement's sheets go in a folder of their own, with new ids: crops of the old ones aren't reused.
+    const gen = old ? `v${Date.now().toString(36)}` : "";
+    const rel = gen ? `${id}/${gen}` : id;
+    const folder = join(this.dir, rel);
     mkdirSync(folder, { recursive: true });
     const sheets: MapSheet[] = [];
     const skipped = [...book.skipped];
@@ -113,12 +132,12 @@ export class MapLibrary {
         progress(`Preparing ${s.name} (${i + 1} of ${book.sheets.length})…`);
         try {
           const img = await s.decode();
-          const tif = `${id}/${String(i + 1).padStart(3, "0")}.tif`;
+          const tif = `${rel}/${String(i + 1).padStart(3, "0")}.tif`;
           await img.pipeline.flatten({ background: "#ffffff" }).toColourspace("srgb").tiff(tiffFor(img.width, img.height)).toFile(join(this.dir, tif));
           const affine = s.place(img.width, img.height);
           const scale = s.workingWidth ? img.width / s.workingWidth : 1;
           sheets.push({
-            id: `${id}-${i + 1}`,
+            id: `${id}-${gen ? `${gen}-` : ""}${i + 1}`,
             name: s.name,
             ...(s.depicts ? { depicts: s.depicts } : {}),
             tif,
@@ -138,7 +157,14 @@ export class MapLibrary {
       rmSync(folder, { recursive: true, force: true });
       throw err;
     }
-    const entry: MapEntry = { id, ...clean(meta), source: book.kind, file: fileName, added: new Date().toISOString(), sheets, skipped, bbox: bboxOf(sheets) };
+    if (old) {
+      // Everything of the old sheets' goes; what you said about the map stays.
+      for (const f of readdirSync(join(this.dir, id))) if (f !== gen) rmSync(join(this.dir, id, f), { recursive: true, force: true });
+      Object.assign(old, { source: book.kind, file: fileName, updated: new Date().toISOString(), sheets, skipped, bbox: bboxOf(sheets), ...(opts.url ? { url: opts.url } : {}) });
+      this.save();
+      return old;
+    }
+    const entry: MapEntry = { id, ...clean(meta), source: book.kind, file: fileName, ...(opts.url ? { url: opts.url } : {}), added: new Date().toISOString(), sheets, skipped, bbox: bboxOf(sheets) };
     this.maps.push(entry);
     this.save();
     return entry;

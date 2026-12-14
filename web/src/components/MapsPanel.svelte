@@ -28,6 +28,8 @@
   let openSkipped = $state<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let input = $state<HTMLInputElement>();
+  let from = $state<"file" | "link">("file");
+  let link = $state("");
 
   async function load() {
     try {
@@ -47,26 +49,48 @@
   onMount(load);
   onDestroy(() => clearTimeout(timer));
 
-  function pick(e: Event) {
-    file = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
-    // A guess at the title and year from the file name: gary-sanborn-1915.zip → "gary sanborn 1915", 1915.
-    if (file && !meta.title.trim()) meta.title = file.name.replace(/\.zip$/i, "").replace(/[-_]+/g, " ");
-    const year = file && /(1[6-9]\d\d|20\d\d)/.exec(file.name)?.[1];
+  /** A guess at the title and year from the file name: gary-sanborn-1915.zip → "gary sanborn 1915", 1915. */
+  function guess(name: string) {
+    if (!name) return;
+    if (!meta.title.trim()) meta.title = name.replace(/\.zip$/i, "").replace(/[-_]+/g, " ");
+    const year = /(1[6-9]\d\d|20\d\d)/.exec(name)?.[1];
     if (year && !meta.year) meta.year = year;
   }
+  function pick(e: Event) {
+    file = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
+    if (file) guess(file.name);
+  }
+  /** The zip's name in a link: …/gary-sanborn-1915.zip?dl=0 → gary-sanborn-1915.zip. */
+  function linkName(url: string) {
+    try {
+      const last = decodeURIComponent(new URL(url.trim()).pathname.split("/").filter(Boolean).at(-1) ?? "");
+      return /\.zip$/i.test(last) ? last : "";
+    } catch {
+      return "";
+    }
+  }
 
-  async function upload(e: SubmitEvent) {
+  const ready = $derived(!!meta.title.trim() && (from === "file" ? !!file : /^https?:\/\/\S+$/i.test(link.trim())));
+
+  async function add(e: SubmitEvent) {
     e.preventDefault();
-    if (!file || !meta.title.trim()) return;
+    if (!ready) return;
     sending = true;
-    const r = await attempt(() => api.addMap(file!, file!.name, { ...meta, title: meta.title.trim() }));
+    const m = { ...meta, title: meta.title.trim() };
+    const r = await attempt(() => (from === "file" ? api.addMap(file!, file!.name, m) : api.addMapFromLink(link.trim(), m)));
     sending = false;
     if (!r) return;
-    toasts.show("Adding the map…");
+    toasts.show(from === "file" ? "Adding the map…" : "Downloading the zip…");
     file = null;
+    link = "";
     meta = { title: "", year: "", kind: meta.kind, description: "", citation: "", license: "" };
     if (input) input.value = "";
     await load();
+  }
+
+  async function again(m: MapEntry) {
+    if (!confirm(`Download “${m.title}” again from its link, and use the new sheets in place of the ones it has? What you've said about it stays.`)) return;
+    if (await attempt(() => api.refreshMap(m.id))) await load();
   }
 
   async function save(e: SubmitEvent) {
@@ -104,11 +128,23 @@
   maps in the historic maps lookup, and aerials in the aerial photos lookup. Nothing to add to a pipeline.
 </p>
 
-<form class="card card-pad form" onsubmit={upload}>
-  <label class="field">
-    Zip <span class="hint">a Workbench export (its alignment files place each sheet; parts you cut out as sub-maps are cropped from the sub-map), or a GeoTIFF with its .tfw</span>
-    <input bind:this={input} type="file" accept=".zip,application/zip" onchange={pick} />
-  </label>
+<form class="card card-pad form" onsubmit={add}>
+  <div class="row gap from" role="tablist">
+    <button type="button" role="tab" class="btn sm" class:primary={from === "file"} aria-selected={from === "file"} onclick={() => (from = "file")}>From a file</button>
+    <button type="button" role="tab" class="btn sm" class:primary={from === "link"} aria-selected={from === "link"} onclick={() => (from = "link")}>From a link</button>
+  </div>
+  {#if from === "file"}
+    <label class="field">
+      Zip <span class="hint">a Workbench export (its alignment files place each sheet; parts you cut out as sub-maps are cropped from the sub-map), or a GeoTIFF with its .tfw</span>
+      <input bind:this={input} type="file" accept=".zip,application/zip" onchange={pick} />
+    </label>
+  {:else}
+    <label class="field">
+      Link to the zip
+      <span class="hint">downloaded straight onto the machine DecayHarness runs on, not through your browser. A direct link, or a Dropbox, Google Drive or GitHub share link. The map remembers it, for Download again after you re-export.</span>
+      <input type="url" bind:value={link} onchange={() => guess(linkName(link))} placeholder="https://www.dropbox.com/…/gary-sanborn-1915.zip?dl=0" />
+    </label>
+  {/if}
   <div class="grid">
     <label class="field">Title <span class="hint">what's cited</span><input type="text" bind:value={meta.title} required placeholder="Sanborn Fire Insurance Map of Gary, Indiana, 1915" /></label>
     <label class="field">What it is
@@ -122,8 +158,8 @@
   <label class="field">Citation <span class="hint">how to cite it in an article</span><input type="text" bind:value={meta.citation} placeholder="Sanborn Map Company, Insurance Maps of Gary, Lake County, Indiana, vol. 1 (1915). Library of Congress." /></label>
   <label class="field">Description<textarea rows="2" bind:value={meta.description} placeholder="Sheets 12–30 assembled and aligned in the Workbench."></textarea></label>
   <div class="row">
-    <span class="small muted grow">{file ? `${file.name}, ${size(file.size)}. It goes to ${kindOf(meta.kind).lookup}.` : ""}</span>
-    <button class="btn primary" disabled={sending || !file || !meta.title.trim()}>{#if sending}<span class="spinner"></span>{/if} Add the map</button>
+    <span class="small muted grow">{from === "file" && file ? `${file.name}, ${size(file.size)}. It goes to ${kindOf(meta.kind).lookup}.` : from === "link" && link.trim() ? `It goes to ${kindOf(meta.kind).lookup}.` : ""}</span>
+    <button class="btn primary" disabled={sending || !ready}>{#if sending}<span class="spinner"></span>{/if} Add the map</button>
   </div>
 </form>
 
@@ -153,8 +189,10 @@
           {#if m.year}<span class="small">{m.year}</span>{/if}
           <span class="small muted">{sheets(m)} · added {ago(Date.parse(m.added))}</span>
           <button class="btn sm ghost" onclick={() => (editing = editing?.id === m.id ? null : { id: m.id, meta: { title: m.title, year: m.year ?? "", kind: m.kind, description: m.description ?? "", citation: m.citation ?? "", license: m.license ?? "" } })}><Icon name="edit" size={14} /> Edit</button>
+          {#if m.url}<button class="btn sm ghost" title="Fetch the zip from its link again, for a re-export" onclick={() => again(m)}><Icon name="download" size={14} /> Download again</button>{/if}
           <button class="btn sm ghost" onclick={() => remove(m)}><Icon name="trash" size={14} /></button>
         </div>
+        {#if m.url}<div class="small muted ellipsis">From <a href={m.url} target="_blank" rel="noopener">{m.url}</a>{m.updated ? ` · downloaded again ${ago(Date.parse(m.updated))}` : ""}</div>{/if}
         {#if m.citation}<div class="small muted">Cite: {m.citation}</div>{/if}
         {#if m.description}<div class="small">{m.description}</div>{/if}
         {#if m.skipped.length}
@@ -228,6 +266,14 @@
   }
   .gap {
     gap: 8px;
+  }
+  .from {
+    margin-bottom: 4px;
+  }
+  .ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .job {
     margin: 8px 0;

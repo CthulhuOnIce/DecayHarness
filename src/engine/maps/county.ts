@@ -7,9 +7,10 @@
  * makes can then be added through Your maps as an aerial.
  */
 import { spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import sharp from "sharp";
+import { download, mb } from "./download";
 import { affineFromWorld } from "./geo";
 import type { MapEntry, MapLibrary } from "./library";
 
@@ -118,7 +119,7 @@ export class CountyAerials {
       if (!gdal.ecw) throw new Error(`${gdal.why}. ${QGIS_STEPS}`);
       mkdirSync(this.dir, { recursive: true });
       const zip = join(this.dir, `${key}.zip`);
-      await this.download(a, zip, (p) => set({ progress: p, message: `Downloading ${a.county} County's ${a.year} aerials (${Math.round((a.size * p) / 1e6)} of ${Math.round(a.size / 1e6)} MB)…` }));
+      await download(this.fetchFn, itemUrl(a), zip, { size: a.size, zip: true, progress: (p, got) => set({ progress: p, message: `Downloading ${a.county} County's ${a.year} aerials (${mb(got)} of ${mb(a.size)})…` }) });
       const out = join(this.dir, `${key}.tif`);
       rmSync(out, { force: true });
       set({ state: "converting", progress: 0, message: "Converting with GDAL (Web Mercator, tiled JPEG)…" });
@@ -157,37 +158,6 @@ export class CountyAerials {
     }
   }
 
-  /** The zip, picking up where an earlier try stopped (the 1998 one is 9 GB). */
-  private async download(a: CountyAerial, path: string, progress: (p: number) => void) {
-    if (existsSync(path) && statSync(path).size === a.size) return progress(1);
-    const part = `${path}.part`;
-    let have = existsSync(part) ? statSync(part).size : 0;
-    if (have >= a.size) have = 0;
-    // timeout: false is Bun's: no time limit on a long download.
-    const res = await this.fetchFn(itemUrl(a), { ...(have ? { headers: { range: `bytes=${have}-` } } : {}), timeout: false } as RequestInit);
-    if (!res.ok || !res.body) throw new Error(`the county's server answered ${res.status} for the ${a.year} aerials`);
-    // The server may not resume: then it starts again.
-    if (res.status !== 206) have = 0;
-    const total = have + (Number(res.headers.get("content-length")) || a.size - have);
-    const file = createWriteStream(part, { flags: have ? "a" : "w" });
-    let got = have;
-    let last = got;
-    try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        got += chunk.length;
-        if (!file.write(chunk)) await new Promise((r) => file.once("drain", r));
-        if (got - last > total / 200) {
-          last = got;
-          progress(got / total);
-        }
-      }
-    } finally {
-      await new Promise((r) => file.end(r));
-    }
-    if (got < total) throw new Error(`the download stopped at ${Math.round(got / 1e6)} of ${Math.round(total / 1e6)} MB; add it again to carry on from there`);
-    renameSync(part, path);
-    progress(1);
-  }
 }
 
 /** Run a program; its output, or an error with what it said. */

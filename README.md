@@ -584,6 +584,16 @@ export too** ticked. Then in Library › *Your maps* add the zip with its
 title, what it is (Sanborn map, other map or plat, aerial photograph), the
 year it shows, how to cite it, a description and its licence.
 
+**From a link.** Instead of a file, give *From a link* the zip's address:
+the machine DecayHarness runs on downloads it itself (a big export never
+goes through the browser), picking up where it stopped if the connection
+drops. A direct link works, and so do Dropbox, Google Drive and GitHub share
+links (they're turned into the file's download). A link that gives a web
+page (a sign-in or share page) is refused with that reason. The map keeps
+its link: after you re-export the book, *Download again* fetches it and its
+new sheets replace the old ones, keeping the map's title, citation and the
+rest.
+
 That's all: there's no lookup to add and no stage to run. Whenever the
 Sanborn lookup, the historic maps lookup or the aerial photos lookup is asked
 about a place, it finds every one of your sheets that covers the point (by
@@ -915,7 +925,7 @@ ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research` (the results and the digest),
 `POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
 `GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET/POST/DELETE /api/corpus/links` (`path`, `collection`), `GET /api/corpus/:id/asset?path=…` (a listing's crop), `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
-`GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`, `GET /api/maps/county`, `POST /api/maps/county/:key`,
+`GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `POST /api/maps/link` (JSON: `url` and the same fields), `POST /api/maps/:id/refresh` (download again), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`, `GET /api/maps/county`, `POST /api/maps/county/:key`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 

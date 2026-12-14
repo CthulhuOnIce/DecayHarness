@@ -598,6 +598,29 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const id = engine.importMap(bytes, q.name || "map.zip", { title: q.title, year: q.year, kind: (q.kind as never) ?? "map", description: q.description, citation: q.citation, license: q.license });
     return c.json({ import: id });
   });
+  // A link to the zip: this machine downloads it (no upload through the browser).
+  api.post("/maps/link", async (c) => {
+    const b = await c.req.json<{ url?: string; title?: string; year?: string; kind?: string; description?: string; citation?: string; license?: string }>();
+    if (!b.url?.trim()) return c.json({ error: "give the link to the zip" }, 400);
+    if (!b.title?.trim()) return c.json({ error: "give the map a title" }, 400);
+    try {
+      const id = engine.importMapFromLink(b.url, { title: b.title, year: b.year, kind: (b.kind as never) ?? "map", description: b.description, citation: b.citation, license: b.license });
+      return c.json({ import: id });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+  // Download again: the map's link, as its new sheets (after a re-export).
+  api.post("/maps/:id/refresh", (c) => {
+    const m = engine.maps.get(c.req.param("id"));
+    if (!m) return c.json({ error: "no such map" }, 404);
+    if (!m.url) return c.json({ error: "this map wasn't added from a link" }, 400);
+    try {
+      return c.json({ import: engine.importMapFromLink(m.url, null, m.id) });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
   api.patch("/maps/:id", async (c) => {
     try {
       return c.json(engine.maps.update(c.req.param("id"), await c.req.json()));

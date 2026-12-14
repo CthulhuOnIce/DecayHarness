@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { COUNTY_AERIALS, CountyAerials } from "../src/engine/maps/county";
+import { directLink } from "../src/engine/maps/download";
 import { MapLibrary } from "../src/engine/maps/library";
 import { addImages } from "../src/engine/hydrate";
 import { indianaAerials } from "../src/engine/sources/aerials";
@@ -15,6 +16,8 @@ import { setup } from "./helpers";
 import { BLUE, CENTRE, MASKED, RED, fakeGdal, workbenchZip } from "./maps-fixture";
 
 const unique = <T>(xs: T[]) => [...new Set(xs)];
+/** Bytes that start as a zip does ("PK"). */
+const zipBytes = (n: number) => Object.assign(new Uint8Array(n), { 0: 0x50, 1: 0x4b });
 
 const META = { title: "Sanborn, Gary 1915", year: "1915", kind: "map" as const, citation: "Sanborn Map Company, Insurance Maps of Gary, Indiana (1915), vol. 1", description: "Assembled in the Workbench" };
 
@@ -95,7 +98,7 @@ test("county aerials: downloaded once, converted with GDAL, then in the aerial p
   const dir = mkdtempSync(join(tmpdir(), "county-"));
   const gdal = fakeGdal(join(dir, "gdal"));
   const lib = new MapLibrary(join(dir, "maps"));
-  const body = new Uint8Array(1000);
+  const body = zipBytes(1000);
   const fetchFn = (async () => new Response(body, { headers: { "content-length": "1000" } })) as unknown as typeof fetch;
   const jobs: string[] = [];
   const county = new CountyAerials(lib, join(dir, "downloads"), (j) => jobs.push(j.state), fetchFn, { ...process.env, DECAYHARNESS_GDAL: gdal });
@@ -194,7 +197,7 @@ test("a county download that breaks off carries on from where it stopped", async
         pull(c) {
           if (sent) return c.error(new Error("connection reset"));
           sent = true;
-          c.enqueue(new Uint8Array(600));
+          c.enqueue(zipBytes(600));
         },
       });
       return new Response(body, { headers: { "content-length": String(size) } });
@@ -215,4 +218,98 @@ test("a county download that breaks off carries on from where it stopped", async
   } finally {
     real.size = was;
   }
+});
+
+describe("a map from a link", () => {
+  async function linked(served: Record<string, () => Response>) {
+    const asked: string[] = [];
+    const fake = (async (u: string | URL | Request) => {
+      const url = String(u instanceof Request ? u.url : u);
+      asked.push(url);
+      const f = served[url];
+      return f ? f() : new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const { engine } = await setup({ p: "name: x\nstages:\n  a: { type: end }\n" }, undefined, { fetch: fake });
+    const app = createApp(engine, { version: "test", webDir: mkdtempSync(join(tmpdir(), "web-")), trustAll: true });
+    const req = async (path: string, body?: unknown) => {
+      const r = await app.request(`http://127.0.0.1/api${path}`, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as Record<string, any> };
+    };
+    const finish = async (importId: string) => {
+      for (let i = 0; i < 200; i++) {
+        const job = (await req("/maps")).body.imports.find((x: { id: string }) => x.id === importId);
+        if (job.state !== "working") return job as { state: string; message: string; mapId?: string };
+        await Bun.sleep(25);
+      }
+      throw new Error("the import didn't finish");
+    };
+    return { engine, req, finish, asked };
+  }
+  const zipResponse = async (opts?: Parameters<typeof workbenchZip>[0]) => {
+    const bytes = await workbenchZip(opts);
+    return () => new Response(bytes as BodyInit, { headers: { "content-type": "application/zip", "content-length": String(bytes.length) } });
+  };
+
+  test("downloaded on this machine and added; the lookups crop it; the link is kept", async () => {
+    const link = "https://maps.example.org/exports/gary-sanborn-1915.zip";
+    const { req, finish, engine } = await linked({ [link]: await zipResponse() });
+    const r = await req("/maps/link", { url: link, title: META.title, kind: "sanborn", year: "1915", citation: META.citation });
+    expect(r.status).toBe(200);
+    const job = await finish(r.body.import);
+    expect(job).toMatchObject({ state: "done", message: "Added 2 sheets." });
+    const map = engine.maps.get(job.mapId!)!;
+    expect([map.title, map.kind, map.url, map.file]).toEqual([META.title, "sanborn", link, "gary-sanborn-1915.zip"]);
+    const s = await sanborn({ center: RED, limit: 8, args: {} }, { json: async () => ({}), get: async () => ({ status: 200, body: "", fromCache: false }), key: () => undefined } as never);
+    expect(s.items.map((it) => it.title)).toEqual(["Sanborn, Gary 1915, sheet sheet-1"]);
+    // The download isn't kept once it's added.
+    expect(readdirSync(join(engine["opts"].dataDir, "maps", "downloads"))).toEqual([]);
+  });
+
+  test("Dropbox and Google Drive share links are fetched as direct downloads", async () => {
+    const { req, finish, asked } = await linked({
+      "https://www.dropbox.com/scl/fi/abc/plat.zip?rlkey=k&dl=1": await zipResponse(),
+      "https://drive.usercontent.google.com/download?id=1AbC-d_E&export=download&confirm=t": await zipResponse(),
+    });
+    for (const url of ["https://www.dropbox.com/scl/fi/abc/plat.zip?rlkey=k&dl=0", "https://drive.google.com/file/d/1AbC-d_E/view?usp=sharing"]) {
+      const job = await finish((await req("/maps/link", { url, title: "Plat", kind: "map" })).body.import);
+      expect(job.state).toBe("done");
+    }
+    expect(asked).toEqual(["https://www.dropbox.com/scl/fi/abc/plat.zip?rlkey=k&dl=1", "https://drive.usercontent.google.com/download?id=1AbC-d_E&export=download&confirm=t"]);
+    expect(directLink("https://github.com/me/maps/blob/main/gary.zip")).toBe("https://github.com/me/maps/raw/main/gary.zip");
+  });
+
+  test("a link to a web page is refused, and nothing is added", async () => {
+    const page = "https://maps.example.org/share/gary";
+    const { req, finish, engine } = await linked({
+      [page]: () => new Response("<!doctype html><title>Sign in</title>", { headers: { "content-type": "text/html; charset=utf-8" } }),
+      "https://maps.example.org/odd.zip": () => new Response("<html>sorry</html>", { headers: { "content-type": "application/octet-stream" } }),
+    });
+    for (const url of [page, "https://maps.example.org/odd.zip"]) {
+      const job = await finish((await req("/maps/link", { url, title: "Gary" })).body.import);
+      expect(job.state).toBe("failed");
+      expect(job.message).toStartWith("the link gives a web page, not the zip");
+    }
+    expect(engine.maps.list()).toEqual([]);
+    expect((await req("/maps/link", { url: "file:///etc/passwd", title: "x" })).body.error).toBe("the link must start with http:// or https://");
+  });
+
+  test("Download again: the re-export's sheets replace the old ones; the map keeps its id and what you said", async () => {
+    const link = "https://maps.example.org/gary-1915.zip";
+    let version = await zipResponse();
+    const { req, finish, engine } = await linked({ [link]: () => version() });
+    const first = await finish((await req("/maps/link", { url: link, title: META.title, kind: "sanborn", citation: META.citation })).body.import);
+    const map = engine.maps.get(first.mapId!)!;
+    const oldTifs = map.sheets.map((s) => s.tif);
+    // The re-export lacks the sheet's scan: only the sub-map can be used.
+    version = await zipResponse({ withScans: false });
+    const again = await finish((await req(`/maps/${map.id}/refresh`, {})).body.import);
+    expect(again).toMatchObject({ state: "done", mapId: map.id, message: "Replaced with 1 sheet; 1 couldn't be used." });
+    const now = engine.maps.get(map.id)!;
+    expect([now.title, now.citation, now.url]).toEqual([META.title, META.citation, link]);
+    expect(now.sheets.map((s) => s.name)).toEqual(["sub-1.png"]);
+    expect(now.sheets[0]!.id).not.toBe(map.id + "-1");
+    for (const t of oldTifs) expect(existsSync(join(engine["opts"].dataDir, "maps", t))).toBe(false);
+    expect(existsSync(join(engine["opts"].dataDir, "maps", now.sheets[0]!.tif))).toBe(true);
+    expect(engine.maps.list()).toHaveLength(1);
+  });
 });
