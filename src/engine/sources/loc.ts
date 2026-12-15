@@ -57,6 +57,8 @@ export const sanborn: SourceImpl = async (q, ctx) => {
   }
   const p = new URLSearchParams({ q: city, fo: "json", at: "results,pagination" });
   if (state) p.set("fa", `location_state:${state}`);
+  // In date order, so paging neither repeats nor skips an atlas (see locNewspapers).
+  p.set("sb", "date");
   // Every atlas of the town, however many pages the search runs to.
   const found = await allPages(Infinity, 100, async (page, size) => {
     p.set("c", String(size));
@@ -159,6 +161,8 @@ export const loc: SourceImpl = async (q, ctx) => {
   if (q.from || q.to) p.set("dates", `${q.from ?? 1500}/${q.to ?? 2100}`);
   // HABS/HAER/HALS has its own collection.
   const base = /^habs|haer|hals$/.test(format) ? `${LOC}/collections/historic-american-buildings-landscapes-and-engineering-records/` : `${LOC}/search/`;
+  // More than a page: in date order (see locNewspapers: by relevance, pages repeat and skip results).
+  if (q.limit > 100) p.set("sb", "date");
   let of = 0;
   const all = await allPages(q.limit, 100, async (page, size) => {
     p.set("c", String(size));

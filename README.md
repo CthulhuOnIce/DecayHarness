@@ -520,16 +520,17 @@ that matches, every Internet Archive item, every feature of a map layer
 within the radius, every historic map over the place. With no `limit` it
 returns the source's first few (8; 20 for your files), for a quick question.
 The research step and the bundled no-AI pipelines always ask for `all`, and
-nothing a lookup finds is ever cut off afterwards. That can be slow: the
+nothing a lookup finds is ever cut off afterwards. That takes longer: the
 Library of Congress takes 30–40 seconds a page of 100, so pages are fetched
-four at a time once a source says how many results there are (a phrase that
-matches 800 pages takes a few minutes). The Library of Congress also fails
-some pages every time (404) that it serves fine in smaller pieces: a page
-that fails is tried again four times (3, 10, 30 and 60 seconds apart), then
-fetched in pages of 20, then 4, 2 and one result at a time, so only a result
-that can't be fetched even alone is missing. The lookup's note names any such
-result; run the lookup again to try it, since what was fetched comes from the
-cache.
+four at a time once a source says how many results there are. A phrase that
+matches 857 newspaper pages ("Gary Land Company") takes about two minutes.
+Searches of more than a page are made in date order, since by relevance the
+Library of Congress repeats some results across pages and skips others. A
+page that fails is tried again four times (3, 10, 30 and 60 seconds apart),
+then fetched in pages of 20, then 4, 2 and one result at a time, so only a
+result that can't be fetched even alone is missing. The lookup's note names
+any such result; run the lookup again to try it, since what was fetched
+comes from the cache.
 
 Every result is a candidate: a name search finds every Palace Theater. The
 dossier says so, and writers are told to use only what's about their subject.

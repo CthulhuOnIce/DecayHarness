@@ -8,6 +8,10 @@ export const locNewspapers: SourceImpl = async (q, ctx) => {
   const p = new URLSearchParams({ q: t, fo: "json", at: "results,pagination" });
   if (q.from || q.to) p.set("dates", `${q.from ?? 1690}/${q.to ?? 1963}`);
   if (q.args.state) p.set("fa", `location_state:${q.args.state.toLowerCase()}`);
+  // More than a page: in date order. The Library of Congress orders results of equal relevance differently
+  // from one request to the next, so paging by relevance repeats some and skips others (55 of 857 for
+  // "Gary Land Company"), and fails on some pages outright; by date, every result comes once.
+  if (q.limit > 100) p.set("sb", "date");
   let of = 0;
   const all = await allPages(q.limit, 100, async (page, size) => {
     p.set("c", String(size));
@@ -44,7 +48,8 @@ export const internetArchive: SourceImpl = async (q, ctx) => {
   let found = 0;
   const all = await allPages(q.limit, 100, async (page, size) => {
     const d = await ctx.json<{ response?: { numFound?: number; docs?: Record<string, unknown>[] } }>(
-      `https://archive.org/advancedsearch.php?q=${enc(query)}&${fl}&rows=${size}&page=${page + 1}&output=json`,
+      // More than a page: in a fixed order, so pages neither repeat nor skip items.
+      `https://archive.org/advancedsearch.php?q=${enc(query)}&${fl}${q.limit > 100 ? "&sort[]=identifier+asc" : ""}&rows=${size}&page=${page + 1}&output=json`,
     );
     found = d.response?.numFound ?? found;
     return { items: d.response?.docs ?? [], more: (page + 1) * size < found, total: d.response?.numFound };
