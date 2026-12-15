@@ -146,7 +146,7 @@ test("a page that fails is tried again, and one that keeps failing keeps the pag
       { note: (t) => notes.push(t) },
     );
     expect(broken.items).toEqual([0, 1]);
-    expect(notes[0]).toMatch(/^Stopped after 2 pages \(2 results\)/);
+    expect(notes[0]).toMatch(/^Got 2 results: pages 3 on \(2 results a page\) couldn't be fetched/);
     // One bad page in the middle is skipped; the pages after it are still fetched.
     const holed: string[] = [];
     const hole = await allPages(Infinity, 1, async (page) => {
@@ -154,7 +154,17 @@ test("a page that fails is tried again, and one that keeps failing keeps the pag
       return { items: [page], more: page < 3 };
     }, { note: (t) => holed.push(t) });
     expect(hole.items).toEqual([0, 2, 3]);
-    expect(holed[0]).toMatch(/^Page 2 of the results couldn't be fetched/);
+    expect(holed[0]).toMatch(/^Got 3 results: page 2 \(1 results a page\)/);
+    // A page that fails, then comes on the second pass; and no page past the count the source gives.
+    let second = 0;
+    const asked: number[] = [];
+    const late = await allPages(Infinity, 2, async (page) => {
+      asked.push(page);
+      if (page === 1 && second++ < 3) throw new Error("www.loc.gov answered HTTP 404: {}");
+      return { items: [page * 2, page * 2 + 1].filter((x) => x < 5), more: true, total: 5 };
+    });
+    expect(late.items).toEqual([0, 1, 2, 3, 4]);
+    expect(Math.max(...asked)).toBe(2);
   } finally {
     pageRetryDelays.splice(0, pageRetryDelays.length, ...saved);
   }

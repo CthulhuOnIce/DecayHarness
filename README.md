@@ -522,10 +522,12 @@ returns the source's first few (8; 20 for your files), for a quick question.
 The research step and the bundled no-AI pipelines always ask for `all`, and
 nothing a lookup finds is ever cut off afterwards. That can be slow: the
 Library of Congress serves about 100 newspaper pages each 30–40 seconds, so a
-phrase that matches 800 pages takes about 5 minutes. A page the service fails
-on is tried again three times (3, 10, 30 seconds apart), then skipped with a
-note, and the pages after it are still fetched; pages already fetched come
-from the cache next time.
+phrase that matches 800 pages takes about 5 minutes. The Library of Congress also
+answers 404 or 503 for pages it serves fine later: a page that fails is tried
+again four times (3, 10, 30 and 60 seconds apart), skipped while the rest are
+fetched, then tried again at the end. One that still fails is named in a note
+("Got 800 of 857 results: page 6 couldn't be fetched…"); run the lookup again
+to fetch it, since the pages already fetched come from the cache.
 
 Every result is a candidate: a name search finds every Palace Theater. The
 dossier says so, and writers are told to use only what's about their subject.

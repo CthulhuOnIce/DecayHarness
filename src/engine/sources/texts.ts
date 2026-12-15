@@ -14,7 +14,7 @@ export const locNewspapers: SourceImpl = async (q, ctx) => {
     p.set("sp", String(page + 1));
     const d = await ctx.json<{ results?: Record<string, unknown>[]; pagination?: { of?: number; next?: string | null } }>(`https://www.loc.gov/collections/chronicling-america/?${p}`, { timeoutMs: 60_000 });
     of = d.pagination?.of ?? of;
-    return { items: d.results ?? [], more: !!d.pagination?.next };
+    return { items: d.results ?? [], more: !!d.pagination?.next, total: d.pagination?.of };
   }, ctx);
   const items: LookupItem[] = all.items.map((r) => {
     const paper = first(r.partof_title)?.replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -47,7 +47,7 @@ export const internetArchive: SourceImpl = async (q, ctx) => {
       `https://archive.org/advancedsearch.php?q=${enc(query)}&${fl}&rows=${size}&page=${page + 1}&output=json`,
     );
     found = d.response?.numFound ?? found;
-    return { items: d.response?.docs ?? [], more: (page + 1) * size < found };
+    return { items: d.response?.docs ?? [], more: (page + 1) * size < found, total: d.response?.numFound };
   }, ctx);
   const items: LookupItem[] = all.items.map((r) => ({
     title: String(first(r.title) ?? r.identifier),

@@ -111,39 +111,66 @@ export async function arcgisQuery(
 export async function allPages<T>(
   limit: number,
   size: number,
-  fetch: (page: number, size: number) => Promise<{ items: T[]; more: boolean }>,
+  fetch: (page: number, size: number) => Promise<{ items: T[]; more: boolean; total?: number }>,
   ctx?: Pick<LookupContext, "note">,
 ): Promise<{ items: T[]; pages: number; stopped?: string }> {
   const n = Math.max(1, Math.min(size, limit));
-  const items: T[] = [];
-  let pages = 0;
+  const got = new Map<number, T[]>();
+  let total: number | undefined;
   const skipped: number[] = [];
   let failedInARow = 0;
-  for (let page = 0; items.length < limit; page++) {
-    let r: { items: T[]; more: boolean };
+  let lastErr: unknown;
+  /** Whether the last page that came said there were more. */
+  const more = new Map<number, boolean>();
+  const count = () => [...got.values()].reduce((k, v) => k + v.length, 0);
+  for (let page = 0; count() < limit; page++) {
+    // The source said how many there are: no page past the last.
+    if (total !== undefined && page * n >= total) break;
     try {
-      // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves a moment later).
-      r = await retrying(() => fetch(page, n), page > 0);
+      // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves later).
+      const r = await retrying(() => fetch(page, n), page > 0);
       failedInARow = 0;
+      if (r.total !== undefined) total = r.total;
+      got.set(page, r.items);
+      more.set(page, r.more && r.items.length > 0);
+      if (!r.more || !r.items.length) break;
     } catch (err) {
       // The first page failing is the lookup failing; a later one is skipped, and the pages after it still fetched.
       if (page === 0) throw err;
-      skipped.push(page + 1);
-      if (++failedInARow < 3) continue;
-      const stopped = `${stoppedNote(pages, items.length, err)}${skipped.length > failedInARow ? ` Pages ${skipped.slice(0, -failedInARow).join(", ")} were skipped too.` : ""}`;
-      ctx?.note?.(stopped);
-      return { items: items.slice(0, limit), pages, stopped };
+      lastErr = err;
+      skipped.push(page);
+      // With no count to go by, three failures in a row is taken as the end.
+      if (total === undefined && ++failedInARow >= 3) break;
     }
-    pages++;
-    items.push(...r.items);
-    if (!r.more || !r.items.length) break;
   }
-  if (skipped.length) ctx?.note?.(`Page${skipped.length === 1 ? "" : "s"} ${skipped.join(", ")} of the results couldn't be fetched and ${skipped.length === 1 ? "was" : "were"} skipped. Run the lookup again to fetch ${skipped.length === 1 ? "it" : "them"}; the pages already fetched come from the cache.`);
-  return { items: items.slice(0, limit), pages, ...(skipped.length ? { stopped: `skipped pages ${skipped.join(", ")}` } : {}) };
+  // A second pass at the pages that failed, once the service has had a rest.
+  const still: number[] = [];
+  for (const page of skipped) {
+    if (total !== undefined ? page * n >= total : false) continue;
+    try {
+      const r = await retrying(() => fetch(page, n), true);
+      got.set(page, r.items);
+    } catch (err) {
+      lastErr = err;
+      still.push(page);
+    }
+  }
+  // With no count, failures after the last page that came are the end, unless that page said there were more.
+  const maxGot = Math.max(...got.keys());
+  const between = total !== undefined ? still : still.filter((p) => p < maxGot);
+  const unknownEnd = total === undefined && more.get(maxGot) === true && still.some((p) => p > maxGot);
+  const missing = between;
+  const items = [...got.entries()].sort((x, y) => x[0] - y[0]).flatMap(([, v]) => v).slice(0, limit);
+  if (!missing.length && !unknownEnd) return { items, pages: got.size };
+  const list = [...missing.map((p) => String(p + 1)), ...(unknownEnd ? [`${maxGot + 2} on`] : [])].join(", ");
+  const plural = missing.length + (unknownEnd ? 2 : 0) > 1;
+  const stopped = `Got ${items.length}${total !== undefined ? ` of ${total}` : ""} results: page${plural ? "s" : ""} ${list} (${n} results a page) couldn't be fetched after several tries (${(lastErr as Error)?.message?.slice(0, 120)}). Run the lookup again to fetch ${plural ? "them" : "it"}; the pages already fetched come from the cache.`;
+  ctx?.note?.(stopped);
+  return { items, pages: got.size, stopped };
 }
 
 /** How long to wait before each retry of a page that failed (ms). */
-export const pageRetryDelays: number[] = [3_000, 10_000, 30_000];
+export const pageRetryDelays: number[] = [3_000, 10_000, 30_000, 60_000];
 
 /** A page, tried again while the service is busy (the Library of Congress often answers 503). */
 async function retrying<T>(fn: () => Promise<T>, notFoundToo = false): Promise<T> {
