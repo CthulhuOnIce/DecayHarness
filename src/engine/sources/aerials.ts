@@ -95,7 +95,7 @@ export const naip: SourceImpl = async (q, ctx) => {
   const size = cropSize(box, 600);
   const at = `${c[0] - 0.0001},${c[1] - 0.0001},${c[0] + 0.0001},${c[1] + 0.0001}`;
   const d = await ctx.json<{ features?: { id: string; properties: { datetime?: string; gsd?: number; "naip:year"?: string } }[] }>(
-    `${PC}/stac/v1/search?collections=naip&bbox=${at}&limit=50`,
+    `${PC}/stac/v1/search?collections=naip&bbox=${at}&limit=1000`,
     { timeoutMs: 40_000 },
   );
   const seen = new Set<string>();

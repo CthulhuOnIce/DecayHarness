@@ -14,8 +14,8 @@ export const shaard: SourceImpl = async (q, ctx) => {
   const near = q.center && !q.args.q;
   const radius = Math.min(1000, Math.max(10, q.radius ?? 75));
   const features = near
-    ? await arcgisQuery(ctx, SHAARD_LAYER, { center: q.center, distance: radius, limit: 100 })
-    : await arcgisQuery(ctx, SHAARD_LAYER, { where: `UPPER(historicname) LIKE '${likeName(needText(q))}'`, limit: 100 });
+    ? await arcgisQuery(ctx, SHAARD_LAYER, { center: q.center, distance: radius })
+    : await arcgisQuery(ctx, SHAARD_LAYER, { where: `UPPER(historicname) LIKE '${likeName(needText(q))}'` });
   const items: LookupItem[] = features.map((f) => {
     const a = f.attributes;
     return {
@@ -38,10 +38,10 @@ export const garyHeritage: SourceImpl = async (q, ctx) => {
   const near = q.center && !q.args.q;
   const radius = Math.min(1000, Math.max(10, q.radius ?? 75));
   let features;
-  if (near) features = await arcgisQuery(ctx, HERITAGE_LAYER, { center: q.center, distance: radius, limit: 50 });
+  if (near) features = await arcgisQuery(ctx, HERITAGE_LAYER, { center: q.center, distance: radius });
   else {
     const n = likeName(needText(q));
-    features = await arcgisQuery(ctx, HERITAGE_LAYER, { where: `UPPER(historical_name) LIKE '${n}' OR UPPER(current_name) LIKE '${n}' OR UPPER(full_address) LIKE '${n}'`, limit: 50 });
+    features = await arcgisQuery(ctx, HERITAGE_LAYER, { where: `UPPER(historical_name) LIKE '${n}' OR UPPER(current_name) LIKE '${n}' OR UPPER(full_address) LIKE '${n}'` });
   }
   const items: LookupItem[] = features.map((f) => {
     const a = f.attributes;
@@ -58,9 +58,9 @@ export const garyHeritage: SourceImpl = async (q, ctx) => {
       (a.period_sign_start || a.period_sign_end) && `Period of significance: ${[a.period_sign_start, a.period_sign_end].filter(Boolean).join("–")}`,
       a.og_function_notes && `Original use: ${a.og_function_notes}`,
       a.current_function_notes && `Current use: ${a.current_function_notes}`,
-      a.arch_desc && `Description: ${clip(String(a.arch_desc), 800)}`,
-      a.hist_summary && `History: ${clip(String(a.hist_summary), 1500)}`,
-      a.hist_summary_sources && `The survey's sources: ${clip(String(a.hist_summary_sources), 600)}`,
+      a.arch_desc && `Description: ${String(a.arch_desc)}`,
+      a.hist_summary && `History: ${String(a.hist_summary)}`,
+      a.hist_summary_sources && `The survey's sources: ${String(a.hist_summary_sources)}`,
     ].filter(Boolean) as string[];
     return {
       title: `${a.historical_name || a.current_name || a.full_address || "Surveyed site"} (Gary Black Heritage survey)`,
@@ -82,7 +82,7 @@ export const garyHeritage: SourceImpl = async (q, ctx) => {
         style: (a.arch_style === "other" ? a.arch_style_other : a.arch_style) || null,
         moved: yes(a.moved),
         movedOn: isoDate(a.move_date) ?? null,
-        summary: a.hist_summary ? clip(String(a.hist_summary), 1500) : null,
+        summary: a.hist_summary ? String(a.hist_summary) : null,
       },
     };
   });
@@ -152,13 +152,14 @@ export const lakeCountyParcels: SourceImpl = async (q, ctx) => {
   const owners = q.args.owners === "true";
   // A footprint's centre is inside its parcel; an address point is often on the street, so look a little around it.
   const distance = q.radius && q.radius > 0 ? Math.min(200, q.radius) : q.bbox ? undefined : 30;
-  const features = await arcgisQuery(ctx, PARCELS_LAYER, { center: c, distance, limit: 30 });
+  const features = await arcgisQuery(ctx, PARCELS_LAYER, { center: c, distance });
   // A parcel covering any number of the address (each of a range's, on its side of the street) comes first.
   const numbers = houseNumbers(parseAddress(q.args.address ?? q.q ?? "")?.number ?? "");
   const scored = features
     .map((f) => ({ f, d: polygonDistance(c, f.geometry), match: numbers.some((n) => inRange(n, String(f.attributes.LocstreetNumber ?? ""))) }))
     .sort((a, b) => Number(b.match) - Number(a.match) || a.d - b.d);
-  const items: LookupItem[] = scored.slice(0, q.radius ? q.limit : 3).map(({ f, d }) => {
+  // The nearest three unless more were asked for (a radius, or all of them).
+  const items: LookupItem[] = scored.slice(0, q.radius || q.limit === Infinity ? q.limit : 3).map(({ f, d }) => {
     const a = f.attributes;
     const address = a.Situs_Add?.trim() || [a.LocstreetNumber, a.LocstreetName].filter(Boolean).join(" ");
     const centre = polygonCentre(f.geometry);

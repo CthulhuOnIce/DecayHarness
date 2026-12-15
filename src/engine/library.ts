@@ -192,7 +192,8 @@ export class Library {
   }
 
   search(q: string, opts: { limit?: number; kind?: string; origin?: SourceOrigin } = {}): LibraryHit[] {
-    const limit = Math.min(opts.limit ?? 20, 200);
+    // No limit unless one is asked for (SQLite: -1).
+    const limit = opts.limit && opts.limit > 0 ? opts.limit : -1;
     const filters: string[] = [];
     const args: (string | number)[] = [];
     if (opts.kind) (filters.push("l.kind = ?"), args.push(opts.kind.toLowerCase()));

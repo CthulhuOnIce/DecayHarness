@@ -1,7 +1,7 @@
 /** Photographs of the place: Google Street View (dates and links only), Wikimedia Commons, Flickr (free licences). */
 import { bearing, metersBetween } from "../../core/geo";
 import { type LookupItem, LookupRefused, type SourceImpl, WIKIMEDIA_HEADERS } from "./types";
-import { clip, enc, inYears, needPlace, needText, stripHtml } from "./util";
+import { allPages, enc, inYears, needPlace, needText, stripHtml, wikiPages } from "./util";
 
 export const streetview: SourceImpl = async (q, ctx) => {
   const key = ctx.key("google");
@@ -43,21 +43,22 @@ const COMMONS = "https://commons.wikimedia.org/w/api.php";
 
 export const commons: SourceImpl = async (q, ctx) => {
   const props = "&prop=imageinfo%7Ccoordinates&iiprop=url%7Cextmetadata&iiurlwidth=1024&iiextmetadatafilter=DateTimeOriginal%7CArtist%7CLicenseShortName%7CImageDescription%7CObjectName";
-  const n = Math.min(50, q.limit * 2);
   let url: string;
   let query: string;
+  const want = q.limit === Infinity ? Infinity : q.limit * 2;
   if (q.center && !q.args.q) {
     const radius = Math.min(10_000, Math.max(10, q.radius ?? 300));
-    url = `${COMMONS}?action=query&format=json&generator=geosearch&ggscoord=${q.center[1]}%7C${q.center[0]}&ggsradius=${radius}&ggsnamespace=6&ggslimit=${n}${props}`;
+    // Geosearch gives up to 500 at once, nearest first (it doesn't page further).
+    url = `${COMMONS}?action=query&format=json&generator=geosearch&ggscoord=${q.center[1]}%7C${q.center[0]}&ggsradius=${radius}&ggsnamespace=6&ggslimit=${Math.min(500, want)}${props}`;
     query = `photos within ${radius} m of ${q.center[1].toFixed(5)}, ${q.center[0].toFixed(5)}`;
   } else {
     const t = needText(q);
-    url = `${COMMONS}?action=query&format=json&generator=search&gsrsearch=${enc(`${t} filetype:bitmap`)}&gsrnamespace=6&gsrlimit=${n}${props}`;
+    url = `${COMMONS}?action=query&format=json&generator=search&gsrsearch=${enc(`${t} filetype:bitmap`)}&gsrnamespace=6&gsrlimit=${Math.min(50, want)}${props}`;
     query = `photos matching "${t}"`;
   }
-  const d = await ctx.json<{ query?: { pages?: Record<string, any> } }>(url, { headers: WIKIMEDIA_HEADERS });
+  const all = { items: await wikiPages(ctx, url, want, WIKIMEDIA_HEADERS) };
   const items: LookupItem[] = [];
-  for (const p of Object.values(d.query?.pages ?? {})) {
+  for (const p of all.items) {
     const ii = p.imageinfo?.[0];
     if (!ii) continue;
     const m = ii.extmetadata ?? {};
@@ -73,7 +74,7 @@ export const commons: SourceImpl = async (q, ctx) => {
       license: val("LicenseShortName") || undefined,
       kind: "photograph",
       publisher: "Wikimedia Commons",
-      text: clip(val("ImageDescription"), 400) || undefined,
+      text: val("ImageDescription") || undefined,
       distance: q.center && coords ? Math.round(metersBetween(q.center, [coords.lon, coords.lat])) : undefined,
     });
   }
@@ -110,7 +111,7 @@ export const flickr: SourceImpl = async (q, ctx) => {
     nojsoncallback: "1",
     license: Object.keys(FLICKR_LICENSES).join(","),
     extras: "date_taken,license,owner_name,url_c,url_z,geo,description",
-    per_page: String(Math.min(100, q.limit * 2)),
+    per_page: "100",
     content_type: "1",
   });
   let query: string;
@@ -130,9 +131,14 @@ export const flickr: SourceImpl = async (q, ctx) => {
   }
   if (q.from) p.set("min_taken_date", `${q.from}-01-01`);
   if (q.to) p.set("max_taken_date", `${q.to}-12-31`);
-  const d = await ctx.json<{ stat: string; message?: string; photos?: { photo: any[] } }>(`https://api.flickr.com/services/rest/?${p}`, { secret: key });
-  if (d.stat !== "ok") throw new Error(`Flickr: ${d.message ?? d.stat}`);
-  const items: LookupItem[] = (d.photos?.photo ?? []).map((ph) => ({
+  const all = await allPages(q.limit === Infinity ? Infinity : q.limit * 2, 500, async (page, size) => {
+    p.set("per_page", String(size));
+    p.set("page", String(page + 1));
+    const d = await ctx.json<{ stat: string; message?: string; photos?: { photo: any[]; pages?: number } }>(`https://api.flickr.com/services/rest/?${p}`, { secret: key });
+    if (d.stat !== "ok") throw new Error(`Flickr: ${d.message ?? d.stat}`);
+    return { items: d.photos?.photo ?? [], more: page + 1 < (d.photos?.pages ?? 0) };
+  }, ctx);
+  const items: LookupItem[] = all.items.map((ph) => ({
     title: stripHtml(ph.title) || `Photo ${ph.id}`,
     date: String(ph.datetaken ?? "").slice(0, 10) || undefined,
     url: `https://www.flickr.com/photos/${ph.owner}/${ph.id}`,
@@ -141,7 +147,7 @@ export const flickr: SourceImpl = async (q, ctx) => {
     license: FLICKR_LICENSES[String(ph.license)] ?? `licence ${ph.license}`,
     kind: "photograph",
     publisher: "Flickr",
-    text: clip(stripHtml(ph.description?._content), 300) || undefined,
+    text: stripHtml(ph.description?._content) || undefined,
     distance: q.center && ph.latitude && ph.longitude && Number(ph.latitude) ? Math.round(metersBetween(q.center, [Number(ph.longitude), Number(ph.latitude)])) : undefined,
   }));
   return { query, items: items.slice(0, q.limit) };

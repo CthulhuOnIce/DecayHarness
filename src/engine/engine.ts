@@ -247,6 +247,8 @@ export class Engine {
   /** County aerials offered only as downloads, converted into Your maps with GDAL. */
   readonly countyAerials: CountyAerials;
   /** Maps being added (a book's scans take a while): progress, or what went wrong. */
+  /** Look it all up again, per run: how far it is. */
+  readonly researchAgainJobs = new Map<string, { state: "working" | "done" | "failed"; done: number; total: number; current: string; message: string }>();
   readonly mapImports = new Map<string, { id: string; name: string; title: string; state: "working" | "done" | "failed"; message: string; mapId?: string; skipped?: { name: string; why: string }[] }>();
   /** The sources DecayHarness looks things up in (aerial photos, records, newspapers…). */
   readonly lookups: Lookups;
@@ -916,7 +918,7 @@ export class Engine {
     if (name === "search") return this.siteSearch(String(args.query ?? args.q ?? ""), args.kinds);
     if (name === "page") return this.sitePage(String(args.slug ?? ""));
     if (name === "nearby") return this.nearby(run, args);
-    if (name === "sources") return this.searchSourcesTool(String(args.query ?? args.q ?? ""), args.kind ? String(args.kind) : undefined);
+    if (name === "sources") return this.searchSourcesTool(String(args.query ?? args.q ?? ""), args.kind ? String(args.kind) : undefined, Number(args.limit) || undefined);
     if (name === "source") return this.readSourceTool(String(args.id ?? ""), Number(args.offset ?? 0));
     if (name === "fetch") return this.fetchTool(run, String(args.url ?? ""), Number(args.offset ?? 0), args.refresh === true);
     if (name === "lookup") return this.lookupTool(run, args);
@@ -2081,7 +2083,7 @@ export class Engine {
     const enabled = this.lookups.catalog().filter((x) => x.enabled);
     if (!names.length || names.some((n) => /^(list|help|sources|\?)$/i.test(n)))
       return `The sources \`${TOOL_NAMES.lookup}\` can query (set \`source\` to an id, or to a list of ids to run several at once; leave out q/lat/lon to use the subject's name and place):\n\n${describeSources(enabled)}`;
-    const results = await Promise.all(names.slice(0, 8).map((n) => this.lookups.run(n, rest, run)));
+    const results = await Promise.all(names.map((n) => this.lookups.run(n, rest, run)));
     const out: string[] = [];
     for (const res of results) {
       if (run && res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
@@ -2286,6 +2288,53 @@ export class Engine {
     return looked && failed === looked ? "error" : "done";
   }
 
+  /**
+   * Look it all up again: every subject's research run anew into the Research tab (from the cache
+   * where it has the pages), saving nothing into the article. For a run whose results were lost, or
+   * to fetch what the sources have now. In the background; `researchAgainJobs` says how far it is.
+   */
+  researchAgain(runId: string, opts: { onlyEmpty?: boolean } = {}): { subjects: number } {
+    const run = this.mustRun(runId);
+    if (!run.workspace || !existsSync(run.workspace)) throw new Error("the run has no article folder yet");
+    // Waiting for you (or paused) is fine: no stage is running. Only a stage at work is in the way.
+    if (this.live.has(runId) && run.status === "running") throw new Error("a stage is running; look things up again once it has stopped or is waiting for you");
+    const busy = this.researchAgainJobs.get(runId);
+    if (busy?.state === "working") throw new Error("it's already looking everything up again");
+    const p = this.pipelineOf(run);
+    const found = Object.entries(p.stages).find(([, st]) => st.type === "research") as [string, ResearchStage] | undefined;
+    if (!found) throw new Error("this run's pipeline has no research stage to look things up again with");
+    const [stageId, stage] = found;
+    const all = subjectsOf(run);
+    // As the stage does: one subject for a run-wide stage, otherwise each.
+    const subjects = (all.length ? all : [{ name: run.title }]).slice(0, stage.each === "run" ? 1 : undefined).map((subject, index) => ({ subject, index }));
+    const many = subjects.length > 1;
+    const todo = opts.onlyEmpty ? subjects.filter(({ subject }) => !this.research(runId, many ? subjectLabelOf(subject) : undefined).length) : subjects;
+    const job = { state: "working" as "working" | "done" | "failed", done: 0, total: todo.length, current: "", message: "" };
+    this.researchAgainJobs.set(runId, job);
+    // Nothing saved: the article and its revisions stay as they are.
+    const collect = { ...stage, save: false } as ResearchStage;
+    void (async () => {
+      let results = 0;
+      try {
+        for (const { subject, index } of todo) {
+          job.current = subject.name;
+          this.bus.emit({ type: "research", runId });
+          const r = await this.researchSubject(this.mustRun(runId), p, stageId, collect, subject, index);
+          results += r.total;
+          job.done++;
+          this.writeDigest(runId);
+          this.bus.emit({ type: "research", runId });
+        }
+        Object.assign(job, { state: "done", current: "", message: `Looked everything up again for ${todo.length} subject${todo.length === 1 ? "" : "s"}: ${results.toLocaleString("en-US")} results.` });
+        this.log(runId, { kind: "system", body: `${job.message} Nothing was saved into the article; see the Research tab.` });
+      } catch (err) {
+        Object.assign(job, { state: "failed", current: "", message: (err as Error).message });
+      }
+      this.bus.emit({ type: "research", runId });
+    })();
+    return { subjects: todo.length };
+  }
+
   /** Research one subject; returns its checklist. */
   private async researchSubject(
     run: Run,
@@ -2340,7 +2389,8 @@ export class Engine {
       let error = "";
       let sTitle = sourceTitle(source);
       for (const [n, term] of terms.entries()) {
-        const a = args(term);
+        // Everything each source has, not its first page.
+        const a = { limit: "all", ...args(term) };
         this.emitActivity(run.id, stageId, null, "prompt", `${subject.name} · ${label}${terms.length > 1 ? ` (${n + 1} of ${terms.length})` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(a)} in ${source}`);
         const res = await this.lookups.run(source, a, run, { subject, subjectIndex: index });
         sTitle = res.title || sTitle;
@@ -2457,17 +2507,18 @@ export class Engine {
     let dirLine: (() => void) | null = null;
     if (!skip.has("directories")) {
       const shape = flow === "person" ? "person" : flow === "organization" ? "business" : "auto";
-      const byName = names.length ? await search("Your directories, by name", "corpus", names.slice(0, 16), (q) => ({ q, match: shape, limit: 100 })) : null;
-      const byShort = short.length ? await search("Your directories, by shorter names", "corpus", short.slice(0, 6), (q) => ({ q, match: "business", min_score: 0.9, limit: 100 })) : null;
+      const byName = names.length ? await search("Your directories, by name", "corpus", names, (q) => ({ q, match: shape, limit: "all" })) : null;
+      const byShort = short.length ? await search("Your directories, by shorter names", "corpus", short, (q) => ({ q, match: "business", min_score: 0.9, limit: "all" })) : null;
       // An organization: the addresses its own listings give.
       if (flow === "organization" && byName) addPlaces([...byName.merged.values()].filter((m) => (m.score ?? 0) >= 0.85).map((m) => String(m.item.data?.address ?? "")));
       let atAddresses: Awaited<ReturnType<typeof search>> | null = null;
       if (place) {
-        for (let round = 0; round < 3; round++) {
+        // Round again while listings give new numbers (908-12 Bway → 910, 912); it ends when nothing is new.
+        for (;;) {
           const fresh = applyFilters(places, ["expand"]).filter((h) => !houses.includes(h));
           if (!fresh.length) break;
-          houses.push(...fresh.slice(0, 60 - houses.length));
-          const r = await search("Your directories, at each address", "corpus", fresh.slice(0, 60), (q) => ({ q, match: "address", min_score: 0.9, limit: 200 }));
+          houses.push(...fresh);
+          const r = await search("Your directories, at each address", "corpus", fresh, (q) => ({ q, match: "address", min_score: 0.9, limit: "all" }));
           atAddresses = atAddresses ? { ...r, items: [...atAddresses.items, ...r.items], merged: new Map([...atAddresses.merged, ...r.merged]) } : r;
           // A listing that gives a range (908-12 Bway): its numbers are searched too.
           const ranges = applyFilters([...r.merged.values()].filter((m) => (m.score ?? 0) >= 0.9).map((m) => String(m.item.data?.address ?? "")).filter(Boolean), ["ranges"]);
@@ -2506,7 +2557,7 @@ export class Engine {
     }
 
     // ---- the newspapers and the archives: the names as printed in a paper, the addresses as given
-    const phrases = searchPhrases(flow, own, names, places).slice(0, 12);
+    const phrases = searchPhrases(flow, own, names, places);
     if (phrases.length && !skip.has("newspapers")) {
       const parts: string[] = [];
       const rs = [
@@ -2519,7 +2570,7 @@ export class Engine {
       lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Newspapers", text: parts.join(" · ") } : { status: n ? "done" : "none", label: "Newspapers", text: `${n ? `${n} (${naming} name it or its address)` : "nothing found"} · ${parts.join(" · ")}` });
     }
     if (phrases.length && !skip.has("archives")) {
-      const r = await search("Internet Archive", "internet_archive", phrases.slice(0, 8), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
+      const r = await search("Internet Archive", "internet_archive", phrases, (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
       line("Internet Archive", r, `${r.items.length}: ${few(r.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`);
     }
 
@@ -2658,7 +2709,7 @@ export class Engine {
         delete cur[k];
         continue;
       }
-      const list = unique(v.map(String)).slice(0, 1000);
+      const list = unique(v.map(String));
       if (list.join("\n") !== (cur[k] ?? []).join("\n")) changes.push(`\`${k}\` (${list.length}): ${list.slice(0, 6).map((x) => JSON.stringify(x)).join(", ")}${list.length > 6 ? "…" : ""}`);
       cur[k] = list;
     }
@@ -2721,7 +2772,7 @@ export class Engine {
     const save = stage.save!;
     const title = stage.title ?? stageId;
     const text = output.trim();
-    const ov: Record<string, string> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
+    const ov: Record<string, string> = { output: text };
     if (save.parse === "lines") text.split(/\r?\n/).forEach((line, n) => (ov[`line.${n + 1}`] = line.trim()));
     if (save.parse === "json") {
       try {
@@ -2881,8 +2932,7 @@ export class Engine {
   private saveValues(runId: string, subject: Subject | undefined, stageId: string, vals: Record<string, string | string[]>) {
     const meta = this.mustRun(runId).meta ?? {};
     const kept: Record<string, string | string[]> = {};
-    const trim = (v: string) => (v.length > 4000 ? v.slice(0, 4000) : v);
-    for (const [k, v] of Object.entries(vals).slice(0, 400)) kept[k] = Array.isArray(v) ? v.slice(0, 200).map(trim) : trim(v);
+    for (const [k, v] of Object.entries(vals)) kept[k] = v;
     const key = subjectKey(subject);
     this.setRun(runId, { meta: { ...meta, values: { ...meta.values, [key]: { ...meta.values?.[key], [stageId]: kept } } } });
   }
@@ -3472,8 +3522,8 @@ export class Engine {
       .join("\n");
   }
 
-  searchSourcesTool(query: string, kind?: string): string {
-    const hits = this.library.search(query, { limit: 15, kind });
+  searchSourcesTool(query: string, kind?: string, limit?: number): string {
+    const hits = this.library.search(query, { limit, kind });
     const st = this.library.stats();
     if (!hits.length) return `Nothing in the library (${st.sources} sources) matches "${query}". Search the web, then read pages with decay_fetch: they're kept for the next article.`;
     return (
@@ -3559,10 +3609,13 @@ export class Engine {
     return this.mustRun(runId);
   }
 
-  /** What lookups found for a run (the Research tab). */
-  research(runId: string): ResearchHit[] {
+  /** What lookups found for a run (the Research tab); with `subject`, that subject's only. */
+  research(runId: string, subject?: string): ResearchHit[] {
     const run = this.mustRun(runId);
-    return run.workspace ? readResearch(run.workspace) : [];
+    const all = run.workspace ? readResearch(run.workspace) : [];
+    if (subject === undefined) return all;
+    const want = subject.toLowerCase();
+    return all.filter((h) => (h.subject ?? "").toLowerCase() === want);
   }
 
   /**
@@ -3960,7 +4013,7 @@ export function parsePlanSteps(raw: unknown, allowed: string[]): { steps: string
   const steps: string[] = [];
   const stepBriefs: (Record<string, string> | null)[] = [];
   const unknown = new Set<string>();
-  for (const x of list.slice(0, 50)) {
+  for (const x of list) {
     const o = x && typeof x === "object" ? (x as Record<string, unknown>) : null;
     const text = (typeof x === "string" ? x : String(o?.step ?? o?.title ?? o?.description ?? "")).trim();
     if (!text) continue;
@@ -3985,8 +4038,7 @@ export function parseSteps(raw: unknown): string[] {
   return list
     .map((x) => (typeof x === "string" ? x : x && typeof x === "object" ? String((x as Record<string, unknown>).title ?? (x as Record<string, unknown>).step ?? (x as Record<string, unknown>).description ?? "") : ""))
     .map((x) => x.trim())
-    .filter(Boolean)
-    .slice(0, 50);
+    .filter(Boolean);
 }
 
 function firstLine(s: string): string {
@@ -4016,8 +4068,9 @@ export function stepLimit(p: Pipeline, run: Run): number {
   return p.limits.max_steps + (p.limits.steps_per_subject ?? 0) * Math.max(0, subjectsOf(run).length - 1);
 }
 
-/** How many items a loop takes: every subject (for items: subjects), plus max_items of fixes. */
+/** How many items a loop takes: no limit unless max_items sets one (then every subject, for items: subjects, plus that many fixes). */
 function itemLimit(loop: LoopStage, run: Run): number {
+  if (loop.max_items === undefined) return Infinity;
   return loop.items === "subjects" ? subjectsOf(run).length + loop.max_items : loop.max_items;
 }
 
@@ -4103,9 +4156,9 @@ export { formatFindings };
 /** A command's output as template values: ${output}; with json, ${json.…}; with lines, ${line.N}; with match, ${match.N}. JSON is tried whatever `parse` says, when the output is JSON. */
 function commandOutputVars(output: string, parse: "text" | "json" | "lines", match?: string): Record<string, VarValue> {
   const text = output.trim();
-  const ov: Record<string, VarValue> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
+  const ov: Record<string, VarValue> = { output: text };
   const lines = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  ov.lines = lines.slice(0, 1000);
+  ov.lines = lines;
   lines.forEach((line, n) => (ov[`line.${n + 1}`] = line));
   try {
     const j = JSON.parse(text) as unknown;

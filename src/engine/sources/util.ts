@@ -72,7 +72,7 @@ export const isoDate = (ms: unknown): string | undefined => {
 export async function arcgisQuery(
   ctx: LookupContext,
   layer: string,
-  opts: { center?: Pos; distance?: number; where?: string; outFields?: string; limit?: number },
+  opts: { center?: Pos; distance?: number; where?: string; outFields?: string },
 ): Promise<{ attributes: Record<string, any>; geometry?: { x?: number; y?: number; rings?: number[][][] } }[]> {
   const p = new URLSearchParams({ where: opts.where ?? "1=1", outFields: opts.outFields ?? "*", returnGeometry: "true", outSR: "4326", f: "json" });
   if (opts.center) {
@@ -82,10 +82,117 @@ export async function arcgisQuery(
     p.set("spatialRel", "esriSpatialRelIntersects");
     if (opts.distance) (p.set("distance", String(opts.distance)), p.set("units", "esriSRUnit_Meter"));
   }
-  if (opts.limit) p.set("resultRecordCount", String(opts.limit));
-  const d = await ctx.json<{ features?: any[]; error?: { message?: string } }>(`${layer}/query?${p}`);
-  if (d.error) throw new Error(d.error.message ?? "the map service refused the query");
-  return d.features ?? [];
+  // Every feature: the service sends a page at a time and says when there's more.
+  const out: any[] = [];
+  let fetched = 0;
+  for (let offset = 0; ; ) {
+    if (offset) p.set("resultOffset", String(offset));
+    let d: { features?: any[]; exceededTransferLimit?: boolean; error?: { message?: string } };
+    try {
+      d = await retrying(() => ctx.json(`${layer}/query?${p}`));
+    } catch (err) {
+      if (!offset) throw err;
+      ctx.note?.(stoppedNote(fetched, out.length, err));
+      return out;
+    }
+    if (d.error) throw new Error(d.error.message ?? "the map service refused the query");
+    fetched++;
+    const page = d.features ?? [];
+    out.push(...page);
+    if (!d.exceededTransferLimit || !page.length) return out;
+    offset += page.length;
+  }
+}
+
+/**
+ * Every page of a source's results, up to `limit` (Infinity: all of them). `fetch` gets page 0, 1, 2…
+ * of `size` results each and says whether there are more.
+ */
+export async function allPages<T>(
+  limit: number,
+  size: number,
+  fetch: (page: number, size: number) => Promise<{ items: T[]; more: boolean }>,
+  ctx?: Pick<LookupContext, "note">,
+): Promise<{ items: T[]; pages: number; stopped?: string }> {
+  const n = Math.max(1, Math.min(size, limit));
+  const items: T[] = [];
+  let pages = 0;
+  const skipped: number[] = [];
+  let failedInARow = 0;
+  for (let page = 0; items.length < limit; page++) {
+    let r: { items: T[]; more: boolean };
+    try {
+      // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves a moment later).
+      r = await retrying(() => fetch(page, n), page > 0);
+      failedInARow = 0;
+    } catch (err) {
+      // The first page failing is the lookup failing; a later one is skipped, and the pages after it still fetched.
+      if (page === 0) throw err;
+      skipped.push(page + 1);
+      if (++failedInARow < 3) continue;
+      const stopped = `${stoppedNote(pages, items.length, err)}${skipped.length > failedInARow ? ` Pages ${skipped.slice(0, -failedInARow).join(", ")} were skipped too.` : ""}`;
+      ctx?.note?.(stopped);
+      return { items: items.slice(0, limit), pages, stopped };
+    }
+    pages++;
+    items.push(...r.items);
+    if (!r.more || !r.items.length) break;
+  }
+  if (skipped.length) ctx?.note?.(`Page${skipped.length === 1 ? "" : "s"} ${skipped.join(", ")} of the results couldn't be fetched and ${skipped.length === 1 ? "was" : "were"} skipped. Run the lookup again to fetch ${skipped.length === 1 ? "it" : "them"}; the pages already fetched come from the cache.`);
+  return { items: items.slice(0, limit), pages, ...(skipped.length ? { stopped: `skipped pages ${skipped.join(", ")}` } : {}) };
+}
+
+/** How long to wait before each retry of a page that failed (ms). */
+export const pageRetryDelays: number[] = [3_000, 10_000, 30_000];
+
+/** A page, tried again while the service is busy (the Library of Congress often answers 503). */
+async function retrying<T>(fn: () => Promise<T>, notFoundToo = false): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const wait = pageRetryDelays[attempt];
+      const msg = (err as Error).message;
+      const transient = /HTTP (429|5\d\d)|timed out|timeout|ECONNRESET|socket|fetch failed/i.test(msg) || (notFoundToo && /HTTP 404/.test(msg));
+      if (wait === undefined || !transient) throw err;
+      await Bun.sleep(wait);
+    }
+  }
+}
+
+const stoppedNote = (pages: number, results: number, err: unknown) =>
+  `Stopped after ${pages} page${pages === 1 ? "" : "s"} (${results} results): the next page couldn't be fetched (${(err as Error).message}). Run the lookup again to fetch the rest; the pages already fetched come from the cache.`;
+
+/**
+ * A MediaWiki query's pages, all of them: the API sends details (image info, extracts, coordinates)
+ * for some pages a request and says to continue for the rest, and continues the search itself after
+ * that. Details are always finished; the search goes on while fewer than `want` pages are in.
+ */
+export async function wikiPages(ctx: LookupContext, url: string, want: number, headers: Record<string, string>): Promise<any[]> {
+  const pages = new Map<string, any>();
+  let requests = 0;
+  let cont: Record<string, string> | undefined = {};
+  while (cont) {
+    const extra: string = Object.entries(cont).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
+    let d: { query?: { pages?: Record<string, any> }; continue?: Record<string, string> };
+    try {
+      d = await retrying(() => ctx.json(url + extra, { headers }));
+    } catch (err) {
+      if (!pages.size) throw err;
+      ctx.note?.(stoppedNote(requests, pages.size, err));
+      break;
+    }
+    requests++;
+    for (const [id, p] of Object.entries(d.query?.pages ?? {})) {
+      const have = pages.get(id);
+      // A page's details arrive in whichever request had room for them.
+      pages.set(id, have ? { ...have, ...Object.fromEntries(Object.entries(p).filter(([k, v]) => v !== undefined && have[k] === undefined)) } : p);
+    }
+    cont = d.continue;
+    const details = cont && Object.keys(cont).some((k) => /^(ii|co|pp|ex|pi|cl)continue$/.test(k));
+    if (cont && !details && pages.size >= want) break;
+  }
+  return [...pages.values()];
 }
 
 /** A LIKE pattern for an ArcGIS where clause, from a name. */

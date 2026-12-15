@@ -395,7 +395,7 @@ export class Corpus {
     if (!q) return [];
     const shape = !query.match || query.match === "auto" ? guessShape(q) : query.match;
     const min = query.minScore ?? 0.6;
-    const limit = Math.min(200, Math.max(1, query.limit ?? 20));
+    const limit = Math.max(1, query.limit ?? 20);
     const fts = ftsFor(q, shape);
     if (!fts) return [];
     const filters: string[] = [];
@@ -405,7 +405,7 @@ export class Corpus {
     const rows = this.db
       .query(
         `SELECT u.*, f.id AS fid FROM corpus_fts JOIN corpus_units u ON u.rowid = corpus_fts.rowid JOIN corpus_files f ON f.id = u.file_id
-         WHERE corpus_fts MATCH ? ${filters.length ? `AND ${filters.join(" AND ")}` : ""} ORDER BY bm25(corpus_fts) LIMIT 20000`,
+         WHERE corpus_fts MATCH ? ${filters.length ? `AND ${filters.join(" AND ")}` : ""} ORDER BY bm25(corpus_fts)`,
       )
       .all(fts, ...args) as Row[];
     const files = new Map<string, CorpusFile>();

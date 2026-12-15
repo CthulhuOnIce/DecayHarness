@@ -63,6 +63,8 @@ export interface LookupContext {
   /** GET JSON; throws with the service's own message on an HTTP error. */
   json<T = any>(url: string, opts?: RequestOpts): Promise<T>;
   key(name: SourceKey): string | undefined;
+  /** Add a note to the lookup's outcome (e.g. a page of results that couldn't be fetched). */
+  note?(text: string): void;
 }
 
 export interface RequestOpts {

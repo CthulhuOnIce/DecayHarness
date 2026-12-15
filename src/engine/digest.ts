@@ -191,7 +191,7 @@ export function buildDigest(
   );
   const place = pick(live.filter((h) => atPlace(h) && !isAerial(h)));
   const aerials = live.filter(isAerial).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
-  const maybeKept = maybe.sort((a, b) => b.strength - a.strength).slice(0, 12).map(({ strength: _s, ...row }) => row);
+  const maybeKept = maybe.sort((a, b) => b.strength - a.strength).map(({ strength: _s, ...row }) => row);
   const shown = new Set([...first, ...place, ...aerials].map((h) => h.id));
   for (const m of maybeKept) shown.add(m.hit);
   for (const t of kept) shown.add(t.hit);

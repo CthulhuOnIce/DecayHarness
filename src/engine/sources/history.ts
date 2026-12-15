@@ -7,7 +7,7 @@
 import { type Pos, metersBetween } from "../../core/geo";
 import type { LookupContext, LookupItem, SourceImpl } from "./types";
 import { LookupRefused } from "./types";
-import { arcgisQuery, clip, enc, inYears, needPlace, needText, stripHtml, yearOf } from "./util";
+import { allPages, arcgisQuery, clip, enc, inYears, needPlace, needText, stripHtml, yearOf } from "./util";
 import { yourMaps } from "./mymaps";
 
 // ------------------------------------------------------------------ Allmaps
@@ -101,12 +101,41 @@ const label = (v: unknown): string | undefined => {
   return String(v);
 };
 
+/**
+ * Every Allmaps map over a point. The service sends at most 50 a request and has no paging, but it
+ * filters by the map's area (m²): a band that comes back full is split in two until none is.
+ */
+async function allmapsAt(ctx: Parameters<SourceImpl>[1], c: [number, number]): Promise<any[]> {
+  const PAGE = 50;
+  const at = `${ALLMAPS_ANNOTATIONS}?intersects=${c[1].toFixed(6)},${c[0].toFixed(6)}&limit=${PAGE}`;
+  const first = await ctx.json<{ items?: any[] }>(at);
+  if ((first.items ?? []).length < PAGE) return first.items ?? [];
+  const seen = new Map<string, any>();
+  const band = async (lo: number, hi: number): Promise<void> => {
+    const d = await ctx.json<{ items?: any[] }>(`${at}&minarea=${Math.floor(lo)}&maxarea=${Math.ceil(hi)}`);
+    const items = d.items ?? [];
+    // Full, and still splittable: the two halves (on a log scale) instead.
+    if (items.length >= PAGE && hi - lo > 1) {
+      const mid = Math.sqrt(Math.max(lo, 1) * hi);
+      const cut = mid > lo + 0.5 && mid < hi - 0.5 ? mid : (lo + hi) / 2;
+      await band(lo, cut);
+      await band(cut, hi);
+      return;
+    }
+    for (const it of items) seen.set(String(it.id), it);
+  };
+  // From a square metre to the whole Earth (5.1e14 m²).
+  await band(0, 6e14);
+  return [...seen.values()];
+}
+
 export const allmaps: SourceImpl = async (q, ctx) => {
   const c = needPlace(q);
   const radius = Math.min(2000, Math.max(20, q.radius ?? 120));
-  const maxArea = Number(q.args.max_area ?? 2500);
-  const page = await ctx.json<{ items?: any[] }>(`${ALLMAPS_ANNOTATIONS}?intersects=${c[1].toFixed(6)},${c[0].toFixed(6)}&limit=100`);
-  const maps = (page.items ?? []).map((anno) => {
+  // Every map over the point: no size cut unless asked (max_area, in km²).
+  const maxArea = q.args.max_area ? Number(q.args.max_area) : Infinity;
+  const annotations = await allmapsAt(ctx, c);
+  const maps = annotations.map((anno) => {
     const id = String(anno.id ?? "");
     const mapId = id.replace(/\/+$/, "").split("/").pop() ?? "";
     const src = anno.target?.source ?? {};
@@ -296,7 +325,7 @@ export function parseVeridian(html: string, base = HOOSIER_CHRONICLES): { title:
     const id = new URL(url).searchParams.get("d") ?? "";
     if (out.some((o) => o.id === id)) return;
     const next = found.slice(i + 1).find((x) => (new URL(x.href, base).searchParams.get("d") ?? "") !== id);
-    const snippet = clip(stripHtml(html.slice(f.end, next ? next.start : f.end + 1500)), 500);
+    const snippet = stripHtml(html.slice(f.end, next ? next.start : f.end + 1500));
     out.push({ title: f.title, url, id, snippet });
   });
   return out;
@@ -310,17 +339,26 @@ export const veridianDate = (id: string) => {
 
 export const hoosierChronicles: SourceImpl = async (q, ctx) => {
   const text = needText(q);
-  const p = new URLSearchParams({ a: "q", hs: "1", r: "1", results: "1", txq: text, txf: "txIN", ssnip: "txt", o: String(Math.min(50, Math.max(q.limit, 10))) });
+  const p = new URLSearchParams({ a: "q", hs: "1", results: "1", txq: text, txf: "txIN", ssnip: "txt" });
   if (q.from) p.set("dafyq", String(q.from));
   if (q.to) p.set("datyq", String(q.to));
   if (q.args.paper) p.set("puq", q.args.paper);
   const url = `${HOOSIER_CHRONICLES}?${p}`;
-  const r = await ctx.get(url, { timeoutMs: 40_000, headers: { "user-agent": "DecayHarness/0.1 (local research tool; read-only)" } });
-  if (r.status === 403 || r.status === 503 || /Just a moment\.\.\.|cf-challenge|challenge-platform/i.test(r.body))
-    throw new LookupRefused("Hoosier State Chronicles asked for a browser check (Cloudflare) from this network, so it can't be searched from here; search it at newspapers.library.in.gov");
-  if (r.status >= 400) throw new Error(`newspapers.library.in.gov answered HTTP ${r.status}`);
-  const hits = parseVeridian(r.body);
-  const total = /of\s+([\d,]+)\s+(?:matching\s+)?(?:articles|results|items)/i.exec(r.body)?.[1];
+  let total: string | undefined;
+  // Veridian: r is the first result's number, o how many a page.
+  const all = await allPages(q.limit, 50, async (page, size) => {
+    p.set("o", String(size));
+    p.set("r", String(page * size + 1));
+    const r = await ctx.get(`${HOOSIER_CHRONICLES}?${p}`, { timeoutMs: 40_000, headers: { "user-agent": "DecayHarness/0.1 (local research tool; read-only)" } });
+    if (r.status === 403 || r.status === 503 || /Just a moment\.\.\.|cf-challenge|challenge-platform/i.test(r.body))
+      throw new LookupRefused("Hoosier State Chronicles asked for a browser check (Cloudflare) from this network, so it can't be searched from here; search it at newspapers.library.in.gov");
+    if (r.status >= 400) throw new Error(`newspapers.library.in.gov answered HTTP ${r.status}`);
+    total = /of\s+([\d,]+)\s+(?:matching\s+)?(?:articles|results|items)/i.exec(r.body)?.[1] ?? total;
+    const hits = parseVeridian(r.body);
+    const n = total ? Number(total.replace(/,/g, "")) : 0;
+    return { items: hits, more: hits.length >= size && (!n || (page + 1) * size < n) };
+  }, ctx);
+  const hits = all.items;
   const items: LookupItem[] = hits.map((h) => ({
     title: h.title,
     date: veridianDate(h.id),

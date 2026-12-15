@@ -91,7 +91,8 @@ export class Lookups {
       return done({ query: "", items: [], notes: [], error: (err as Error).message, refused: true });
     }
     try {
-      const res = await SOURCE_IMPLS[sourceId]!(q, this.context());
+      const extra: string[] = [];
+      const res = await SOURCE_IMPLS[sourceId]!(q, { ...this.context(), note: (t) => extra.push(t) });
       const items: FormattedItem[] = res.items;
       if (info.citable !== false)
         for (const it of items) {
@@ -105,7 +106,7 @@ export class Lookups {
             if (saved) it.libraryId = saved.id;
           } catch {}
         }
-      return done({ query: res.query, items, notes: [...(q.args._placed ? [String(q.args._placed)] : []), ...(res.notes ?? [])] });
+      return done({ query: res.query, items, notes: [...(q.args._placed ? [String(q.args._placed)] : []), ...(res.notes ?? []), ...extra] });
     } catch (err) {
       const refused = err instanceof LookupRefused;
       return done({ query: describe(q), items: [], notes: [], error: (err as Error).message, refused });
@@ -167,7 +168,9 @@ export class Lookups {
       from: num("from"),
       to: num("to"),
       // Your files are local and cheap: a directory search across editions needs more than a page of results.
-      limit: info.id === "corpus" ? Math.min(200, Math.max(1, num("limit") ?? 50)) : Math.min(50, Math.max(1, num("limit") ?? 8)),
+      // "all": every result the source has, page after page. A number: at most that many. Neither: one page
+      // (your files are local and cheap, so more of them).
+      limit: /^(all|every|max)$/i.test(String(args.limit ?? "")) ? Infinity : Math.max(1, num("limit") ?? (info.id === "corpus" ? 50 : 8)),
       args,
     };
     if (info.id === "geocode") {

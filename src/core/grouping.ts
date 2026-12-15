@@ -130,7 +130,7 @@ function affinity(a: Features, b: Features): { score: number; why: string[] } {
 }
 
 export function groupItems(items: GroupInput[], opts: GroupOptions = {}): Group[] {
-  const max = Math.max(1, Math.min(50, opts.maxSize ?? 6));
+  const max = Math.max(1, opts.maxSize ?? 6);
   const f = items.map(features);
   const n = items.length;
   const pairs: { i: number; j: number; score: number; why: string[] }[] = [];

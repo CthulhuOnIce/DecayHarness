@@ -38,7 +38,7 @@ export const VarOp = z.union([
       /** Sort the values. */
       sort: z.boolean().optional(),
       /** Keep at most this many values. */
-      max: z.number().int().positive().max(1000).optional(),
+      max: z.number().int().positive().optional(),
     })
     .strict(),
 ]);
@@ -76,7 +76,6 @@ export function applyVars(scope: VarScope, block: VarsBlock, vars: VarLookup): {
       if (op.sort) v.sort((a, b) => a.localeCompare(b));
       if (op.max) v = v.slice(0, op.max);
     }
-    v = v.map((x) => (x.length > 2000 ? x.slice(0, 2000) : x)).slice(0, 1000);
     next[name] = v;
     if (v.join("\n") !== before.join("\n")) changes.push(describeChange(name, before, v));
   }

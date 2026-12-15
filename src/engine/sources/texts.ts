@@ -1,15 +1,22 @@
 /** Written sources: Library of Congress newspapers, the Internet Archive, Wikipedia, Wikidata. */
 import { metersBetween } from "../../core/geo";
 import { type LookupItem, type SourceImpl, WIKIMEDIA_HEADERS } from "./types";
-import { clip, enc, first, needText, stripHtml } from "./util";
+import { allPages, enc, first, needText, stripHtml, wikiPages } from "./util";
 
 export const locNewspapers: SourceImpl = async (q, ctx) => {
   const t = needText(q);
-  const p = new URLSearchParams({ q: t, fo: "json", c: String(Math.min(50, q.limit)), at: "results,pagination" });
+  const p = new URLSearchParams({ q: t, fo: "json", at: "results,pagination" });
   if (q.from || q.to) p.set("dates", `${q.from ?? 1690}/${q.to ?? 1963}`);
   if (q.args.state) p.set("fa", `location_state:${q.args.state.toLowerCase()}`);
-  const d = await ctx.json<{ results?: Record<string, unknown>[]; pagination?: { of?: number } }>(`https://www.loc.gov/collections/chronicling-america/?${p}`, { timeoutMs: 60_000 });
-  const items: LookupItem[] = (d.results ?? []).map((r) => {
+  let of = 0;
+  const all = await allPages(q.limit, 100, async (page, size) => {
+    p.set("c", String(size));
+    p.set("sp", String(page + 1));
+    const d = await ctx.json<{ results?: Record<string, unknown>[]; pagination?: { of?: number; next?: string | null } }>(`https://www.loc.gov/collections/chronicling-america/?${p}`, { timeoutMs: 60_000 });
+    of = d.pagination?.of ?? of;
+    return { items: d.results ?? [], more: !!d.pagination?.next };
+  }, ctx);
+  const items: LookupItem[] = all.items.map((r) => {
     const paper = first(r.partof_title)?.replace(/\b\w/g, (ch) => ch.toUpperCase());
     const date = first(r.date);
     const page = Number(first(r.number_page)) || undefined;
@@ -19,11 +26,11 @@ export const locNewspapers: SourceImpl = async (q, ctx) => {
       url: String(r.url ?? r.id ?? "").replace(/&q=[^&]*/, "") || undefined,
       kind: "newspaper",
       publisher: paper,
-      text: clip(stripHtml(first(r.description)), 600) || undefined,
+      text: stripHtml(first(r.description)) || undefined,
       license: "Public domain (Library of Congress, Chronicling America)",
     };
   });
-  return { query: `newspaper pages matching "${t}"`, items, notes: d.pagination?.of ? [`${d.pagination.of} pages match in all.`] : [] };
+  return { query: `newspaper pages matching "${t}"`, items, notes: [of ? `${of} pages match in all${items.length < of ? ` (${items.length} fetched)` : ""}.` : "", all.pages > 1 ? `${all.pages} pages of results.` : ""].filter(Boolean) };
 };
 
 const IA_KIND: Record<string, string> = { texts: "book", movies: "film", image: "photograph", audio: "oral_history" };
@@ -34,39 +41,43 @@ export const internetArchive: SourceImpl = async (q, ctx) => {
   if (q.args.mediatype) query += ` AND mediatype:(${q.args.mediatype})`;
   if (q.from || q.to) query += ` AND year:[${q.from ?? 1600} TO ${q.to ?? 2100}]`;
   const fl = ["identifier", "title", "date", "year", "creator", "description", "mediatype", "publisher"].map((f) => `fl[]=${f}`).join("&");
-  const d = await ctx.json<{ response?: { numFound?: number; docs?: Record<string, unknown>[] } }>(
-    `https://archive.org/advancedsearch.php?q=${enc(query)}&${fl}&rows=${Math.min(50, q.limit)}&output=json`,
-  );
-  const items: LookupItem[] = (d.response?.docs ?? []).map((r) => ({
+  let found = 0;
+  const all = await allPages(q.limit, 100, async (page, size) => {
+    const d = await ctx.json<{ response?: { numFound?: number; docs?: Record<string, unknown>[] } }>(
+      `https://archive.org/advancedsearch.php?q=${enc(query)}&${fl}&rows=${size}&page=${page + 1}&output=json`,
+    );
+    found = d.response?.numFound ?? found;
+    return { items: d.response?.docs ?? [], more: (page + 1) * size < found };
+  }, ctx);
+  const items: LookupItem[] = all.items.map((r) => ({
     title: String(first(r.title) ?? r.identifier),
     date: first(r.date)?.slice(0, 10) ?? first(r.year),
     url: `https://archive.org/details/${r.identifier}`,
     author: first(r.creator),
     publisher: first(r.publisher),
     kind: IA_KIND[String(r.mediatype)] ?? "archive",
-    text: clip(stripHtml(first(r.description)), 400) || undefined,
+    text: stripHtml(first(r.description)) || undefined,
   }));
-  return { query: `Internet Archive items matching "${t}"`, items, notes: d.response?.numFound ? [`${d.response.numFound} items match in all.`] : [] };
+  return { query: `Internet Archive items matching "${t}"`, items, notes: found ? [`${found} items match in all.`] : [] };
 };
 
 const WP = "https://en.wikipedia.org/w/api.php";
 
 export const wikipedia: SourceImpl = async (q, ctx) => {
   const props = "&prop=extracts%7Cpageprops%7Ccoordinates&exintro=1&explaintext=1&exlimit=max&ppprop=wikibase_item&redirects=1";
-  const n = Math.min(20, q.limit);
+  const n = q.limit;
   let url: string;
   let query: string;
   if (q.center && !q.args.q) {
     const radius = Math.min(10_000, Math.max(10, q.radius ?? 500));
-    url = `${WP}?action=query&format=json&generator=geosearch&ggscoord=${q.center[1]}%7C${q.center[0]}&ggsradius=${radius}&ggslimit=${n}${props}`;
+    url = `${WP}?action=query&format=json&generator=geosearch&ggscoord=${q.center[1]}%7C${q.center[0]}&ggsradius=${radius}&ggslimit=${Math.min(500, n)}${props}`;
     query = `articles within ${radius} m of ${q.center[1].toFixed(5)}, ${q.center[0].toFixed(5)}`;
   } else {
     const t = needText(q);
-    url = `${WP}?action=query&format=json&generator=search&gsrsearch=${enc(t)}&gsrlimit=${n}${props}`;
+    url = `${WP}?action=query&format=json&generator=search&gsrsearch=${enc(t)}&gsrlimit=${Math.min(50, n)}${props}`;
     query = `articles matching "${t}"`;
   }
-  const d = await ctx.json<{ query?: { pages?: Record<string, any> } }>(url, { headers: WIKIMEDIA_HEADERS });
-  const pages = Object.values(d.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const pages = (await wikiPages(ctx, url, n, WIKIMEDIA_HEADERS)).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
   const items: LookupItem[] = pages.map((p) => {
     const co = p.coordinates?.[0];
     return {
@@ -75,7 +86,7 @@ export const wikipedia: SourceImpl = async (q, ctx) => {
       kind: "website",
       publisher: "Wikipedia",
       license: "CC BY-SA 4.0",
-      text: clip(String(p.extract ?? "").trim(), 1200) || undefined,
+      text: String(p.extract ?? "").trim() || undefined,
       distance: q.center && co ? Math.round(metersBetween(q.center, [co.lon, co.lat])) : undefined,
       data: p.pageprops?.wikibase_item ? { wikidata: p.pageprops.wikibase_item } : undefined,
     };
@@ -115,18 +126,28 @@ const PROPS: Record<string, string> = {
 export const wikidata: SourceImpl = async (q, ctx) => {
   const t = needText(q);
   // Full-text search over labels, aliases and descriptions ("Palace Theater Gary" finds "Palace Theater", a theater in Gary).
-  const s = await ctx.json<{ query?: { search?: { title: string }[] } }>(`${WD}?action=query&list=search&format=json&srnamespace=0&srlimit=${Math.min(8, q.limit)}&srsearch=${enc(t)}`, { headers: WIKIMEDIA_HEADERS });
-  const ids = (s.query?.search ?? []).map((x) => x.title).filter((id) => /^Q\d+$/.test(id));
+  const found = await allPages(q.limit, 500, async (page, size) => {
+    const s = await ctx.json<{ query?: { search?: { title: string }[] }; continue?: unknown }>(
+      `${WD}?action=query&list=search&format=json&srnamespace=0&srlimit=${size}&sroffset=${page * size}&srsearch=${enc(t)}`,
+      { headers: WIKIMEDIA_HEADERS },
+    );
+    return { items: s.query?.search ?? [], more: !!s.continue };
+  }, ctx);
+  const ids = found.items.map((x) => x.title).filter((id) => /^Q\d+$/.test(id));
   if (!ids.length) return { query: `items matching "${t}"`, items: [] };
-  const d = await ctx.json<{ entities?: Record<string, any> }>(`${WD}?action=wbgetentities&format=json&ids=${ids.join("%7C")}&props=labels%7Cdescriptions%7Cclaims%7Csitelinks%2Furls&languages=en&sitefilter=enwiki`, { headers: WIKIMEDIA_HEADERS });
-  const entities = ids.map((id) => d.entities?.[id]).filter(Boolean);
+  const got: Record<string, any> = {};
+  for (let i = 0; i < ids.length; i += 50) {
+    const d = await ctx.json<{ entities?: Record<string, any> }>(`${WD}?action=wbgetentities&format=json&ids=${ids.slice(i, i + 50).join("%7C")}&props=labels%7Cdescriptions%7Cclaims%7Csitelinks%2Furls&languages=en&sitefilter=enwiki`, { headers: WIKIMEDIA_HEADERS });
+    Object.assign(got, d.entities ?? {});
+  }
+  const entities = ids.map((id) => got[id]).filter(Boolean);
   // Labels for the items the claims point at, in one request.
   const refs = new Set<string>();
   for (const e of entities) for (const p of Object.keys(PROPS)) for (const c of e.claims?.[p] ?? []) if (c.mainsnak?.datavalue?.value?.id) refs.add(c.mainsnak.datavalue.value.id);
   const labels: Record<string, string> = {};
-  const refList = [...refs].slice(0, 50);
-  if (refList.length) {
-    const l = await ctx.json<{ entities?: Record<string, any> }>(`${WD}?action=wbgetentities&format=json&ids=${refList.join("%7C")}&props=labels&languages=en`, { headers: WIKIMEDIA_HEADERS });
+  const refList = [...refs];
+  for (let i = 0; i < refList.length; i += 50) {
+    const l = await ctx.json<{ entities?: Record<string, any> }>(`${WD}?action=wbgetentities&format=json&ids=${refList.slice(i, i + 50).join("%7C")}&props=labels&languages=en`, { headers: WIKIMEDIA_HEADERS });
     for (const [id, e] of Object.entries(l.entities ?? {})) labels[id] = e.labels?.en?.value ?? id;
   }
   const items: LookupItem[] = entities.map((e) => {

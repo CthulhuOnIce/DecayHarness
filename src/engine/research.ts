@@ -4,7 +4,7 @@
  * uses it. One entry per result, however many stages, terms or subjects found
  * it. Stored as research.json in the article folder.
  */
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { guessShape, matchName } from "../core/names";
 import type { FormattedItem } from "./sources";
@@ -41,12 +41,23 @@ export interface ResearchHit {
 const hitKey = (source: string, item: FormattedItem, subject?: string) =>
   `${source}|${(subject ?? "").toLowerCase()}|${(item.url ?? item.title).toLowerCase()}|${item.url ? "" : (item.text ?? "").slice(0, 80).toLowerCase()}`;
 
+/**
+ * research.json as last read or written, per article folder: a big group run's file (every result
+ * of every subject, kept whole) isn't parsed again for each lookup. Re-read when the file changed.
+ */
+const cache = new Map<string, { hits: ResearchHit[]; mtimeMs: number; size: number }>();
+
 export function readResearch(workspace: string): ResearchHit[] {
   const file = join(workspace, RESEARCH_FILE);
   if (!workspace || !existsSync(file)) return [];
   try {
+    const st = statSync(file);
+    const have = cache.get(file);
+    if (have && have.mtimeMs === st.mtimeMs && have.size === st.size) return have.hits;
     const v = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return Array.isArray(v) ? (v as ResearchHit[]) : [];
+    const hits = Array.isArray(v) ? (v as ResearchHit[]) : [];
+    cache.set(file, { hits, mtimeMs: st.mtimeMs, size: st.size });
+    return hits;
   } catch {
     return [];
   }
@@ -54,8 +65,10 @@ export function readResearch(workspace: string): ResearchHit[] {
 
 function write(workspace: string, hits: ResearchHit[]) {
   const file = join(workspace, RESEARCH_FILE);
-  writeFileSync(`${file}.tmp`, JSON.stringify(hits, null, 1));
+  writeFileSync(`${file}.tmp`, JSON.stringify(hits));
   renameSync(`${file}.tmp`, file);
+  const st = statSync(file);
+  cache.set(file, { hits, mtimeMs: st.mtimeMs, size: st.size });
 }
 
 /** Add what a lookup found; a result already there gets the new stage and terms. Returns how many were new. */
@@ -105,8 +118,6 @@ export function addResearch(
     byKey.set(k, hit);
     added++;
   }
-  // Keep it bounded: the oldest dismissed results go first.
-  if (hits.length > 3000) hits.sort((a, b) => Number(!!b.dismissed) - Number(!!a.dismissed) || b.last - a.last).splice(3000);
   write(workspace, hits);
   return added;
 }
@@ -132,10 +143,10 @@ export function relevance(
 ): { score: number; why: string; by?: "name" | "address" | "both" | "partial" } {
   // Not the line a source adds about how it matched ("(Smiht, one letter off Smith…; score 0.75; from …)"): that isn't the record.
   const own = (item.text ?? "").replace(/\n\([^\n]*\bscore [\d.]+[^\n]*\)\s*$/, "");
-  const text = [item.title, item.publisher, own, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n").slice(0, 20000);
+  const text = [item.title, item.publisher, own, typeof item.data?.name === "string" ? item.data.name : "", typeof item.data?.address === "string" ? item.data.address : ""].filter(Boolean).join("\n");
   const best = (qs: string[], shape: "address" | "business" | "auto") => {
     let b = { score: 0, why: "", q: "" };
-    for (const q of qs.slice(0, 12)) {
+    for (const q of qs) {
       if (!q.trim()) continue;
       const m = matchName(q, text, shape === "auto" ? guessShape(q) : shape);
       if (m.score > b.score) b = { score: m.score, why: m.why, q };

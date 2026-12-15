@@ -352,8 +352,8 @@ building, led by its address:
   its point falls in, with each one's history year by year; Wikidata; who
   your directories list at each of its addresses, number by number on its
   side of the street (900-910 Broadway is 900, 902 … 910; a listing that
-  gives another range, 908-12 Bway, adds 912 and goes round again, three
-  rounds at most); the newspapers and the archives by its names and
+  gives another range, 908-12 Bway, adds 912 and goes round again, until
+  no listing adds a number); the newspapers and the archives by its names and
   addresses; the Sanborn maps, Allmaps, OpenHistoricalMap, every aerial
   photo (IndianaMap and NAIP), and photographs.
 - **An organization**: every form of its name in your directories, and the
@@ -512,6 +512,20 @@ name. A lookup stage's `args` can use `${subject.name}`, `${subject.address}`,
     each: subject            # or run: once
     on: { found: write, empty: research, error: write }
 ```
+
+**How many results:** `limit` (in `args`, `decay_lookup` or
+`POST /api/lookup`) is any number, or `all`. With `all` the lookup pages
+through the source until it has nothing more: every Chronicling America page
+that matches, every Internet Archive item, every feature of a map layer
+within the radius, every historic map over the place. With no `limit` it
+returns the source's first few (8; 20 for your files), for a quick question.
+The research step and the bundled no-AI pipelines always ask for `all`, and
+nothing a lookup finds is ever cut off afterwards. That can be slow: the
+Library of Congress serves about 100 newspaper pages each 30–40 seconds, so a
+phrase that matches 800 pages takes about 5 minutes. A page the service fails
+on is tried again three times (3, 10, 30 seconds apart), then skipped with a
+note, and the pages after it are still fetched; pages already fetched come
+from the cache next time.
 
 Every result is a candidate: a name search finds every Palace Theater. The
 dossier says so, and writers are told to use only what's about their subject.
@@ -737,7 +751,7 @@ can be changed there), never in the article.
       addresses: "${subject.address:address_variants}"
       search_terms:
         set: ["${names:quote}", "${addresses:quote}"]
-        max: 25                 # also add, remove, clear, sort, unique (default true)
+        unique: true            # also add, remove, clear, sort, max (no limit unless you set one)
       directory_terms: ["${names:last_first}", "${addresses:directory}"]
     if_empty: search_terms      # route `empty` when it has no values
     on: { done: files, empty: maps }
@@ -751,7 +765,7 @@ can be changed there), never in the article.
   files:
     type: lookup
     source: corpus
-    for_each: directory_terms   # once per value, as ${term}: { var: …, as: term, max: 25 }
+    for_each: directory_terms   # once per value, as ${term}: { var: …, as: term, max: N } (every value unless max is set)
     args: { q: "${term}" }
     report: summary             # the conversation gets a line; the results go to the Research tab
 
@@ -832,6 +846,20 @@ uses it:
 - **+ Name**, **+ Address**, **+ Fact** add it to the page, cited, as a
   revision of yours.
 - **Dismiss** hides one that isn't about the subject (and **Restore**).
+
+Nothing is ever dropped from the Research tab: it keeps every result of every
+subject, however many (`research.json` in the article folder). *Every result*
+shows them 200 at a time, a subject at a time in a group.
+
+**Look it all up again** (at the top of the tab; `POST
+/api/runs/:id/research/refresh`, with `{ "onlyEmpty": true }` for only the
+subjects that have nothing kept) runs the research step again for every
+subject, into this tab only: nothing is saved into the article, and no
+revision is made. Use it to fetch what the sources have now, or to bring back
+results a run lost (runs before this version kept at most 3,000 results and
+dropped the oldest, so a group's first subjects could show nothing). Pages
+already fetched come from the cache. It works while the run waits for you,
+or once it has stopped; not while a stage is running.
 
 In a pipeline with no agent stages the conversation stays short: no line for
 the route out of a step with no agent, none for a fill that changed nothing,

@@ -34,7 +34,7 @@ stages:
     each: run
     set:
       names: "${query}"
-      search_terms: { set: ["${query:variants}", "${query:short}"], max: 40 }
+      search_terms: ["${query:variants}", "${query:short}"]
     on: { done: choose, error: choose }
 
   choose:
@@ -57,8 +57,8 @@ stages:
     type: lookup
     title: Your directories
     source: corpus
-    for_each: { var: search_terms, max: 40 }
-    args: { q: "${term}", limit: 100 }
+    for_each: search_terms
+    args: { q: "${term}", limit: all }
     report: summary
     on: { found: chronicles, empty: chronicles, error: chronicles }
 
@@ -66,8 +66,8 @@ stages:
     type: lookup
     title: Hoosier State Chronicles
     source: hoosier_chronicles
-    for_each: { var: phrases, max: 12 }
-    args: { q: "${term}" }
+    for_each: phrases
+    args: { q: "${term}", limit: all }
     report: summary
     on: { found: newspapers, empty: newspapers, error: newspapers }
 
@@ -75,8 +75,8 @@ stages:
     type: lookup
     title: Chronicling America
     source: loc_newspapers
-    for_each: { var: phrases, max: 12 }
-    args: { q: "${term}", state: Indiana }
+    for_each: phrases
+    args: { q: "${term}", state: Indiana, limit: all }
     report: summary
     on: { found: archive, empty: archive, error: archive }
 
@@ -84,8 +84,8 @@ stages:
     type: lookup
     title: Internet Archive
     source: internet_archive
-    for_each: { var: phrases, max: 8 }
-    args: { q: "${term} ${region.city}" }
+    for_each: phrases
+    args: { q: "${term} ${region.city}", limit: all }
     report: summary
     on: { found: results, empty: results, error: results }
 

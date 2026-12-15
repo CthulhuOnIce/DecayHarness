@@ -14,8 +14,9 @@ describe("sources from DecayShark", () => {
     const { engine } = await setup(NOOP, new MockBackend(), { fetch: web.fetchFn });
     const r = await engine.lookups.run("allmaps", { ...PALACE, radius: 50 }, null);
     expect(r.error).toBeUndefined();
-    // The world map is far too large to be about the place.
-    expect(r.items).toHaveLength(1);
+    // Every map over the place, the most detailed first: the world map comes last. max_area leaves big ones out.
+    expect(r.items).toHaveLength(2);
+    expect((await engine.lookups.run("allmaps", { ...PALACE, radius: 50, max_area: 2500 }, null)).items).toHaveLength(1);
     const m = r.items[0]!;
     expect(m).toMatchObject({ title: "Insurance maps of Gary, Lake County, Indiana. Sheet 12", date: "1925", url: "https://www.loc.gov/item/sanborn02383_005/", kind: "map", publisher: "Library of Congress" });
     // 50 m around the middle of a 4000 × 5000 image covering ±0.002°: a box around (2000, 2500).

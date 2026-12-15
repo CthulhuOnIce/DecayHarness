@@ -331,10 +331,17 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const digests = engine.researchDigests(id);
     const want = (c.req.query("subject") ?? "").toLowerCase();
     const digest = digests.find((d) => (d.subject ?? "").toLowerCase() === want) ?? digests[0]!;
-    // Each result once (a research.json from an older version could hold one twice).
+    // Each result once (a research.json from an older version could hold one twice). In a run of
+    // several subjects, the one shown's results: the rest come when it's picked.
     const seen = new Set<string>();
-    const hits = engine.research(id).filter((h) => !seen.has(h.id) && !!seen.add(h.id));
-    return c.json({ hits, digest, subjects: digests.length > 1 ? digests.map((d) => ({ id: d.subject!, name: d.subject!, flow: d.flow, summary: summaryLine(d) })) : [] });
+    const hits = engine.research(id, digests.length > 1 ? digest.subject : undefined).filter((h) => !seen.has(h.id) && !!seen.add(h.id));
+    return c.json({
+      hits,
+      digest,
+      total: engine.research(id).length,
+      again: engine.researchAgainJobs.get(id) ?? null,
+      subjects: digests.length > 1 ? digests.map((d) => ({ id: d.subject!, name: d.subject!, flow: d.flow, summary: summaryLine(d), results: d.total })) : [],
+    });
   });
   // RESEARCH.md as it is now: every subject's readback, as one page.
   api.get("/runs/:id/research.md", (c) => {
@@ -342,6 +349,15 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const run = engine.store.getRun(id);
     if (!run) return c.json({ error: "run not found" }, 404);
     return c.text(runDigestMarkdown(run.title, engine.researchDigests(id)), 200, { "content-type": "text/markdown; charset=utf-8" });
+  });
+  // Look it all up again: every subject (or, with onlyEmpty, those with no results kept), nothing saved into the article.
+  api.post("/runs/:id/research/refresh", async (c) => {
+    const b = await c.req.json<{ onlyEmpty?: boolean }>().catch(() => ({}) as { onlyEmpty?: boolean });
+    try {
+      return c.json(engine.researchAgain(c.req.param("id"), { onlyEmpty: !!b.onlyEmpty }));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
   });
   api.post("/runs/:id/research/:hit", async (c) => {
     const b = await c.req.json<{ action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }>();
@@ -687,7 +703,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
 
   api.get("/library", (c) => {
     const q = c.req.query();
-    return c.json({ hits: engine.library.search(q.q ?? "", { limit: Number(q.limit) || 50, kind: q.kind || undefined, origin: (q.origin || undefined) as SourceOrigin | undefined }), stats: engine.library.stats() });
+    return c.json({ hits: engine.library.search(q.q ?? "", { limit: Number(q.limit) || undefined, kind: q.kind || undefined, origin: (q.origin || undefined) as SourceOrigin | undefined }), stats: engine.library.stats() });
   });
   api.get("/library/:id", (c) => {
     const s = engine.library.get(c.req.param("id"));

@@ -5,7 +5,7 @@
    * variables (names, addresses, search terms…), which can be changed by hand.
    */
   import { onDestroy, onMount } from "svelte";
-  import { type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
+  import { type ResearchAgain, type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
   import { copyText } from "../lib/clipboard";
   import { ago, md } from "../lib/format";
   import { live } from "../lib/live.svelte";
@@ -17,7 +17,15 @@
   let hits = $state<ResearchHit[] | null>(null);
   let digest = $state<ResearchDigest | null>(null);
   /** In a run of several subjects: each one's line, and the one shown. */
-  let subjects = $state<{ id: string; name: string; flow?: string; summary: string }[]>([]);
+  let subjects = $state<{ id: string; name: string; flow?: string; summary: string; results?: number }[]>([]);
+  /** Every result of every subject, and Look it all up again as it goes. */
+  let total = $state(0);
+  let again = $state<ResearchAgain | null>(null);
+  /** Every result: shown 200 at a time (they're all there; a phone can't draw 5,000 at once). */
+  let showN = $state(200);
+  /** Variables whose every value is shown (scope|name). */
+  let openVals = $state(new Set<string>());
+  let poll: ReturnType<typeof setTimeout> | null = null;
   let subject = $state("");
   /** RESEARCH.md, every subject's readback as one page. */
   let page = $state<string | null>(null);
@@ -42,8 +50,12 @@
       hits = r.hits.filter((h) => !seen.has(h.id) && !!seen.add(h.id));
       digest = r.digest;
       subjects = r.subjects.map((x) => ({ ...x, id: x.id ?? x.name }));
+      total = r.total;
+      again = r.again;
       if (view === "page") page = await api.researchMarkdown(runId);
       if (!subject && r.digest.subject) subject = r.digest.subject;
+      if (poll) clearTimeout(poll);
+      poll = again?.state === "working" ? setTimeout(load, 2000) : null;
       vars = v.vars;
     } catch (err) {
       toasts.error(err);
@@ -60,7 +72,25 @@
   onDestroy(() => {
     off();
     if (timer) clearTimeout(timer);
+    if (poll) clearTimeout(poll);
   });
+
+  /** Pick a subject: its results load (a big run's aren't all sent at once). */
+  function pick(id: string) {
+    subject = id;
+    showN = 200;
+    void load();
+  }
+
+  const emptySubjects = $derived(subjects.filter((s) => s.results === 0).length);
+  async function lookAgain(onlyEmpty: boolean) {
+    const n = onlyEmpty ? emptySubjects : Math.max(1, subjects.length);
+    if (!confirm(`Look everything up again for ${n} subject${n === 1 ? "" : "s"}? Pages already fetched come from the cache; nothing is saved into the article.`)) return;
+    busy = "again";
+    const r = await attempt(() => api.researchAgain(runId, onlyEmpty));
+    busy = null;
+    if (r) await load();
+  }
 
   const sources = $derived([...new Map((hits ?? []).map((h) => [h.source, h.sourceTitle])).entries()]);
   const shown = $derived(
@@ -167,7 +197,7 @@
                   <button class="btn sm ghost danger" onclick={() => saveVar(scope, name, true)}><Icon name="trash" size={13} /> Remove</button>
                 </div>
               {:else}
-                <div class="values small">{#each values.slice(0, 30) as v, i (i)}<span class="chip-v">{v}</span>{/each}{#if values.length > 30}<span class="muted">… {values.length - 30} more</span>{/if}</div>
+                <div class="values small">{#each openVals.has(`${scope}|${name}`) ? values : values.slice(0, 30) as v, i (i)}<span class="chip-v">{v}</span>{/each}{#if values.length > 30 && !openVals.has(`${scope}|${name}`)}<button class="linklike muted" onclick={() => (openVals = new Set([...openVals, `${scope}|${name}`]))}>… {values.length - 30} more: show all</button>{/if}</div>
               {/if}
             </li>
           {/each}
@@ -181,10 +211,23 @@
     </div>
   </details>
 
-  {#if hits?.length && digest}
+  {#if again?.state === "working"}
+    <div class="card card-pad row gap again"><span class="spinner"></span><span class="grow small">Looking everything up again: {again.done} of {again.total} subjects{again.current ? ` (now ${again.current})` : ""}. Results appear as each subject finishes.</span></div>
+  {:else if again}
+    <div class="card card-pad small again" class:failed={again.state === "failed"}>{again.message}</div>
+  {/if}
+  {#if digest && (total || subjects.length) && again?.state !== "working"}
+    <div class="row wrap gap again-row">
+      <button class="btn sm" disabled={busy === "again"} onclick={() => lookAgain(false)} title="Every subject's research again, into this tab: cached pages come back at once, and nothing is saved into the article"><Icon name="repeat" size={13} /> Look it all up again</button>
+      {#if emptySubjects && emptySubjects < subjects.length}<button class="btn sm ghost" disabled={busy === "again"} onclick={() => lookAgain(true)}>Only the {emptySubjects} with no results kept</button>{/if}
+      <span class="small muted grow">{total.toLocaleString()} result{total === 1 ? "" : "s"} kept{subjects.length > 1 ? ` across ${subjects.length} subjects` : ""}.</span>
+    </div>
+  {/if}
+
+  {#if digest && (hits?.length || subjects.length > 1)}
     <div class="row wrap gap views" role="tablist">
       <button class="btn sm" class:primary={view === "first"} onclick={() => (view = "first")}>Read first</button>
-      <button class="btn sm" class:primary={view === "all"} onclick={() => (view = "all")}>Every result ({hits.length - dismissedCount})</button>
+      <button class="btn sm" class:primary={view === "all"} onclick={() => (view = "all")}>Every result ({((hits?.length ?? 0) - dismissedCount).toLocaleString()})</button>
       <button class="btn sm" class:primary={view === "page"} onclick={() => ((view = "page"), void load())} title="RESEARCH.md: every subject's readback, one after the other">Read as one page</button>
     </div>
   {/if}
@@ -198,7 +241,7 @@
   {#if view === "first" && subjects.length > 1}
     <div class="card subjects">
       {#each subjects as s, i (`${i}:${s.id}`)}
-        <button class="subj" class:on={s.id === subject} onclick={() => ((subject = s.id), void load())}>
+        <button class="subj" class:on={s.id === subject} onclick={() => pick(s.id)}>
           <b>{s.name}</b>{#if s.flow}<span class="small muted"> · {s.flow}</span>{/if}
           <span class="small muted sum">{s.summary}</span>
         </button>
@@ -293,6 +336,11 @@
     {/if}
   {:else if view === "all"}
   <div class="row wrap gap filters">
+    {#if subjects.length > 1}
+      <select value={subject} onchange={(e) => pick((e.currentTarget as HTMLSelectElement).value)} title="Whose results">
+        {#each subjects as s, i (`${i}:${s.id}`)}<option value={s.id}>{s.name}{s.results !== undefined ? ` (${s.results})` : ""}</option>{/each}
+      </select>
+    {/if}
     <input type="search" bind:value={filter} placeholder="Filter: a name, a word, a year" />
     <select bind:value={source}>
       <option value="">Every source</option>
@@ -312,10 +360,13 @@
   {:else}
     <p class="small muted">{shown.length} of {hits.length - dismissedCount} results. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
     <ul class="hits">
-      {#each shown as h, i (`${i}:${h.id}`)}
+      {#each shown.slice(0, showN) as h, i (`${i}:${h.id}`)}
         {@render hitCard(h)}
       {/each}
     </ul>
+    {#if shown.length > showN}
+      <button class="btn more" onclick={() => (showN += 200)}>Show {Math.min(200, shown.length - showN)} more ({(shown.length - showN).toLocaleString()} not shown yet)</button>
+    {/if}
   {/if}
 {/if}
 </div>
@@ -562,6 +613,21 @@
   }
   .add input.grow {
     min-width: 160px;
+  }
+  .again {
+    margin: 8px 0;
+    padding: 10px 14px;
+  }
+  .again.failed {
+    border-color: var(--red, #c33);
+  }
+  .again-row {
+    align-items: center;
+    margin: 8px 0;
+  }
+  .more {
+    width: 100%;
+    margin: 8px 0;
   }
   .subjects {
     display: flex;

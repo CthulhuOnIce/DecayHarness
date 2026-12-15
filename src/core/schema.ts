@@ -80,11 +80,11 @@ export const AgentStage = z.object({
   /** persistent: one session for the whole run. fresh: new session every visit. */
   context: z.enum(["persistent", "fresh"]).optional(),
   /** Times to nudge an agent that goes idle without calling its tool. */
-  nudges: z.number().int().min(0).max(20).default(3),
+  nudges: z.number().int().min(0).default(3),
   /** Let the agent pause and ask the human a question in the conversation (decay_ask). */
   ask_human: z.boolean().default(true),
   /** Questions allowed per visit before the agent must decide for itself. */
-  max_questions: z.number().int().min(1).max(50).default(5),
+  max_questions: z.number().int().min(1).default(5),
   /** What DecayHarness puts in each turn. */
   // "issue" is the old name of "brief".
   include: z.array(z.preprocess((v) => (v === "issue" ? "brief" : v), z.enum(INCLUDE))).default([...INCLUDE]),
@@ -93,7 +93,7 @@ export const AgentStage = z.object({
   /** Planners: the only stages it may write briefs for (default: every agent stage). */
   briefs_for: z.array(stageId).optional(),
   /** Planners: the most steps its plan may have. */
-  max_plan_steps: z.number().int().positive().max(50).optional(),
+  max_plan_steps: z.number().int().positive().optional(),
 });
 
 // --------------------------------------------------------------- filling in articles without an agent
@@ -128,13 +128,13 @@ export const LookupSave = z.object({
    */
   pick: z.enum(["best", "first", "all"]).default("best"),
   /** Metres from the subject a result with a place may be to count as it (pick: best). */
-  within: z.number().positive().max(5000).default(30),
+  within: z.number().positive().default(30),
   /** The source's own mapping: dates, names, addresses, conditions and facts it knows how to read. */
   auto: z.boolean().default(true),
   /** Add the results used to the bundle's sources, and cite them. */
   cite: z.boolean().default(true),
   /** Photographs to add to images.md (photo sources; default 3 with auto, else 0). */
-  images: z.number().int().min(0).max(20).optional(),
+  images: z.number().int().min(0).optional(),
 });
 export type LookupSave = z.infer<typeof LookupSave>;
 
@@ -224,7 +224,7 @@ export const LoopStage = z.object({
    * `items: subjects`, every subject is always taken: this is how many fix
    * items it takes on top of them.
    */
-  max_items: z.number().int().positive().max(500).default(30),
+  max_items: z.number().int().positive().optional(),
   /**
    * Where each item's instructions for each body stage come from:
    * plan: the planner wrote them per step (no extra agent);
@@ -248,13 +248,13 @@ export const LoopStage = z.object({
 
 /** Run a stage once per value of a run variable. `search_terms` is short for `{ var: search_terms }`. */
 export const ForEach = z.union([
-  z.string().regex(VAR_NAME).transform((v) => ({ var: v, as: "term", max: 25 })),
+  z.string().regex(VAR_NAME).transform((v) => ({ var: v, as: "term", max: undefined as number | undefined })),
   z.object({
     var: z.string().regex(VAR_NAME),
     /** The value's name in templates (default `term`). */
     as: z.string().regex(VAR_NAME).default("term"),
-    /** At most this many values (default 25). */
-    max: z.number().int().positive().max(200).default(25),
+    /** At most this many values (default: every one). */
+    max: z.number().int().positive().optional(),
   }),
 ]);
 export type ForEach = z.infer<typeof ForEach>;

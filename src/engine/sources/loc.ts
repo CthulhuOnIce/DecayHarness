@@ -5,7 +5,7 @@
  */
 import type { LookupItem, LookupQuery, SourceImpl } from "./types";
 import { LookupRefused } from "./types";
-import { clip, first, inYears, stripHtml, yearOf } from "./util";
+import { allPages, clip, first, inYears, stripHtml, yearOf } from "./util";
 import { yourMaps } from "./mymaps";
 
 const STATES: Record<string, string> = {
@@ -55,11 +55,17 @@ export const sanborn: SourceImpl = async (q, ctx) => {
     if (mine.items.length) return { query: "your Sanborn books at the place", items: mine.items, notes: mine.notes };
     throw new LookupRefused("needs a town: give `city` (and `state`), an address with its town, or set where the subjects are in Settings › Sources");
   }
-  const p = new URLSearchParams({ q: city, fo: "json", c: "100", at: "results,pagination" });
+  const p = new URLSearchParams({ q: city, fo: "json", at: "results,pagination" });
   if (state) p.set("fa", `location_state:${state}`);
-  const d = await ctx.json<{ results?: Record<string, any>[] }>(`${LOC}/collections/sanborn-maps/?${p}`, { timeoutMs: 60_000 });
+  // Every atlas of the town, however many pages the search runs to.
+  const found = await allPages(Infinity, 100, async (page, size) => {
+    p.set("c", String(size));
+    p.set("sp", String(page + 1));
+    const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { next?: string | null } }>(`${LOC}/collections/sanborn-maps/?${p}`, { timeoutMs: 60_000 });
+    return { items: d.results ?? [], more: !!d.pagination?.next };
+  }, ctx);
   const want = city.toLowerCase();
-  const atlases = (d.results ?? [])
+  const atlases = found.items
     .filter((r) => [r.location_city].flat().some((c: unknown) => String(c).toLowerCase() === want) || String(r.title ?? "").toLowerCase().includes(`from ${want},`))
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const sheet = Number(q.args.sheet) || undefined;
@@ -144,7 +150,7 @@ export const loc: SourceImpl = async (q, ctx) => {
   const t = q.q?.trim();
   if (!t) throw new LookupRefused("needs words to search for: give q");
   const format = (q.args.format ?? "").toLowerCase();
-  const p = new URLSearchParams({ q: t, fo: "json", c: String(Math.min(50, q.limit)), at: "results,pagination" });
+  const p = new URLSearchParams({ q: t, fo: "json", at: "results,pagination" });
   const facets: string[] = [];
   if (FORMATS[format]) facets.push(FORMATS[format]!);
   const state = stateName(q.args.state);
@@ -153,21 +159,28 @@ export const loc: SourceImpl = async (q, ctx) => {
   if (q.from || q.to) p.set("dates", `${q.from ?? 1500}/${q.to ?? 2100}`);
   // HABS/HAER/HALS has its own collection.
   const base = /^habs|haer|hals$/.test(format) ? `${LOC}/collections/historic-american-buildings-landscapes-and-engineering-records/` : `${LOC}/search/`;
-  const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { of?: number } }>(`${base}?${p}`, { timeoutMs: 60_000 });
-  const items: LookupItem[] = (d.results ?? [])
+  let of = 0;
+  const all = await allPages(q.limit, 100, async (page, size) => {
+    p.set("c", String(size));
+    p.set("sp", String(page + 1));
+    const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { of?: number; next?: string | null } }>(`${base}?${p}`, { timeoutMs: 60_000 });
+    of = d.pagination?.of ?? of;
+    return { items: d.results ?? [], more: !!d.pagination?.next };
+  }, ctx);
+  const items: LookupItem[] = all.items
     .filter((r) => !/newspaper/i.test(String([r.original_format].flat()[0] ?? "")) || format === "newspaper")
     .map((r) => {
       const fmt = String([r.original_format].flat()[0] ?? "");
       return {
-        title: clip(stripHtml(r.title), 200),
+        title: stripHtml(r.title),
         date: first(r.date) ?? (yearOf(r.dates?.[0]) ? String(yearOf(r.dates?.[0])) : undefined),
         url: String(r.url ?? r.id ?? "").replace(/^http:/, "https:") || undefined,
         image: first(r.image_url)?.replace(/#.*$/, ""),
         kind: KIND.find(([re]) => re.test(fmt))?.[1] ?? "archive",
         publisher: first(r.partof) ? `Library of Congress: ${first(r.partof)}` : "Library of Congress",
         author: first(r.contributor),
-        text: clip(stripHtml(first(r.description)), 500) || undefined,
+        text: stripHtml(first(r.description)) || undefined,
       };
     });
-  return { query: `Library of Congress items matching "${t}"${format ? ` (${format})` : ""}`, items, notes: d.pagination?.of ? [`${d.pagination.of} items match in all.`] : [] };
+  return { query: `Library of Congress items matching "${t}"${format ? ` (${format})` : ""}`, items, notes: of ? [`${of} items match in all.`] : [] };
 };

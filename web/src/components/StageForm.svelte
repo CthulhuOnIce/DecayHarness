@@ -704,7 +704,7 @@
     {/if}
     <label class="field narrow-field">
       Max items <span class="hint">{r.items === "subjects" ? "fix items, on top of every subject" : "fix items included"}</span>
-      <input type="number" min="1" max="500" value={r.max_items ?? ""} placeholder="30" onchange={(e) => onfield("max_items", num(e.currentTarget.value))} />
+      <input type="number" min="1" value={r.max_items ?? ""} placeholder="No limit" onchange={(e) => onfield("max_items", num(e.currentTarget.value))} />
     </label>
   {:else if stage.type === "gate"}
     <label class="field">

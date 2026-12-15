@@ -48,6 +48,14 @@ export interface LibrarySource {
   uses: number;
 }
 /** A lookup's result kept for a run (the Research tab). */
+export interface ResearchAgain {
+  state: "working" | "done" | "failed";
+  done: number;
+  total: number;
+  current: string;
+  message: string;
+}
+
 export interface ResearchHit {
   id: string;
   stages: { id: string; title: string }[];
@@ -344,7 +352,15 @@ export const api = {
   },
   clearCache: (b: { kind?: string; olderThanHours?: number; url?: string; expired?: boolean }) => call<{ removed: number }>("/cache/clear", { method: "POST", json: b }),
   research: (id: string, subject?: string) =>
-    call<{ hits: ResearchHit[]; digest: ResearchDigest; subjects: { id: string; name: string; flow?: string; summary: string }[] }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+    call<{
+      hits: ResearchHit[];
+      digest: ResearchDigest;
+      total: number;
+      again: ResearchAgain | null;
+      subjects: { id: string; name: string; flow?: string; summary: string; results?: number }[];
+    }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+  /** Look it all up again: every subject's research anew (or only those with nothing kept), saving nothing into the article. */
+  researchAgain: (id: string, onlyEmpty = false) => call<{ subjects: number }>(`/runs/${id}/research/refresh`, { method: "POST", json: { onlyEmpty } }),
   researchMarkdown: async (id: string): Promise<string> => {
     const r = await fetch(`/api/runs/${id}/research.md`);
     if (r.status === 401) auth.needed = true;

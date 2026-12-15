@@ -265,7 +265,7 @@ function uncappedCycles(p: Pipeline): string[][] {
         comp.push(w);
       } while (w !== v);
       const loop = comp.length > 1 || succ(v).includes(v);
-      // A loop stage bounds its own cycle: it runs out of items (max_items at most).
+      // A loop stage bounds its own cycle: it runs out of items.
       // A person answering each round (a gate or an ask) is what stops it, as much as a visit cap.
     const bounded = comp.some((c) => (p.stages[c] as { max_visits?: number }).max_visits !== undefined || ["loop", "gate", "ask"].includes(p.stages[c]!.type));
       if (loop && !bounded) out.push(comp.reverse());
