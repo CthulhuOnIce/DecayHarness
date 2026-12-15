@@ -339,6 +339,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
       digest,
       total: engine.research(id).length,
       again: engine.researchAgainJobs.get(id) ?? null,
+      background: engine.background.forRun(id),
       subjects: digests.length > 1 ? digests.map((d) => ({ id: d.subject!, name: d.subject!, flow: d.flow, summary: summaryLine(d), results: d.total })) : [],
     });
   });

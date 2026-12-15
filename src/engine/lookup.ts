@@ -69,7 +69,7 @@ export class Lookups {
    * limit and the source's own); what they leave out comes from the run's
    * subject and place.
    */
-  async run(sourceId: string, args: Record<string, unknown>, run: Run | null, opts: { subject?: Subject; subjectIndex?: number } = {}): Promise<LookupOutcome> {
+  async run(sourceId: string, args: Record<string, unknown>, run: Run | null, opts: { subject?: Subject; subjectIndex?: number; patient?: boolean } = {}): Promise<LookupOutcome> {
     const started = Date.now();
     sourceId = resolveSource(sourceId) ?? sourceId;
     const info = sourceInfo(sourceId);
@@ -92,7 +92,7 @@ export class Lookups {
     }
     try {
       const extra: string[] = [];
-      const res = await SOURCE_IMPLS[sourceId]!(q, { ...this.context(), note: (t) => extra.push(t) });
+      const res = await SOURCE_IMPLS[sourceId]!(q, { ...this.context(), note: (t) => extra.push(t), ...(opts.patient ? { patient: true } : {}) });
       const items: FormattedItem[] = res.items;
       if (info.citable !== false)
         for (const it of items) {
@@ -118,7 +118,7 @@ export class Lookups {
     const get: LookupContext["get"] = async (url, o = {}) => {
       const cacheUrl = o.secret ? url.split(encodeURIComponent(o.secret)).join("KEY").split(o.secret).join("KEY") : undefined;
       const r = await this.deps.cache.get(url, "web", { timeoutMs: o.timeoutMs ?? 30_000, cacheUrl, headers: o.headers });
-      return { status: r.status, body: r.body, fromCache: r.fromCache };
+      return { status: r.status, body: r.body, fromCache: r.fromCache, ...(r.retryAfter ? { retryAfter: r.retryAfter } : {}) };
     };
     return {
       get,
@@ -137,8 +137,9 @@ export class Lookups {
             const j = JSON.parse(r.body);
             msg = String(j?.error?.message ?? j?.error_message ?? j?.message ?? msg);
           } catch {}
-          if (r.status === 429) throw new Error(`${host} is rate-limiting requests from this network (HTTP 429); try again later`);
-          if (r.status >= 500) throw new Error(`${host} is having trouble (HTTP ${r.status}); try again later`);
+          const wait = r.retryAfter ? ` (retry after ${r.retryAfter} s)` : "";
+          if (r.status === 429) throw new Error(`${host} is rate-limiting requests from this network (HTTP 429); try again later${wait}`);
+          if (r.status >= 500) throw new Error(`${host} is having trouble (HTTP ${r.status}); try again later${wait}`);
           throw new Error(`${host} answered HTTP ${r.status}${msg ? `: ${msg}` : ""}`);
         }
         try {

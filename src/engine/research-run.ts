@@ -134,14 +134,14 @@ export function rangeSummary(houses: string[]): string {
 
 /** One line of the checklist. */
 export interface CheckLine {
-  /** done: it found something; none: it looked and found nothing; failed: it couldn't look (and why). */
-  status: "done" | "none" | "failed";
+  /** done: it found something; none: it looked and found nothing; failed: it couldn't look (and why); pending: still searching in the background. */
+  status: "done" | "none" | "failed" | "pending";
   label: string;
   text: string;
 }
 
 export function checklist(name: string, flow: Flow, lines: CheckLine[], total: number): string {
-  const mark = (s: CheckLine["status"]) => (s === "done" ? "✓" : s === "failed" ? "✗" : "–");
+  const mark = (s: CheckLine["status"]) => (s === "done" ? "✓" : s === "failed" ? "✗" : s === "pending" ? "…" : "–");
   return [`**${name}** · ${flowLabel(flow)} · ${total} result${total === 1 ? "" : "s"}`, "", ...lines.map((l) => `- ${mark(l.status)} **${l.label}**: ${l.text}`)].join("\n");
 }
 

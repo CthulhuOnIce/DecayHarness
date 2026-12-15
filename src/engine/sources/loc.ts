@@ -48,8 +48,10 @@ interface LocFile {
 }
 
 export const sanborn: SourceImpl = async (q, ctx) => {
-  // Your own Sanborn books (Workbench exports) that show the place, cropped there.
-  const mine = await yourMaps(q, "sanborn", Number(q.args.pad) || 80);
+  // Your own Sanborn books (Workbench exports) that show the place, cropped there. `mine: only` for just
+  // those (they're local: at once), `mine: skip` for just the Library of Congress's atlases.
+  const mine = q.args.mine === "skip" ? { items: [], notes: [] } : await yourMaps(q, "sanborn", Number(q.args.pad) || 80);
+  if (q.args.mine === "only") return { query: "your Sanborn books at the place", items: mine.items, notes: mine.notes };
   const { city, state } = townOf(q);
   if (!city) {
     if (mine.items.length) return { query: "your Sanborn books at the place", items: mine.items, notes: mine.notes };

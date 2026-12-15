@@ -90,7 +90,7 @@ export async function arcgisQuery(
     if (offset) p.set("resultOffset", String(offset));
     let d: { features?: any[]; exceededTransferLimit?: boolean; error?: { message?: string } };
     try {
-      d = await retrying(() => ctx.json(`${layer}/query?${p}`));
+      d = await retrying(() => ctx.json(`${layer}/query?${p}`), false, delaysFor(ctx));
     } catch (err) {
       if (!offset) throw err;
       ctx.note?.(stoppedNote(fetched, out.length, err));
@@ -113,8 +113,9 @@ export async function allPages<T>(
   limit: number,
   size: number,
   fetch: (page: number, size: number) => Promise<{ items: T[]; more: boolean; total?: number }>,
-  ctx?: Pick<LookupContext, "note">,
+  ctx?: Pick<LookupContext, "note" | "patient">,
 ): Promise<{ items: T[]; pages: number; stopped?: string }> {
+  const delays = delaysFor(ctx);
   const n = Math.max(1, Math.min(size, limit));
   /** What came, by the offset of its first result. */
   const got = new Map<number, T[]>();
@@ -124,7 +125,7 @@ export async function allPages<T>(
   const count = () => [...got.values()].reduce((k, v) => k + v.length, 0);
 
   // The first page: a failure here is the lookup failing.
-  const first = await retrying(() => fetch(0, n));
+  const first = await retrying(() => fetch(0, n), false, delays);
   pages++;
   got.set(0, first.items);
   let total = first.total;
@@ -136,7 +137,7 @@ export async function allPages<T>(
     const todo = Array.from({ length: Math.max(0, last - 1) }, (_, i) => i + 1);
     await pool(todo, PAGE_CONCURRENCY, async (page) => {
       try {
-        const r = await retrying(() => fetch(page, n), true);
+        const r = await retrying(() => fetch(page, n), true, delays);
         pages++;
         got.set(page * n, r.items);
       } catch (err) {
@@ -150,7 +151,7 @@ export async function allPages<T>(
     for (let page = 1; more && count() < limit; page++) {
       try {
         // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves later).
-        const r = await retrying(() => fetch(page, n), true);
+        const r = await retrying(() => fetch(page, n), true, delays);
         pages++;
         failedInARow = 0;
         got.set(page * n, r.items);
@@ -189,11 +190,13 @@ export async function allPages<T>(
       }
     });
   };
-  for (const offset of failed.sort((x, y) => x - y)) await split(offset, n);
+  // Only when nothing is waiting on it: otherwise the failed pages are named in the note.
+  if (ctx?.patient) for (const offset of failed.sort((x, y) => x - y)) await split(offset, n);
+  else for (const offset of failed) for (let o = offset; o < offset + n && (total === undefined || o < total); o++) lost.push(o);
 
   const items = [...got.entries()].sort((x, y) => x[0] - y[0]).flatMap(([, v]) => v).slice(0, limit);
   if (!lost.length) return { items, pages };
-  const stopped = `Got ${items.length}${total !== undefined ? ` of ${total}` : ""} results: ${lost.length} result${lost.length === 1 ? "" : "s"} (number${lost.length === 1 ? "" : "s"} ${lost.slice(0, 20).map((o) => o + 1).join(", ")}${lost.length > 20 ? ", …" : ""} in the source's order) couldn't be fetched, even one at a time (${(lastErr as Error)?.message?.slice(0, 120)}). Run the lookup again to try them; what was fetched comes from the cache.`;
+  const stopped = `Got ${items.length}${total !== undefined ? ` of ${total}` : ""} results: ${lost.length} result${lost.length === 1 ? "" : "s"} (number${lost.length === 1 ? "" : "s"} ${lost.slice(0, 20).map((o) => o + 1).join(", ")}${lost.length > 20 ? ", …" : ""} in the source's order) couldn't be fetched${ctx?.patient ? ", even one at a time" : ""} (${(lastErr as Error)?.message?.slice(0, 120)}). Run the lookup again to try them; what was fetched comes from the cache.`;
   ctx?.note?.(stopped);
   return { items, pages, stopped };
 }
@@ -209,8 +212,11 @@ export async function pool<T>(items: T[], k: number, fn: (x: T) => Promise<void>
   }));
 }
 
-/** How long to wait before each retry of a page that failed (ms). */
+/** How long to wait before each retry of a page that failed (ms), when nothing is waiting on it. */
 export const pageRetryDelays: number[] = [3_000, 10_000, 30_000, 60_000];
+/** The same while a run waits on the lookup: one quick retry. */
+export const quickRetryDelays: number[] = [5_000];
+const delaysFor = (ctx?: Pick<LookupContext, "patient">) => (ctx?.patient ? pageRetryDelays : quickRetryDelays);
 
 /** A page, tried again while the service is busy (the Library of Congress often answers 503). */
 async function retrying<T>(fn: () => Promise<T>, notFoundToo = false, delays: number[] = pageRetryDelays): Promise<T> {
@@ -222,7 +228,9 @@ async function retrying<T>(fn: () => Promise<T>, notFoundToo = false, delays: nu
       const msg = (err as Error).message;
       const transient = /HTTP (429|5\d\d)|timed out|timeout|ECONNRESET|socket|fetch failed/i.test(msg) || (notFoundToo && /HTTP 404/.test(msg));
       if (wait === undefined || !transient) throw err;
-      await Bun.sleep(wait);
+      // The service said how long to wait (Retry-After): that, up to two minutes.
+      const asked = Number(/retry after (\d+) s/i.exec(msg)?.[1]);
+      await Bun.sleep(asked > 0 ? Math.max(wait, Math.min(asked * 1000, 120_000)) : wait);
     }
   }
 }
@@ -243,7 +251,7 @@ export async function wikiPages(ctx: LookupContext, url: string, want: number, h
     const extra: string = Object.entries(cont).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
     let d: { query?: { pages?: Record<string, any> }; continue?: Record<string, string> };
     try {
-      d = await retrying(() => ctx.json(url + extra, { headers }));
+      d = await retrying(() => ctx.json(url + extra, { headers }), false, delaysFor(ctx));
     } catch (err) {
       if (!pages.size) throw err;
       ctx.note?.(stoppedNote(requests, pages.size, err));

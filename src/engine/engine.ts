@@ -19,6 +19,7 @@ import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
 import { applyFilters, cleanSubjectName, guessShape, houseNumbers, parseAddress, unique } from "../core/names";
 import { type CheckLine, type Flow, addressForms, checklist, few, ownNames, rangeSummary, researchFlow, searchNames, searchPhrases, whyFailed } from "./research-run";
 import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
+import { BackgroundQueue } from "./background";
 import { addImages, allItemVars, atAddress, atPoint, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
 import { type CheckReport, type CheckRules, type SiteLink, checkBundle, formatReport, siteLinkTargets } from "../core/checks";
@@ -248,6 +249,8 @@ export class Engine {
   readonly maps: MapLibrary;
   /** Maps being added (a book's scans take a while): progress, or what went wrong. */
   /** Look it all up again, per run: how far it is. */
+  /** Library of Congress searches, in the background: a run doesn't wait on them. */
+  readonly background: BackgroundQueue;
   readonly researchAgainJobs = new Map<string, { state: "working" | "done" | "failed"; done: number; total: number; current: string; message: string }>();
   readonly mapImports = new Map<string, { id: string; name: string; title: string; state: "working" | "done" | "failed"; message: string; mapId?: string; skipped?: { name: string; why: string }[] }>();
   /** The sources DecayHarness looks things up in (aerial photos, records, newspapers…). */
@@ -271,6 +274,7 @@ export class Engine {
     this.library = new Library(this.store.db);
     this.corpus = new Corpus(this.store.db, join(this.opts.dataDir, "corpus"));
     useCorpus(this.corpus);
+    this.background = new BackgroundQueue((runId) => this.bus.emit({ type: "research", runId }));
     this.archive = new ArchiveImports(join(this.opts.dataDir, "corpus"), () => this.corpus.sync(), ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.maps = new MapLibrary(join(this.opts.dataDir, "maps"));
     useMaps(this.maps);
@@ -2389,7 +2393,7 @@ export class Engine {
     const sourceTitle = (id: string) => (id === "corpus" ? "Your directories" : (sourceInfo(id)?.title ?? id));
 
     /** One source, once or once per term; its results recorded in the Research tab. */
-    const search = async (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>) => {
+    const search = async (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>, bg: { progress?: () => void } = {}) => {
       const merged = new Map<string, { item: FormattedItem; terms: string[]; score?: number }>();
       let errors = 0;
       let refused = "";
@@ -2399,7 +2403,9 @@ export class Engine {
         // The source's first page of results, most relevant first (a stage's own limit when it gives one).
         const a = args(term);
         this.emitActivity(run.id, stageId, null, "prompt", `${subject.name} · ${label}${terms.length > 1 ? ` (${n + 1} of ${terms.length})` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(a)} in ${source}`);
-        const res = await this.lookups.run(source, a, run, { subject, subjectIndex: index });
+        // In the background nothing waits on it: a failing page is retried at length.
+        const res = await this.lookups.run(source, a, run, { subject, subjectIndex: index, ...(bg.progress ? { patient: true } : {}) });
+        bg.progress?.();
         sTitle = res.title || sTitle;
         if (res.refused) {
           refused = res.error ?? "it couldn't be searched";
@@ -2443,6 +2449,25 @@ export class Engine {
       } catch (err) {
         return { used, note: `couldn't save: ${(err as Error).message}` };
       }
+    };
+    /**
+     * A Library of Congress search, queued in the background (it takes 30 seconds or more a search, and
+     * often asks to be left alone for a minute): its results go into the Research tab when it's done,
+     * with a line in the conversation.
+     */
+    const later = (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>) => {
+      this.background.add(run.id, `${label} for ${subject.name}`, terms.length, async (progress) => {
+        const r = await search(label, source, terms, args, { progress });
+        const naming = this.research(run.id).filter((h) => h.source === source && (h.subject ?? undefined) === who && h.relevanceBy && h.relevanceBy !== "partial").length;
+        this.writeDigest(run.id);
+        this.log(run.id, {
+          kind: "system",
+          body: r.failed
+            ? `${label} for ${subject.name} (in the background): couldn't be searched (${r.why}).`
+            : `${label} for ${subject.name} (in the background): ${r.items.length ? `${r.items.length} result${r.items.length === 1 ? "" : "s"}${naming ? ` (${naming} name it or its address)` : ""}, in the Research tab` : "nothing found"}${r.errors && !r.failed ? `; ${r.errors} of ${terms.length} searches failed (${r.why})` : ""}.`,
+        });
+      });
+      return `${label} searching in the background${terms.length > 1 ? ` (${terms.length} searches)` : ""}`;
     };
     const line = (label: string, r: { items: FormattedItem[]; failed: boolean; why: string }, text: string, none = "nothing found") =>
       lines.push(r.failed ? { status: "failed", label, text: r.why } : r.items.length ? { status: "done", label, text } : { status: "none", label, text: none });
@@ -2567,15 +2592,13 @@ export class Engine {
     const phrases = searchPhrases(flow, own, names, places, short, city).slice(0, 12);
     if (phrases.length && !skip.has("newspapers")) {
       const parts: string[] = [];
-      // The two papers' sites at once.
-      const rs = await Promise.all([
-        search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q })),
-        search("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })),
-      ]);
-      for (const r of rs) parts.push(r.failed ? `${r.title} ✗ ${r.why}` : `${r.title} ${r.items.length}`);
-      const n = rs.reduce((k, r) => k + r.items.length, 0);
-      const naming = this.research(run.id).filter((h) => (h.source === "hoosier_chronicles" || h.source === "loc_newspapers") && (h.subject ?? undefined) === who && (h.relevanceBy === "name" || h.relevanceBy === "both" || h.relevanceBy === "address")).length;
-      lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Newspapers", text: parts.join(" · ") } : { status: n ? "done" : "none", label: "Newspapers", text: `${n ? `${n} (${naming} name it or its address)` : "nothing found"} · ${parts.join(" · ")}` });
+      const r = await search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q }));
+      parts.push(r.failed ? `${r.title} ✗ ${r.why}` : `${r.title} ${r.items.length}`);
+      // Chronicling America (the Library of Congress) in the background: the run carries on.
+      parts.push(later("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })));
+      const n = r.items.length;
+      const naming = this.research(run.id).filter((h) => h.source === "hoosier_chronicles" && (h.subject ?? undefined) === who && (h.relevanceBy === "name" || h.relevanceBy === "both" || h.relevanceBy === "address")).length;
+      lines.push({ status: n ? "done" : "pending", label: "Newspapers", text: `${n ? `${n} so far (${naming} name it or its address)` : "nothing yet"} · ${parts.join(" · ")}` });
     }
     if (phrases.length && !skip.has("archives")) {
       const r = await search("Internet Archive", "internet_archive", phrases.slice(0, 8), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
@@ -2592,7 +2615,9 @@ export class Engine {
         ["allmaps", "Historic maps"],
         ["openhistoricalmap", "OpenHistoricalMap"],
       ] as const) {
-        const r = await search(label, source, [undefined], () => ({}));
+        // The Library of Congress's atlases in the background; your own Sanborn books at once.
+        if (source === "sanborn") parts.push(later(label, source, [undefined], () => ({ mine: "skip" })));
+        const r = await search(label, source, [undefined], () => (source === "sanborn" ? { mine: "only" } : {}));
         rs.push(r);
         // Your own maps first, by name; then the others by source, historic maps by scale.
         const yours = r.items.filter((it) => it.data?.yours);
@@ -2605,7 +2630,7 @@ export class Engine {
       }
       if (mine.length) parts.unshift(`**your maps ${mine.length}** (${few(mine.map((it) => it.title), 4)})`);
       const n = rs.reduce((k, r) => k + r.items.length, 0);
-      if (!noPlace) lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Maps", text: rs[0]!.why } : { status: n ? "done" : "none", label: "Maps", text: n ? parts.join(" · ") : "none of the place" });
+      if (!noPlace) lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Maps", text: rs[0]!.why } : { status: n ? "done" : "pending", label: "Maps", text: n ? parts.join(" · ") : `none of the place yet · ${parts.join(" · ")}` });
     }
     if (place && !noPlace && !skip.has("aerials")) {
       const rs = [await search("Aerial photos (IndianaMap)", "indiana_aerials", [undefined], () => ({})), await search("Aerial photos (NAIP)", "naip", [undefined], () => ({}))];

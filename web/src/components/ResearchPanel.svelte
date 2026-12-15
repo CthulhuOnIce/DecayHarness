@@ -5,7 +5,7 @@
    * variables (names, addresses, search terms…), which can be changed by hand.
    */
   import { onDestroy, onMount } from "svelte";
-  import { type ResearchAgain, type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
+  import { type BackgroundJob, type ResearchAgain, type ResearchDigest, type ResearchHit, type RunVars, type TimelineRow, api } from "../lib/api";
   import { copyText } from "../lib/clipboard";
   import { ago, md } from "../lib/format";
   import { live } from "../lib/live.svelte";
@@ -22,6 +22,8 @@
   /** Every result of every subject, and Look it all up again as it goes. */
   let total = $state(0);
   let again = $state<ResearchAgain | null>(null);
+  /** Library of Congress searches still going on in the background. */
+  let background = $state<BackgroundJob[]>([]);
   /** Every result: shown 200 at a time (they're all there; a phone can't draw 5,000 at once). */
   let showN = $state(200);
   /** The larger historic maps (county, state, world), folded by scale: how many of each are shown once opened. */
@@ -55,10 +57,11 @@
       subjects = r.subjects.map((x) => ({ ...x, id: x.id ?? x.name }));
       total = r.total;
       again = r.again;
+      background = r.background ?? [];
       if (view === "page") page = await api.researchMarkdown(runId);
       if (!subject && r.digest.subject) subject = r.digest.subject;
       if (poll) clearTimeout(poll);
-      poll = again?.state === "working" ? setTimeout(load, 2000) : null;
+      poll = again?.state === "working" || background.length ? setTimeout(load, 3000) : null;
       vars = v.vars;
     } catch (err) {
       toasts.error(err);
@@ -246,6 +249,16 @@
     </div>
   </details>
 
+  {#if background.length}
+    {@const now = background.find((b) => b.state === "working") ?? background[0]!}
+    <div class="card card-pad row gap again">
+      <span class="spinner"></span>
+      <span class="grow small"
+        >Searching the Library of Congress in the background: {now.label}{now.total > 1 ? `, ${now.done} of ${now.total}` : ""}{background.length > 1 ? ` · ${background.length - 1} more queued` : ""}. Its results appear here when each
+        search is done; the run doesn't wait for them.</span
+      >
+    </div>
+  {/if}
   {#if again?.state === "working"}
     <div class="card card-pad row gap again"><span class="spinner"></span><span class="grow small">Looking everything up again: {again.done} of {again.total} subjects{again.current ? ` (now ${again.current})` : ""}. Results appear as each subject finishes.</span></div>
   {:else if again}

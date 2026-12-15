@@ -122,7 +122,7 @@ test("Look it all up again brings back a run's lost results without touching the
   expect(engine.store.getRun(run.id)!.status).toBe("waiting");
 });
 
-test("a page that fails is tried again, then fetched in smaller pages; nothing before or after it is lost", async () => {
+test("in the background, a page that fails is tried again, then fetched in smaller pages; nothing before or after it is lost", async () => {
   const { pageRetryDelays } = await import("../src/engine/sources/util");
   const saved = pageRetryDelays.splice(0, pageRetryDelays.length, 1, 1);
   const range = (page: number, size: number, total: number) => Array.from({ length: size }, (_, i) => page * size + i).filter((x) => x < total);
@@ -132,7 +132,7 @@ test("a page that fails is tried again, then fetched in smaller pages; nothing b
     const flaky = await allPages(Infinity, 2, async (page, size) => {
       if (page === 1 && tries++ < 2) throw new Error("www.loc.gov is having trouble (HTTP 503); try again later");
       return { items: range(page, size, 6), more: page < 2 };
-    });
+    }, { patient: true });
     expect(flaky.items).toEqual([0, 1, 2, 3, 4, 5]);
 
     // The Library of Congress: pages of 10 holding results 10–19 fail every time; pages of 2 don't.
@@ -141,7 +141,7 @@ test("a page that fails is tried again, then fetched in smaller pages; nothing b
       asked.push(`${page}x${size}`);
       if (size === 10 && page === 1) throw new Error("www.loc.gov answered HTTP 404: {}");
       return { items: range(page, size, 35), more: (page + 1) * size < 35, total: 35 };
-    });
+    }, { patient: true });
     expect(loc.items).toEqual(Array.from({ length: 35 }, (_, i) => i));
     // No page past the count.
     expect(asked).not.toContain("4x10");
@@ -155,7 +155,7 @@ test("a page that fails is tried again, then fetched in smaller pages; nothing b
         if (page * size <= 13 && 13 < (page + 1) * size) throw new Error("www.loc.gov answered HTTP 404: {}");
         return { items: range(page, size, 30), more: (page + 1) * size < 30, total: 30 };
       },
-      { note: (t) => notes.push(t) },
+      { note: (t) => notes.push(t), patient: true },
     );
     expect(bad.items).toEqual(Array.from({ length: 30 }, (_, i) => i).filter((x) => x !== 13));
     expect(notes[0]).toMatch(/^Got 29 of 30 results: 1 result \(number 14 in the source's order\) couldn't be fetched/);
@@ -169,11 +169,36 @@ test("a page that fails is tried again, then fetched in smaller pages; nothing b
         if (page * size >= 4) throw new Error("www.loc.gov is having trouble (HTTP 503); try again later");
         return { items: range(page, size, 100), more: true };
       },
-      { note: (t) => broken.push(t) },
+      { note: (t) => broken.push(t), patient: true },
     );
     expect(tail.items).toEqual([0, 1, 2, 3]);
     expect(broken[0]).toMatch(/^Got 4 results: 2 results \(numbers 5, 6/);
   } finally {
     pageRetryDelays.splice(0, pageRetryDelays.length, ...saved);
+  }
+});
+
+test("while a run waits, a page that fails gets one quick retry, then the lookup says which results are missing", async () => {
+  const { quickRetryDelays } = await import("../src/engine/sources/util");
+  const saved = quickRetryDelays.splice(0, quickRetryDelays.length, 1);
+  try {
+    let calls = 0;
+    const notes: string[] = [];
+    const r = await allPages(
+      Infinity,
+      10,
+      async (page, size) => {
+        calls++;
+        if (page === 1) throw new Error("www.loc.gov is having trouble (HTTP 520); try again later (retry after 0 s)");
+        return { items: Array.from({ length: size }, (_, i) => page * size + i).filter((x) => x < 30), more: true, total: 30 };
+      },
+      { note: (t) => notes.push(t) },
+    );
+    expect(r.items).toEqual([...Array.from({ length: 10 }, (_, i) => i), ...Array.from({ length: 10 }, (_, i) => 20 + i)]);
+    // Page 1 twice (once retried), pages 0 and 2 once: no splitting into smaller pages.
+    expect(calls).toBe(4);
+    expect(notes[0]).toMatch(/^Got 20 of 30 results: 10 results \(numbers 11, 12/);
+  } finally {
+    quickRetryDelays.splice(0, quickRetryDelays.length, ...saved);
   }
 });

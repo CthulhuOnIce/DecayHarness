@@ -52,6 +52,8 @@ export interface HttpResult {
   status: number;
   body: string;
   fromCache: boolean;
+  /** Seconds the service asked to wait before trying again (Retry-After). */
+  retryAfter?: number;
 }
 
 export interface LookupContext {
@@ -65,6 +67,11 @@ export interface LookupContext {
   key(name: SourceKey): string | undefined;
   /** Add a note to the lookup's outcome (e.g. a page of results that couldn't be fetched). */
   note?(text: string): void;
+  /**
+   * Nothing is waiting on it (a search in the background): a page that fails is retried at length and
+   * fetched in smaller pieces. Otherwise one quick retry, then the lookup says what failed.
+   */
+  patient?: boolean;
 }
 
 export interface RequestOpts {

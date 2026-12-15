@@ -48,6 +48,14 @@ export interface LibrarySource {
   uses: number;
 }
 /** A lookup's result kept for a run (the Research tab). */
+/** A Library of Congress search running (or queued) in the background. */
+export interface BackgroundJob {
+  id: string;
+  label: string;
+  total: number;
+  done: number;
+  state: "queued" | "working";
+}
 export interface ResearchAgain {
   state: "working" | "done" | "failed";
   done: number;
@@ -356,6 +364,7 @@ export const api = {
       digest: ResearchDigest;
       total: number;
       again: ResearchAgain | null;
+      background?: BackgroundJob[];
       subjects: { id: string; name: string; flow?: string; summary: string; results?: number }[];
     }>(`/runs/${id}/research${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
   /** Look it all up again: every subject's research anew (or only those with nothing kept), saving nothing into the article. */

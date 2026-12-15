@@ -898,6 +898,20 @@ dropped the oldest, so a group's first subjects could show nothing). Pages
 already fetched come from the cache. It works while the run waits for you,
 or once it has stopped; not while a stage is running.
 
+**The Library of Congress in the background.** Chronicling America and the
+Library of Congress's Sanborn atlases take 30 seconds or more a search, and
+the site often asks to be left alone for a minute. The research step doesn't
+wait for them: they go into a queue that runs one search at a time for the
+whole server, and the run carries on to the next subject and its gate. A bar
+at the top of the Research tab says what it's searching ("Chronicling America
+for Palace Theater, 3 of 12"), each finished search adds its results to the
+tab, and the conversation gets one line ("Chronicling America for Palace
+Theater (in the background): 14 results, in the Research tab"). Your own
+Sanborn books still come at once. Searching in the background, a page that
+fails is retried at length (waiting as long as the site asks); any other
+lookup gets one quick retry, then says which results are missing. A restart
+drops what's still queued; *Look it all up again* searches it again.
+
 In a pipeline with no agent stages the conversation stays short: no line for
 the route out of a step with no agent, none for a fill that changed nothing,
 one checklist per subject from a research step, and one line from a lookup ("4 results for 6 values of `search_terms`… The results are in

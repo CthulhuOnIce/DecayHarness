@@ -21,6 +21,8 @@ export interface CachedResponse {
   body: string;
   fromCache: boolean;
   fetched: number;
+  /** Seconds the service asked to wait before trying again (Retry-After), on an error. */
+  retryAfter?: number;
 }
 
 export interface CacheStats {
@@ -72,7 +74,8 @@ export class HttpCache {
     }
     const res = await this.http()(url, { signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000), headers: { "user-agent": "DecayHarness (research agent; read-only)", ...opts.headers } });
     const body = await res.text();
-    const out: CachedResponse = { url: shown, status: res.status, contentType: res.headers.get("content-type"), body, fromCache: false, fetched: Date.now() };
+    const ra = Number(res.headers.get("retry-after"));
+    const out: CachedResponse = { url: shown, status: res.status, contentType: res.headers.get("content-type"), body, fromCache: false, fetched: Date.now(), ...(!res.ok && ra > 0 ? { retryAfter: ra } : {}) };
     if (res.ok && ttl > 0 && body.length <= MAX_BODY) {
       this.db
         .query(
