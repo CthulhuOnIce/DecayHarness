@@ -248,7 +248,13 @@ export function businessVariants(s: string): string[] {
   }
   // Ridgely's → Ridgelys, Ridgely
   if (/'s\b/i.test(bare)) out.push(bare.replace(/'s\b/gi, "s"), bare.replace(/'s\b/gi, ""));
-  return unique(out.map(clean).filter(Boolean));
+  return unique([...out, ...out.flatMap(hyphenForms)].map(clean).filter(Boolean));
+}
+
+/** "Shangri-La" is also printed "Shangri La" and "Shangrila". */
+export function hyphenForms(s: string): string[] {
+  if (!/[A-Za-z]-[A-Za-z]/.test(s)) return [];
+  return [s.replace(/([A-Za-z])-(?=[A-Za-z])/g, "$1 "), s.replace(/([A-Za-z])-([A-Za-z])/g, (_, a: string, b: string) => a + b.toLowerCase())];
 }
 
 /**
@@ -320,7 +326,7 @@ export function shortForms(s: string): string[] {
   }
   const fullKey = full.toLowerCase().replace(/[.,]/g, "");
   return unique(
-    out
+    [...out, ...out.flatMap(hyphenForms)]
       .map((x) => x.replace(/(\s*(&|\b(and|of|the|at|in|for))\s*)+$/i, "").replace(/[,.;:]+$/, "").trim())
       .filter((x) => {
         const ws = words(x).map((w) => w.toLowerCase().replace(/[.'’]s?$/, ""));

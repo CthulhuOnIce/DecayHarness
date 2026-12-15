@@ -47,8 +47,13 @@ export function searchNames(flow: Flow, names: string[], city?: string): { names
     const short = unique(names.flatMap(shortForms)).filter((x) => !lower.has(x.toLowerCase()) && x.toLowerCase() !== town);
     return { names: all, short };
   }
-  // A building's names are a place's, never a person's to turn around: "Shangri La" isn't "La, Shangri" or "S. La".
-  return { names: unique(names.flatMap((n) => (guessShape(n) === "address" ? applyFilters([n], ["variants"]) : businessVariants(n)))), short: [] };
+  // A building's names are a place's, never a person's to turn around: "Shangri La" isn't "La, Shangri" or "S. La";
+  // and it may be listed by a shorter one, like a business ("Shangri-La" for Shangri-La Gentleman's Club).
+  const all = unique(names.flatMap((n) => (guessShape(n) === "address" ? applyFilters([n], ["variants"]) : businessVariants(n))));
+  const lower = new Set(all.map((x) => x.toLowerCase()));
+  const town = (city ?? "").toLowerCase();
+  const short = unique(names.filter((n) => guessShape(n) !== "address").flatMap((n) => shortForms(applyFilters([n], ["expand"])[0] ?? n))).filter((x) => !lower.has(x.toLowerCase()) && x.toLowerCase() !== town);
+  return { names: all, short };
 }
 
 /**
@@ -56,7 +61,7 @@ export function searchNames(flow: Flow, names: string[], city?: string): { names
  * them, and the addresses as given. A person's directory forms ("Smith Jno A",
  * "J. Smith") are left out: they would find every J. Smith.
  */
-export function searchPhrases(flow: Flow, own: string[], names: string[], places: string[]): string[] {
+export function searchPhrases(flow: Flow, own: string[], names: string[], places: string[], short: string[] = [], town?: string): string[] {
   let spoken = names;
   if (flow === "person") {
     spoken = own.flatMap((n) => {
@@ -84,11 +89,24 @@ export function searchPhrases(flow: Flow, own: string[], names: string[], places
             .map((a) => {
               const m = /^(\d+)\s*[-–]\s*\d+[A-Za-z]?\s+(.+)$/.exec(a);
               const one = m ? `${m[1]} ${m[2]}` : a;
-              // The street in full (Bway is Broadway), in ordinary case.
-              return (applyFilters([one], ["expand"])[0] ?? one).replace(/\b([A-Z])([A-Z]+)\b/g, (_, f: string, r: string) => f + r.toLowerCase());
+              // The street in full (Bway is Broadway), in ordinary case, without its type: "6225 Melton" finds
+              // "6225 Melton Road", "6225 Melton Rd." and "6225 Melton" alike.
+              const full = (applyFilters([one], ["expand"])[0] ?? one).replace(/\b([A-Z])([A-Z]+)\b/g, (_, f: string, r: string) => f + r.toLowerCase());
+              const bare = full.replace(/\s+(?:road|rd|street|st|avenue|ave|av|boulevard|blvd|drive|dr|lane|ln|place|pl|court|ct|terrace|ter|parkway|pkwy|highway|hwy|way|trail|trl|circle|cir)\.?$/i, "");
+              return /^\d+[A-Za-z]?\s+(?:[NSEW]\.?\s+)?\S+/.test(bare) ? bare : full;
             }),
         );
-  return unique([...spoken, ...addresses].filter(Boolean)).map((s) => `"${s.replace(/"/g, "")}"`);
+  // A shorter name it went by ("Honey's" for Honey's Gentlemen's Club; "Shangri La" also finds "Shangri La Restaurant"),
+  // with the town, so the paper is about this one: "Honey's" alone is in every paper in the country.
+  const shortPhrases = flow === "person" ? [] : short.map((x) => `"${x.replace(/"/g, "")}"${town ? ` ${town}` : ""}`);
+  // The papers' sites read "Shangri-La" as "Shangri La": one search for both.
+  const seen = new Set<string>();
+  return [...unique([...spoken, ...addresses].filter(Boolean)).map((s) => `"${s.replace(/"/g, "")}"`), ...shortPhrases].filter((p) => {
+    const k = p.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 /** Each address and its other spellings (791 Bway), to score results by. */

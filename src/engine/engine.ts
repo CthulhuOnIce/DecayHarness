@@ -2568,7 +2568,7 @@ export class Engine {
     }
 
     // ---- the newspapers and the archives: the names as printed in a paper, the addresses as given
-    const phrases = searchPhrases(flow, own, names, places);
+    const phrases = searchPhrases(flow, own, names, places, short, city);
     if (phrases.length && !skip.has("newspapers")) {
       const parts: string[] = [];
       // The two papers' sites at once: each still gets every phrase and every page of results.

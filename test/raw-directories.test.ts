@@ -166,13 +166,37 @@ test("directory rows carry what found them: marked in the readback, and on a sca
   expect(digestMarkdown(d, "John A. Smith")).toContain("**Smith Jno A** lab h **712 Bway**");
 });
 
-test("a building's other names are a place's: never turned around like a person's", () => {
+test("a building's other names are a place's: never turned around like a person's, and searched by shorter forms with the town", () => {
   const own = ownNames(["Shangri-La Gentleman's Club", "Shangri La"]);
   const s = searchNames("building", own, "Gary");
-  expect(s.names).toContain("Shangri La");
+  expect(s.names).toEqual(expect.arrayContaining(["Shangri La", "Shangri La Gentleman's Club", "Shangrila Gentleman's Club"]));
   for (const bad of ["La Shangri", "La, Shangri", "S. La"]) expect(s.names).not.toContain(bad);
-  const phrases = searchPhrases("building", own, s.names, ["6225 Melton Road"]);
-  expect(phrases).toEqual(['"Shangri-La Gentleman\'s Club"', '"Shangri-La Gentlemans Club"', '"Shangri-La Gentleman Club"', '"Shangri La"', '"6225 Melton Road"']);
+  expect(s.short).toEqual(expect.arrayContaining(["Shangri-La", "Shangrila"]));
+  const phrases = searchPhrases("building", own, s.names, ["6225 Melton Road"], s.short, "Gary");
+  // The papers read the hyphen as a space: one search for "Shangri-La" and "Shangri La".
+  expect(phrases).toContain('"Shangri-La Gentleman\'s Club"');
+  expect(phrases).not.toContain('"Shangri La Gentleman\'s Club"');
+  // Without its type, the address finds "6225 Melton Rd." and "6225 Melton" too.
+  expect(phrases).toContain('"6225 Melton"');
+  expect(phrases).not.toContain('"6225 Melton Road"');
+  // A shorter name with the town: "Shangri-La" is in every paper in the country.
+  expect(phrases).toContain('"Shangri-La" Gary');
+  const honey = searchNames("organization", ownNames(["Honey's Gentlemen's Club"]), "Gary");
+  expect(searchPhrases("organization", ["Honey's Gentlemen's Club"], honey.names, [], honey.short, "Gary")).toContain('"Honey\'s" Gary');
+});
+
+test("a street guide by bare headings: '15th Ave', then its houses by number, dashed or dotted", () => {
+  const ls = parseDirectoryText(
+    ["Smith John (Mary) lab h 100 Broadway", "15th Ave", "101 - Smith John", "103 - Vacant", "Brown Mary Mrs", "W 15TH AV (Contd)", "201 Lee Sam ........ 882-1234", "203 Kowalski Stan", "Adams Ann (Joe) tchr h 14 Lake"].map((text) => ({ text })),
+  );
+  const at = (re: RegExp) => ls.find((l) => re.test(l.text));
+  expect(at(/Smith John$/)).toMatchObject({ kind: "household", address: "101 15th Ave", name: "Smith John" });
+  expect(at(/Brown Mary/)).toMatchObject({ address: "103 15th Ave" });
+  expect(at(/Lee Sam/)).toMatchObject({ address: "201 W 15th Av", name: "Lee Sam" });
+  expect(at(/^Adams Ann/)).toMatchObject({ kind: "person", address: "14 Lake" });
+  // A listing's name that starts like a street isn't one.
+  const not = parseDirectoryText(["JOHNSON JOHN A", "112 Main", "114 Main"].map((text) => ({ text })));
+  expect(not.some((l) => l.kind === "household")).toBe(false);
 });
 
 test("an OCR line file written by hand is a directory too", () => {

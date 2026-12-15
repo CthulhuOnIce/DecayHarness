@@ -51,6 +51,8 @@ export interface Listing {
   boxes?: WordBox[];
 }
 
+/** A household under a street: its number, then (after a space, a dash, dots or a colon) who's there. */
+const NUMBERED = /^(\d{1,5}[A-Za-z]?(?:\s*[-–]\s*\d{1,5}(?!\d))?(?:½)?)(?:\s*[-–—:|]+\s*|\s*\.{2,}\s*|\s+\.\s+|\s+)(\S.*)$/;
 const DITTO = /^\s*(?:["“”'‘’„`]|,,)+\s*/;
 const MARKER = /\b(?:h|r|res|bds|b|rms|rm|hd)\s+(?=(?:rear\s+|ns\s+|ss\s+|es\s+|ws\s+|[nsew]\s+s\s+)?\d)/;
 const STREET_TYPES = "av|ave|avenue|st|street|pl|place|ct|court|blvd|boul|rd|road|ter|way|dr|drive|ln|lane|pk|pkwy|sq|row|al|alley|hwy";
@@ -235,11 +237,64 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
       const k = streetKey(m[1]!);
       streets.set(k, (streets.get(k) ?? 0) + 1);
     }
+  // Two-word streets ("Van Buren", "Rhode Island"), counted the same way.
+  const streets2 = new Map<string, number>();
+  for (const l of lines)
+    for (const m of l.text.matchAll(/\b(?:h|r|res|bds|rms)\s+(?:rear\s+)?\d{1,5}[A-Za-z]?(?:-\d+)?\s+(?:[NSEW]\s+)?([A-Z][a-z]+\s+[A-Z][a-z]+)/g)) {
+      const k = m[1]!.toLowerCase();
+      streets2.set(k, (streets2.get(k) ?? 0) + 1);
+    }
   const bareStreet = (name: string, rest: string) =>
     mode === "street" &&
     name.trim().split(/\s+/).length <= 3 &&
     (streets.get(streetKey(name)) ?? 0) >= 5 &&
     !/[A-Za-z]{3,}/.test(rest.replace(new RegExp(`\\b(?:${DIRECTION})\\b`, "g"), ""));
+  // The house number's line is shown with a householder only when it's just above, on the same scan.
+  const near = (h: number, i: number) => h >= 0 && i - h <= 8 && lines[h]?.scan === lines[i]?.scan;
+  /**
+   * A line that is only a street's name, with households listed under it by number: what the
+   * following lines are numbered by. Its name as the guide prints it, else null.
+   */
+  const bareStreetHeading = (raw: string, i: number): string | null => {
+    const t = raw.replace(/\s*\(?\s*cont(?:inued|['’]?d)?\.?\s*\)?\s*$/i, "").replace(/[\s.:—-]+$/, "").trim();
+    if (!/^(?:[NSEW]\.?\s+)?(?:\d{1,3}(?:st|nd|rd|th|d)\b|[A-Za-z][A-Za-z'’.-]+)(?:\s+[A-Za-z][A-Za-z'’.]*){0,3}$/i.test(t)) return null;
+    // Not the guide's cross streets ("JACKSON INTERSECTS"), and no word of a listing ("h same", "Mrs").
+    if (/\b(?:intersects?|interseets|crosses|in|same|mrs|miss|h|r)\.?$/i.test(t) || /\b(?:intersects?|interseets)\b/i.test(t)) return null;
+    // A word split at the line's end ("Washing-") is the start of a listing's address, not a street.
+    if (/-\s*$/.test(raw)) return null;
+    const ws = t.split(/\s+/);
+    const TYPE = new RegExp(`^(?:${STREET_TYPES}|avy|ave)\\.?$`, "i");
+    const DIR = /^(?:[NSEW]\.?|north|south|east|west)$/i;
+    // Words of a street's name: capitalized (or all caps), an ordinal, a direction, a type.
+    if (ws.some((w) => /^[a-z]/.test(w) && !TYPE.test(w))) return null;
+    let typeAt = -1;
+    ws.forEach((w, k) => {
+      if (k > 0 && TYPE.test(w)) typeAt = k;
+    });
+    // After the type, only a direction ("Sixth Av West"): not "Ave. Garage".
+    if (typeAt >= 0 && ws.slice(typeAt + 1).some((w) => !DIR.test(w))) return null;
+    const named = (typeAt >= 0 ? ws.slice(0, typeAt) : ws).filter((w) => !DIR.test(w));
+    if (!named.length || named.length > 3 || named.every((w) => TYPE.test(w))) return null;
+    if (typeAt < 0) {
+      // A given name alone ("JOHN") is a listing's, not a street.
+      if (named.length === 1 && GIVEN.has(named[0]!.toLowerCase())) return null;
+      const ordinal = named.length === 1 && /^(?:\d{1,3}(?:st|nd|rd|th|d)|(?:[a-z]+-)?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[a-z]+teenth|twentieth|thirtieth|fortieth|fiftieth))$/i.test(named[0]!);
+      // Without a type, exactly a street the book gives homes on: "BROADWAY", "Van Buren"; not "Johnson John A".
+      const known = named.length === 1 ? (streets.get(streetKey(named[0]!)) ?? 0) >= 5 : named.length === 2 && (streets2.get(named.join(" ").toLowerCase()) ?? 0) >= 3;
+      if (!ordinal && !known) return null;
+    }
+    let numbered = 0;
+    let seen = 0;
+    for (let k = i + 1; k < lines.length && seen < 4; k++) {
+      const n = lines[k]!.text.trim();
+      if (!n) continue;
+      seen++;
+      const m = NUMBERED.exec(n);
+      if (m && /^[A-Z]/.test(m[2]!)) numbered++;
+    }
+    if (numbered < 2) return null;
+    return titleCase(t).replace(/\b(\d+)(St|Nd|Rd|Th|D)\b/g, (_, n, x) => n + x.toLowerCase()).replace(/\b([NSEW])\b\.?/g, "$1");
+  };
   lines.forEach((line, i) => {
     const raw = line.text.replace(/\s+/g, " ").trim();
     if (!raw) return;
@@ -253,6 +308,16 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
     }
     const caps = isCaps(raw);
 
+    // A street heading on its own ("15th Ave", "W 15TH AV", "BROADWAY (Contd)") with numbered households under it.
+    const bare = bareStreetHeading(raw, i);
+    if (bare) {
+      mode = "street";
+      street = bare;
+      house = building = "";
+      headingOpen = false;
+      open("heading", raw, raw, i, line, { name: street, section: "Street guide" });
+      return;
+    }
     // A street in the street guide: "ADAMS, south from 3d av", "W 5TH AV, east from …".
     const st = /^([A-Z0-9][A-Z0-9 .'’-]{2,40}?),\s*(.*)$/.exec(raw);
     if (st && isCaps(st[1]!) && st[1]!.split(/\s+/).length <= 4 && (STREET_RUNS.test(described(st[2]!, i)) || bareStreet(st[1]!, st[2]!))) {
@@ -273,7 +338,7 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
     }
 
     if (mode === "street") {
-      const numbered = /^(\d{1,5}[A-Za-z]?(?:\s*[-–]\s*\d{1,5})?(?:½)?)\s+(.+)$/.exec(raw);
+      const numbered = NUMBERED.exec(raw);
       const unit = /^([A-Z]-?\d{1,3})\s+([A-Z].*)$/.exec(raw);
       // Back to the alphabetical list: entries with a home address ("lab h 2180 Adams").
       if (!numbered && MARKER.test(raw) && /^[A-Z"“”'‘’]/.test(raw)) mode = "alpha";
@@ -282,7 +347,8 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
         house = numbered[1]!.replace(/\s+/g, "");
         houseLine = i;
         building = "";
-        const who = numbered[2]!;
+        // Without the dotted leader and the telephone after it ("Lee Sam ........ 882-1234").
+        const who = numbered[2]!.replace(/\s*\.{2,}.*$/, "").replace(/\s+(?:tel\.?\s*)?\d{3}-\d{4}$/i, "");
         if (BUSINESS.test(who) && /\b(?:apts|apartments|bldg|building|flats|hotel|block)\b/i.test(who)) building = who;
         open("household", `${house} ${street}: ${who}`, raw, i, line, { name: who.replace(/,.*$/, ""), address: `${house} ${street}` });
         return;
@@ -293,7 +359,7 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
         return;
       } else if (unit && house) {
         const who = unit[2]!;
-        open("household", `${house} ${street} ${unit[1]}${building ? ` (${building})` : ""}: ${who}`, raw, i, line, { name: who, address: `${house} ${street}`, ...(houseLine >= 0 ? { context: [houseLine] } : {}) });
+        open("household", `${house} ${street} ${unit[1]}${building ? ` (${building})` : ""}: ${who}`, raw, i, line, { name: who, address: `${house} ${street}`, ...(near(houseLine, i) ? { context: [houseLine] } : {}) });
         return;
       } else if (headingOpen && cur) {
         // The rest of the street's description: "to 29th av and from 37th", "Broadway".
@@ -301,7 +367,7 @@ export function parseDirectoryText(lines: RawLine[]): Listing[] {
         return;
       } else if (house && /^[A-Z][a-z'’]+(?:\s+[A-Z][A-Za-z'’.]*){1,4}(?:,\s*\w*)?$/.test(raw) && !caps) {
         // Another householder at the same number.
-        open("household", `${house} ${street}: ${raw}`, raw, i, line, { name: raw.replace(/,.*$/, ""), address: `${house} ${street}`, ...(houseLine >= 0 ? { context: [houseLine] } : {}) });
+        open("household", `${house} ${street}: ${raw}`, raw, i, line, { name: raw.replace(/,.*$/, ""), address: `${house} ${street}`, ...(near(houseLine, i) ? { context: [houseLine] } : {}) });
         return;
       } else if (cur && (/^[a-z]/.test(raw) || raw.length <= 3)) {
         // "signs", a stray initial: the line before's.

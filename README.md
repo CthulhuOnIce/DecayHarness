@@ -579,13 +579,23 @@ it into listings:
 
 - an entry that wraps onto the next line is put back together, and a word split at a line's end rejoined;
 - a surname printed once (or as a ditto mark) is carried down to the entries under it;
-- in the street guide, each householder gets the house number and street they're listed under;
+- in the street guide, each householder gets the house number and street they're listed under, under
+  a heading like "ADAMS, south from 3d av" or a bare one ("15th Ave", "W 15TH AV (Contd)", "BROADWAY"),
+  the number followed by a space, a dash, a dot or dotted leaders ("101 - Smith John"), and occupants
+  without a number sharing the last one;
 - the printed page comes from the running heads, checked against their neighbours;
 - headings, ads and lines that fit no pattern are kept as listings of their own: nothing is dropped.
 
 Each result shows the listing cut from its scan page, with what was searched highlighted (the page
 is fetched from the Archive the first time and kept). A plain text file that reads like a directory
 (an Archive `_djvu.txt`, say) is read into listings the same way, without the crops.
+
+**Names and addresses in the papers.** A building or organization is also searched by the
+shorter names it may have gone by ("Shangri-La" for Shangri-La Gentleman's Club, "Honey's" for
+Honey's Gentlemen's Club), each with the town (`"Shangri-La" Gary`), since a short name alone is in
+every paper in the country; a shorter name also finds longer ones ("Shangri La Restaurant").
+"Shangri-La", "Shangri La" and "Shangrila" are one name. An address is searched without its type
+("6225 Melton" finds "6225 Melton Road", "6225 Melton Rd." and "6225 Melton").
 
 **Misreadings.** The index keeps each word as OCR may have misread it (rn for m, 1 for l, 0 for o),
 and every word it has seen, so "John A. Smith" also finds "Srnith Jno A" (a strong match) and a

@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS corpus_vocab (word TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS corpus_state (key TEXT PRIMARY KEY, value TEXT);
 `;
 /** Bumped when what the index holds changes: every file is read again. */
-const INDEX_VERSION = "2";
+const INDEX_VERSION = "3";
 /** Folded words go in the index under this prefix ("qxsmlth"), apart from the words as printed. */
 const FOLD = "qx";
 
@@ -528,12 +528,15 @@ export class Corpus {
     if (!row?.lines || row.scan === undefined) return null;
     const dir = dirname(this.absPath(f as never));
     const lines = archiveLines(dir);
-    const boxes = row.lines
-      .split(",")
-      .map(Number)
-      .flatMap((k) => lines[k]?.boxes ?? []);
-    const info = JSON.parse(readFileSync(join(dir, "ia.json"), "utf8")) as { pages: [number, number][] };
     const scan = Number(row.scan);
+    const own = row.lines.split(",").map(Number);
+    // Its own lines, and a line read with it (its house number) only when on the same scan, close above.
+    const top = Math.min(...own.flatMap((k) => (lines[k]?.scan === scan ? (lines[k]?.boxes ?? []).map((b) => b.y0) : [Infinity])));
+    const boxes = own
+      .filter((k) => lines[k]?.scan === scan)
+      .flatMap((k) => lines[k]?.boxes ?? [])
+      .filter((b, _, all) => b.y0 >= top - 400 || all.length <= 1);
+    const info = JSON.parse(readFileSync(join(dir, "ia.json"), "utf8")) as { pages: [number, number][] };
     return { dir, scan, page: info.pages[scan] ?? [0, 0], boxes, text: String(u!.text) };
   }
 
