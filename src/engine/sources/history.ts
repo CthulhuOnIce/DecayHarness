@@ -7,7 +7,8 @@
 import { type Pos, metersBetween } from "../../core/geo";
 import type { LookupContext, LookupItem, SourceImpl } from "./types";
 import { LookupRefused } from "./types";
-import { allPages, arcgisQuery, clip, enc, inYears, needPlace, needText, stripHtml, yearOf } from "./util";
+import { allPages, arcgisQuery, clip, enc, inYears, needPlace, needText, pool, stripHtml, yearOf } from "./util";
+import { unique } from "../../core/names";
 import { yourMaps } from "./mymaps";
 
 // ------------------------------------------------------------------ Allmaps
@@ -157,9 +158,14 @@ export const allmaps: SourceImpl = async (q, ctx) => {
     .filter((m) => m.service && m.area !== undefined && m.area <= maxArea)
     .sort((a, b) => a.area! - b.area!)
     .slice(0, q.limit);
+  // Each map's title and date, from its manifest: several at once (they're cached for the next subject nearby).
+  const infos = new Map<string, Awaited<ReturnType<typeof manifestInfo>>>();
+  await pool(unique(wanted.map((m) => m.manifest).filter((x): x is string => !!x)), 8, async (url) => {
+    infos.set(url, await manifestInfo(ctx, url));
+  });
   const items: LookupItem[] = [];
   for (const m of wanted) {
-    const info = m.manifest ? await manifestInfo(ctx, m.manifest) : {};
+    const info = (m.manifest && infos.get(m.manifest)) || {};
     const region = cropRegion(m.gcps, c, radius, m.width, m.height);
     // At most 1200 px; never more than the region itself (IIIF servers refuse to scale up: HTTP 400).
     const crop = region ? `${m.service}/${region.join(",")}/${region[2] > 1200 || region[3] > 1200 ? "!1200,1200" : `${region[2]},`}/0/default.jpg` : undefined;
@@ -173,17 +179,31 @@ export const allmaps: SourceImpl = async (q, ctx) => {
       publisher: m.provider,
       license: info.rights,
       text: [`Covers about ${m.area! < 1 ? m.area!.toFixed(2) : Math.round(m.area!)} km²${m.provider ? `; held by ${m.provider}` : ""}.`, crop ? `A crop of ${radius} m around the place: ${crop}` : "The place couldn't be cropped from it.", `In the Allmaps viewer: ${viewer}`].join(" "),
-      data: { map_id: m.mapId, annotation: m.id, viewer, crop, iiif: m.service, manifest: m.manifest, area_km2: Math.round(m.area! * 1000) / 1000, gcps: m.gcps.length },
+      data: { map_id: m.mapId, annotation: m.id, viewer, crop, iiif: m.service, manifest: m.manifest, area_km2: Math.round(m.area! * 1000) / 1000, scale: mapScale(m.area!), gcps: m.gcps.length },
     });
   }
   // Your own maps (Workbench exports) that show the place, cropped there, first.
   const mine = await yourMaps(q, "map", radius);
+  const town = items.filter((it) => it.data?.scale === "town").length;
   return {
     query: `georeferenced maps covering the place (at most ${maxArea} km², the most detailed first)${mine.items.length ? ", and your maps of it" : ""}`,
     items: [...mine.items, ...inYears(items, q)],
-    notes: maps.length && !wanted.length ? [`${maps.length} maps cover the place, all of them larger than ${maxArea} km² (give max_area to see them).`] : [],
+    notes: [
+      ...(maps.length && !wanted.length ? [`${maps.length} maps cover the place, all of them larger than ${maxArea} km² (give max_area to see them).`] : []),
+      ...(items.length > town ? [`${town} of the town or smaller; ${items.length - town} of the county, the state, the country or the world (data.scale says which).`] : []),
+    ],
   };
 };
+
+/** How much ground a map covers: the town or less, a county or region, a state, or more. */
+export type MapScale = "town" | "region" | "state" | "world";
+export const MAP_SCALES: { scale: MapScale; upTo: number; label: string }[] = [
+  { scale: "town", upTo: 250, label: "the town or smaller" },
+  { scale: "region", upTo: 10_000, label: "the county or region" },
+  { scale: "state", upTo: 500_000, label: "the state" },
+  { scale: "world", upTo: Infinity, label: "the country or the world" },
+];
+export const mapScale = (km2: number): MapScale => MAP_SCALES.find((s) => km2 <= s.upTo)!.scale;
 
 async function manifestInfo(ctx: LookupContext, url: string): Promise<{ title?: string; date?: string; homepage?: string; rights?: string; collection?: string }> {
   try {

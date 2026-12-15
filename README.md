@@ -829,13 +829,17 @@ the same index, then a section each.
   - Otherwise **In the directories**: what each edition lists under the
     name and at the address, and the editions that list neither (a business
     missing from 1930 on probably closed).
+- **Your maps**: every crop of your own maps at the place (Library › Your
+  maps), whichever lookup found it, oldest first, each with **Cite**. Always
+  all of them and always first, however many other maps there are.
 - **Possible matches**: directory listings close to a name or an address
   searched but not clearly it (a misspelling, an OCR slip, a namesake),
   with what each was close to. Cite the right ones, dismiss the rest.
 - **Read first**: the few results of each source that name the subject or
   are at its address, strongest first.
 - **At the place**: the best of the maps, the historic map and the parcel
-  history.
+  history. Historic maps are taken most detailed first, and only those of
+  the town or smaller.
 - **Aerial photos, year by year**: every one, oldest first, as a strip.
 - **What was searched**: the names, the shorter names, the addresses with
   what a range stood for (900-910 Broadway → 900, 902 … 910), the
@@ -854,7 +858,14 @@ uses it:
 
 Nothing is ever dropped from the Research tab: it keeps every result of every
 subject, however many (`research.json` in the article folder). *Every result*
-shows them 200 at a time, a subject at a time in a group.
+shows them 200 at a time, a subject at a time in a group, your maps first
+(the source menu has a *Your maps* choice). Allmaps finds every map that
+covers the point, thousands at Gary, most of them of the county, the state,
+the country or the world; each historic map is classed by the ground it
+covers (`data.scale`: `town` up to 250 km², `region` up to 10,000 km²,
+`state` up to 500,000 km², `world` beyond), and *Every result* folds those
+larger than the town into a collapsed group per scale, with its count,
+opened with a click and shown 200 at a time.
 
 **Look it all up again** (at the top of the tab; `POST
 /api/runs/:id/research/refresh`, with `{ "onlyEmpty": true }` for only the

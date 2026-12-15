@@ -103,6 +103,8 @@ export interface ResearchDigest {
   maybe: TimelineRow[];
   aerials: ResearchHit[];
   first: ResearchHit[];
+  /** Every crop of your own maps at the place, first. */
+  yours?: ResearchHit[];
   place: ResearchHit[];
   total: number;
   rest: number;

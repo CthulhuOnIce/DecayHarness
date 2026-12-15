@@ -2578,15 +2578,24 @@ export class Engine {
     if (place && !noPlace && !skip.has("maps")) {
       const parts: string[] = [];
       const rs = [];
+      const mine: FormattedItem[] = [];
       for (const [source, label] of [
-        ["sanborn", "Sanborn maps"],
-        ["allmaps", "Historic maps (Allmaps)"],
+        ["sanborn", "Sanborn atlases"],
+        ["allmaps", "Historic maps"],
         ["openhistoricalmap", "OpenHistoricalMap"],
       ] as const) {
         const r = await search(label, source, [undefined], () => ({}));
         rs.push(r);
-        if (r.items.length) parts.push(`${label} ${r.items.length}`);
+        // Your own maps first, by name; then the others by source, historic maps by scale.
+        const yours = r.items.filter((it) => it.data?.yours);
+        mine.push(...yours);
+        const rest = r.items.filter((it) => !it.data?.yours);
+        if (!rest.length) continue;
+        const town = rest.filter((it) => it.data?.scale === "town").length;
+        const scaled = rest.some((it) => typeof it.data?.scale === "string");
+        parts.push(`${label} ${rest.length.toLocaleString("en-US")}${scaled && town < rest.length ? ` (${town} of the town or smaller; ${(rest.length - town).toLocaleString("en-US")} larger, folded by scale in the Research tab)` : ""}`);
       }
+      if (mine.length) parts.unshift(`**your maps ${mine.length}** (${few(mine.map((it) => it.title), 4)})`);
       const n = rs.reduce((k, r) => k + r.items.length, 0);
       if (!noPlace) lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Maps", text: rs[0]!.why } : { status: n ? "done" : "none", label: "Maps", text: n ? parts.join(" · ") : "none of the place" });
     }

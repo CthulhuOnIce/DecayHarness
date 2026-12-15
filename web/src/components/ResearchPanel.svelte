@@ -23,6 +23,8 @@
   let again = $state<ResearchAgain | null>(null);
   /** Every result: shown 200 at a time (they're all there; a phone can't draw 5,000 at once). */
   let showN = $state(200);
+  /** The larger historic maps (county, state, world), folded by scale: how many of each are shown once opened. */
+  let scaleN = $state<Record<string, number>>({});
   /** Variables whose every value is shown (scope|name). */
   let openVals = $state(new Set<string>());
   let poll: ReturnType<typeof setTimeout> | null = null;
@@ -92,18 +94,40 @@
     if (r) await load();
   }
 
+  const YOURS = "__yours";
+  const SCALES = [
+    { scale: "region", label: "Historic maps of the county or region" },
+    { scale: "state", label: "Historic maps of the state" },
+    { scale: "world", label: "Historic maps of the country or the world" },
+  ];
+  const largeScale = (h: ResearchHit) => typeof h.item.data?.scale === "string" && h.item.data.scale !== "town";
+  const area = (h: ResearchHit) => (typeof h.item.data?.area_km2 === "number" ? (h.item.data.area_km2 as number) : Infinity);
+  const yoursCount = $derived((hits ?? []).filter((h) => h.item.data?.yours).length);
   const sources = $derived([...new Map((hits ?? []).map((h) => [h.source, h.sourceTitle])).entries()]);
   const shown = $derived(
     (hits ?? [])
       .filter((h) => showDismissed || !h.dismissed)
       .filter((h) => subjects.length < 2 || !subject || h.subject === subject)
-      .filter((h) => !source || h.source === source)
+      .filter((h) => !source || (source === YOURS ? !!h.item.data?.yours : h.source === source))
       .filter((h) => {
         if (!filter.trim()) return true;
         const t = `${h.item.title} ${h.item.text ?? ""} ${h.terms.join(" ")} ${h.subject ?? ""}`.toLowerCase();
         return filter.toLowerCase().split(/\s+/).every((w) => t.includes(w));
       })
-      .sort((a, b) => Number(!!a.dismissed) - Number(!!b.dismissed) || (b.score ?? 0) - (a.score ?? 0) || a.first - b.first),
+      // Your maps first; historic maps most detailed first.
+      .sort(
+        (a, b) =>
+          Number(!!a.dismissed) - Number(!!b.dismissed) ||
+          Number(!!b.item.data?.yours) - Number(!!a.item.data?.yours) ||
+          (b.score ?? 0) - (a.score ?? 0) ||
+          area(a) - area(b) ||
+          a.first - b.first,
+      ),
+  );
+  /** Every result but the larger historic maps, which are folded by scale below it. */
+  const mainList = $derived(shown.filter((h) => !largeScale(h)));
+  const scaleGroups = $derived(
+    SCALES.map((g) => ({ ...g, hits: shown.filter((h) => h.item.data?.scale === g.scale) })).filter((g) => g.hits.length),
   );
   const dismissedCount = $derived((hits ?? []).filter((h) => h.dismissed).length);
 
@@ -254,6 +278,27 @@
       What to consult, out of {digest.total} results: the directories year by year, and the results that name this subject or are at its address ({digest.rest} more under <i>Every result</i>).
       Also in the article folder as RESEARCH.md.
     </p>
+    {#if digest.yours?.length}
+      <section class="card card-pad">
+        <h3>Your maps</h3>
+        <p class="small muted">Every crop of your own maps at the place (Library › Your maps), oldest first.</p>
+        <div class="strip mine">
+          {#each digest.yours as y, i (`${i}:${y.id}`)}
+            <figure class="yours">
+              <a href={y.item.image ?? y.item.url} target="_blank" rel="noopener" title={y.item.title}>
+                {#if y.item.image}<img src={y.item.image} alt={y.item.title} loading="lazy" />{/if}
+              </a>
+              <figcaption class="small">
+                {y.item.title}{y.item.date ? ` (${y.item.date})` : ""}
+                {#if !y.dismissed}
+                  <button class="btn sm" disabled={busy === y.id} onclick={() => act(y, "cite")} title="Add the map to the sources and copy its [cite:…]"><Icon name="copy" size={13} /> Cite</button>
+                {/if}
+              </figcaption>
+            </figure>
+          {/each}
+        </div>
+      </section>
+    {/if}
     {#if digest.timeline.length || digest.notListed.length}
       {@const own = digest.timeline.filter((t) => !t.also)}
       {@const also = digest.timeline.filter((t) => t.also)}
@@ -325,7 +370,7 @@
         {/each}
       </div>
     {/if}
-    {#if !digest.timeline.length && !digest.first.length && !digest.place.length && !digest.maybe?.length && !digest.aerials?.length}
+    {#if !digest.yours?.length && !digest.timeline.length && !digest.first.length && !digest.place.length && !digest.maybe?.length && !digest.aerials?.length}
       <div class="card card-pad"><p class="muted">Nothing clearly names this subject or is at its address. Look through <button class="linklike" onclick={() => (view = "all")}>every result</button>.</p></div>
     {/if}
     {#if digest.searched.lines.length}
@@ -344,6 +389,7 @@
     <input type="search" bind:value={filter} placeholder="Filter: a name, a word, a year" />
     <select bind:value={source}>
       <option value="">Every source</option>
+      {#if yoursCount}<option value={YOURS}>Your maps ({yoursCount})</option>{/if}
       {#each sources as [id, title], i (`${i}:${id}`)}<option value={id}>{title}</option>{/each}
     </select>
     {#if dismissedCount}<label class="small"><input type="checkbox" bind:checked={showDismissed} /> Dismissed ({dismissedCount})</label>{/if}
@@ -358,15 +404,30 @@
   {:else if !shown.length}
     <div class="card card-pad"><p class="muted">Nothing matches.</p></div>
   {:else}
-    <p class="small muted">{shown.length} of {hits.length - dismissedCount} results. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
+    <p class="small muted">{shown.length.toLocaleString()} of {(hits.length - dismissedCount).toLocaleString()} results{scaleGroups.length ? ` (${(shown.length - mainList.length).toLocaleString()} larger historic maps folded by scale at the end)` : ""}. Every one is a candidate: check it is about this subject before you use it. Nothing here is in the article until you cite it or add it.</p>
     <ul class="hits">
-      {#each shown.slice(0, showN) as h, i (`${i}:${h.id}`)}
+      {#each mainList.slice(0, showN) as h, i (`${i}:${h.id}`)}
         {@render hitCard(h)}
       {/each}
     </ul>
-    {#if shown.length > showN}
-      <button class="btn more" onclick={() => (showN += 200)}>Show {Math.min(200, shown.length - showN)} more ({(shown.length - showN).toLocaleString()} not shown yet)</button>
+    {#if mainList.length > showN}
+      <button class="btn more" onclick={() => (showN += 200)}>Show {Math.min(200, mainList.length - showN)} more ({(mainList.length - showN).toLocaleString()} not shown yet)</button>
     {/if}
+    {#each scaleGroups as g (g.scale)}
+      {@const n = scaleN[g.scale] ?? 200}
+      <details class="scale">
+        <summary>{g.label} ({g.hits.length.toLocaleString()})</summary>
+        <p class="small muted">Maps that cover the place but much more besides, most detailed first.</p>
+        <ul class="hits">
+          {#each g.hits.slice(0, n) as h, i (`${i}:${h.id}`)}
+            {@render hitCard(h)}
+          {/each}
+        </ul>
+        {#if g.hits.length > n}
+          <button class="btn more" onclick={() => (scaleN = { ...scaleN, [g.scale]: n + 200 })}>Show {Math.min(200, g.hits.length - n)} more ({(g.hits.length - n).toLocaleString()} not shown yet)</button>
+        {/if}
+      </details>
+    {/each}
   {/if}
 {/if}
 </div>
@@ -653,6 +714,34 @@
   }
   .subj .sum {
     flex-basis: 100%;
+  }
+  .yours {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 260px;
+  }
+  .yours img {
+    width: 260px;
+    height: 260px;
+    object-fit: cover;
+    border-radius: 4px;
+    border: 1px solid var(--border, #ddd);
+  }
+  .yours figcaption {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  details.scale {
+    margin-top: 12px;
+  }
+  details.scale > summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: 6px 0;
   }
   .strip {
     display: flex;

@@ -201,7 +201,7 @@ export async function allPages<T>(
 export const PAGE_CONCURRENCY = 4;
 
 /** Run `fn` over `items`, `k` at a time. */
-async function pool<T>(items: T[], k: number, fn: (x: T) => Promise<void>): Promise<void> {
+export async function pool<T>(items: T[], k: number, fn: (x: T) => Promise<void>): Promise<void> {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(k, items.length) }, async () => {
     while (i < items.length) await fn(items[i++]!);

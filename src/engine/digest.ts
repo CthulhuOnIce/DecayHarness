@@ -76,7 +76,9 @@ export interface Digest {
   aerials: ResearchHit[];
   /** Results to read first: about the subject by name or address, the best few of each source. */
   first: ResearchHit[];
-  /** Place sources (maps, parcels, aerials, the historic map): their best few each. */
+  /** Every crop of your own maps (Workbench books, GeoTIFFs) at the place, whichever lookup found it: all of them, first. */
+  yours: ResearchHit[];
+  /** Place sources (maps, parcels, the historic map): their best few each (historic maps of the town or smaller, most detailed first). */
   place: ResearchHit[];
   /** How many results there are in all, and how many the digest leaves in the Research tab. */
   total: number;
@@ -88,6 +90,10 @@ const AERIALS = new Set(["indiana_aerials", "naip"]);
 const isAerial = (h: ResearchHit) => AERIALS.has(h.source);
 /** Of the place: a place-only source's, or a crop of one of your maps (which the Sanborn lookup returns too). */
 const atPlace = (h: ResearchHit) => PLACE_ONLY.has(h.source) || !!h.item.data?.yours;
+const isYours = (h: ResearchHit) => !!h.item.data?.yours;
+/** A historic map larger than the town (a county, a state, the world): kept in the Research tab, folded there, not picked. */
+const isLargeMap = (h: ResearchHit) => typeof h.item.data?.scale === "string" && h.item.data.scale !== "town";
+const areaOf = (h: ResearchHit) => (typeof h.item.data?.area_km2 === "number" ? h.item.data.area_km2 : Infinity);
 const MAYBE = 0.6;
 const STRONG = 0.85;
 
@@ -171,10 +177,10 @@ export function buildDigest(
 
   // Read first: about the subject, strongest first, a few per source.
   const strength = (h: ResearchHit) => (h.relevance ?? 0) * 2 + (h.score ?? 0) + Math.min(h.terms.length, 5) * 0.05 + (h.item.date ? 0.05 : 0);
-  const pick = (list: ResearchHit[]) => {
+  const pick = (list: ResearchHit[], rank: (h: ResearchHit) => number = strength) => {
     const per = new Map<string, number>();
     const out: ResearchHit[] = [];
-    for (const h of list.sort((a, b) => strength(b) - strength(a) || a.first - b.first)) {
+    for (const h of list.sort((a, b) => rank(b) - rank(a) || a.first - b.first)) {
       const n = per.get(h.source) ?? 0;
       if (n >= perSource) continue;
       per.set(h.source, n + 1);
@@ -189,10 +195,16 @@ export function buildDigest(
       (h) => h.source !== "corpus" && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
     ),
   );
-  const place = pick(live.filter((h) => atPlace(h) && !isAerial(h)));
+  // Your maps: every one, oldest first, not thinned out by the pick; then the best of the other sources.
+  const yours = live.filter((h) => isYours(h) && !isAerial(h)).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.item.title.localeCompare(b.item.title));
+  // Historic maps most detailed first (a neighbourhood plan before a map of the county), and not the larger ones.
+  const place = pick(
+    live.filter((h) => atPlace(h) && !isAerial(h) && !isYours(h) && !isLargeMap(h)),
+    (h) => (Number.isFinite(areaOf(h)) ? 10 - Math.log10(areaOf(h) + 1) : strength(h)),
+  );
   const aerials = live.filter(isAerial).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
   const maybeKept = maybe.sort((a, b) => b.strength - a.strength).map(({ strength: _s, ...row }) => row);
-  const shown = new Set([...first, ...place, ...aerials].map((h) => h.id));
+  const shown = new Set([...first, ...yours, ...place, ...aerials].map((h) => h.id));
   for (const m of maybeKept) shown.add(m.hit);
   for (const t of kept) shown.add(t.hit);
   const v = opts.vars ?? {};
@@ -221,6 +233,7 @@ export function buildDigest(
     maybe: maybeKept,
     aerials,
     first,
+    yours,
     place,
     total: live.length,
     rest: live.length - shown.size,
@@ -260,6 +273,7 @@ export function summaryLine(d: Digest): string {
     d.timeline.length ? `${d.timeline.length} directory listing${d.timeline.length === 1 ? "" : "s"} (${years.length > 1 ? `${years[0]}–${years.at(-1)}` : years[0]})` : "not in the directories",
     d.maybe.length ? `${d.maybe.length} possible` : "",
     `${d.first.length} to read first`,
+    d.yours?.length ? `${d.yours.length} of your maps` : "",
     d.place.length || d.aerials.length ? `${d.place.length} map${d.place.length === 1 ? "" : "s"}, ${d.aerials.length} aerial${d.aerials.length === 1 ? "" : "s"}` : "",
     d.searched.problems?.length ? `${d.searched.problems.length} source${d.searched.problems.length === 1 ? "" : "s"} couldn't be searched` : "",
   ];
@@ -324,6 +338,14 @@ export function digestMarkdown(d: Digest, subject: string, depth = 1): string {
     }
     out.push("");
   };
+  if (d.yours?.length) {
+    out.push(`${h(2)} Your maps`, "");
+    for (const y of d.yours) {
+      out.push(`- **${y.item.title}**${y.item.date ? ` (${y.item.date})` : ""} · found by ${y.sourceTitle}`);
+      if (y.item.image) out.push(`  ![${y.item.title}](${y.item.image})`);
+    }
+    out.push("");
+  }
   list("Read first", d.first);
   list("At the place", d.place);
   if (d.aerials.length) {
