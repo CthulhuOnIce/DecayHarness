@@ -91,6 +91,8 @@ export interface TimelineRow {
   number?: string;
   also?: boolean;
   why?: string;
+  /** The search terms that found it: highlighted in the listing. */
+  marks?: string[];
   hit: string;
 }
 export interface ResearchDigest {
@@ -119,8 +121,17 @@ export interface CorpusMeta {
   notes?: string;
   columns?: Partial<Record<"name" | "surname" | "given" | "address" | "number" | "street" | "occupation" | "year" | "page" | "note" | "kind", string>>;
   names?: "person" | "business" | "auto";
-  units?: "lines" | "paragraphs";
+  units?: "lines" | "paragraphs" | "listings";
   polkadot?: boolean;
+  archive?: boolean;
+}
+export interface ArchiveJob {
+  identifier: string;
+  state: "fetching" | "downloading" | "reading" | "indexing" | "done" | "failed";
+  progress: number;
+  message: string;
+  error?: string;
+  file?: string;
 }
 export interface CorpusFile {
   id: string;
@@ -146,6 +157,8 @@ export interface CorpusHit {
   text: string;
   row?: Record<string, string>;
   image?: string;
+  /** A scanned book's listing: cropped from its page (corpusListing). */
+  scan?: number;
   score: number;
   why: string;
 }
@@ -393,6 +406,9 @@ export const api = {
   corpusLinks: () => call<{ links: CorpusLink[] }>("/corpus/links"),
   linkCorpusFolder: (path: string, collection?: string) => call<CorpusLink>("/corpus/links", { method: "POST", json: { path, collection } }),
   unlinkCorpusFolder: (path: string) => call<{ removed: boolean }>("/corpus/links", { method: "DELETE", json: { path } }),
+  archiveJobs: () => call<{ jobs: ArchiveJob[] }>("/corpus/archive"),
+  addFromArchive: (b: { link: string; collection?: string; title?: string; published?: string; kind?: string }) => call<ArchiveJob>("/corpus/archive", { method: "POST", json: b }),
+  corpusListing: (id: string, unit: number, marks: string[] = []) => `/api/corpus/${encodeURIComponent(id)}/listing/${unit}.jpg${marks.length ? `?mark=${encodeURIComponent(marks.join("|"))}` : ""}`,
   corpusAsset: (id: string, path: string) => `/api/corpus/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`,
   removeCorpusFile: (id: string) => call<{ removed: boolean }>(`/corpus/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchCorpus: (q: { q: string; collection?: string; match?: string; from?: number; to?: number; min_score?: number }) => {

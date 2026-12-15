@@ -679,6 +679,29 @@ export function createApp(engine: Engine, opts: AppOptions) {
     }
   });
   api.delete("/corpus/links", async (c) => c.json({ removed: engine.corpus.unlink(String((await c.req.json<{ path?: string }>()).path ?? "")) }));
+  // Books from the Internet Archive: give a link or an identifier; it's downloaded and read in the background.
+  api.get("/corpus/archive", (c) => c.json({ jobs: [...engine.archive.jobs.values()] }));
+  api.post("/corpus/archive", async (c) => {
+    const b = await c.req.json<{ link?: string; collection?: string; title?: string; published?: string; kind?: string; notes?: string }>();
+    if (!b.link) return c.json({ error: "give the book's Internet Archive link or identifier" }, 400);
+    try {
+      return c.json(engine.archive.start(b.link, b));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+  // A listing cut from its scan, the words matching ?mark= (names and addresses, | between) highlighted.
+  api.get("/corpus/:id/listing/:unit", async (c) => {
+    const unit = Number(c.req.param("unit").replace(/\.jpe?g$/i, ""));
+    const marks = (c.req.query("mark") ?? "").split("|").map((m) => m.trim()).filter(Boolean);
+    try {
+      const buf = await engine.listingCrop(c.req.param("id"), unit, marks);
+      if (!buf) return c.json({ error: "no scan for this listing" }, 404);
+      return new Response(new Uint8Array(buf), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 502);
+    }
+  });
   // A file's pictures (PolkaDot's crop of a listing).
   api.get("/corpus/:id/asset", (c) => {
     const p = engine.corpus.asset(c.req.param("id"), c.req.query("path") ?? "");

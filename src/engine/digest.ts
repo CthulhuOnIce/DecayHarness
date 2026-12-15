@@ -7,7 +7,7 @@
  * writer) consults a page of evidence, not hundreds of hits.
  */
 import { SOURCE_CATALOG } from "../core/lookups";
-import { houseNumbers, parseAddress } from "../core/names";
+import { houseNumbers, markMatches, parseAddress } from "../core/names";
 import type { ResearchHit } from "./research";
 
 export const DIGEST_FILE = "RESEARCH.md";
@@ -36,6 +36,8 @@ export interface TimelineRow {
   also?: boolean;
   /** A possible match: what it was close to. */
   why?: string;
+  /** What was searched that found it: the names and addresses to highlight in the listing. */
+  marks?: string[];
   hit: string;
 }
 
@@ -97,6 +99,28 @@ const areaOf = (h: ResearchHit) => (typeof h.item.data?.area_km2 === "number" ? 
 const MAYBE = 0.6;
 const STRONG = 0.85;
 
+/**
+ * A scanned listing's crop with every term that found it highlighted (the crop's URL names one;
+ * a listing found by "John A. Smith" and "712 Broadway" gets both marked).
+ */
+export function markedImage(url: string, terms: string[]): string {
+  if (!/^\/api\/corpus\/[^/]+\/listing\//.test(url) || !terms.length) return url;
+  const [base] = url.split("?");
+  return `${base}?mark=${encodeURIComponent([...new Set(terms)].join("|"))}`;
+}
+
+/** A listing with what matched in bold, for RESEARCH.md. */
+export function boldMarks(text: string, marks: string[] = []): string {
+  if (!marks.length) return text;
+  let out = "";
+  let at = 0;
+  for (const [a, b] of markMatches(text, marks)) {
+    out += `${text.slice(at, a)}**${text.slice(a, b)}**`;
+    at = b;
+  }
+  return out + text.slice(at);
+}
+
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 
 /** Build the digest from a run's research (dismissed results left out). */
@@ -131,8 +155,9 @@ export function buildDigest(
           ...(str(d.name) ? { name: str(d.name) } : {}),
           ...(str(d.address) ? { address: str(d.address) } : {}),
           ...(str(d.page) ? { page: str(d.page) } : {}),
-          ...(h.item.image ? { image: h.item.image } : {}),
+          ...(h.item.image ? { image: markedImage(h.item.image, h.terms) } : {}),
           by: "name",
+          ...(h.terms.length ? { marks: h.terms } : {}),
           hit: h.id,
           strength,
           ...(h.relevanceWhy ? { why: h.relevanceWhy } : h.terms.length ? { why: `close to “${h.terms[0]}”` } : {}),
@@ -152,7 +177,8 @@ export function buildDigest(
       ...(str(d.address) ? { address: str(d.address) } : {}),
       ...(str(d.page) ? { page: str(d.page) } : {}),
       ...(str(d.section) ? { section: str(d.section) } : {}),
-      ...(h.item.image ? { image: h.item.image } : {}),
+      ...(h.item.image ? { image: markedImage(h.item.image, h.terms) } : {}),
+      ...(h.terms.length ? { marks: h.terms } : {}),
       by,
       ...(number ? { number } : {}),
       ...(flow === "organization" && by === "address" ? { also: true } : {}),
@@ -203,7 +229,17 @@ export function buildDigest(
     (h) => (Number.isFinite(areaOf(h)) ? 10 - Math.log10(areaOf(h) + 1) : strength(h)),
   );
   const aerials = live.filter(isAerial).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.source.localeCompare(b.source));
-  const maybeKept = maybe.sort((a, b) => b.strength - a.strength).map(({ strength: _s, ...row }) => row);
+  // The same listing found by several searches is one possible match, under its strongest reading.
+  const maybeSeen = new Set<string>();
+  const maybeKept = maybe
+    .sort((a, b) => b.strength - a.strength)
+    .filter((m) => {
+      const k = `${m.year}|${m.listing.toLowerCase()}`;
+      if (maybeSeen.has(k) || seen.has(k)) return false;
+      maybeSeen.add(k);
+      return true;
+    })
+    .map(({ strength: _s, ...row }) => row);
   const shown = new Set([...first, ...yours, ...place, ...aerials].map((h) => h.id));
   for (const m of maybeKept) shown.add(m.hit);
   for (const t of kept) shown.add(t.hit);
@@ -311,12 +347,12 @@ export function digestMarkdown(d: Digest, subject: string, depth = 1): string {
     } else {
       out.push("| Year | Listing | Where | Found by |", "|---|---|---|---|");
       const own = d.timeline.filter((t) => !t.also);
-      for (const t of own) out.push(`| ${t.year} | ${cell(t.listing)} | ${cell(where(t))} | ${found(t)} |`);
+      for (const t of own) out.push(`| ${t.year} | ${cell(boldMarks(t.listing, t.marks))} | ${cell(where(t))} | ${found(t)} |`);
       for (const [y, n] of Object.entries(d.more)) out.push(`| ${y} | … and ${n} more (in the Research tab) | | |`);
       const also = d.timeline.filter((t) => t.also);
       if (also.length) {
         out.push("", "Also at its addresses:", "");
-        for (const [year, rows] of byYear(also)) out.push(`- ${year}: ${rows.map((t) => t.listing).join("; ")}`);
+        for (const [year, rows] of byYear(also)) out.push(`- ${year}: ${rows.map((t) => boldMarks(t.listing, t.marks)).join("; ")}`);
       }
       if (d.notListed.length) out.push("", `Not listed (neither the name nor the address): ${d.notListed.map((e) => `${e.year} (${e.title})`).join(", ")}.`);
     }
@@ -324,7 +360,7 @@ export function digestMarkdown(d: Digest, subject: string, depth = 1): string {
   }
   if (d.maybe.length) {
     out.push(`${h(2)} Possible matches`, "", "Close to a name or an address searched, but not clearly this subject (a misspelling, an OCR slip, a namesake). Check each against the scan.", "");
-    for (const t of d.maybe) out.push(`- ${t.year}: ${t.listing} (${where(t)})${t.why ? ` · ${t.why}` : ""}`);
+    for (const t of d.maybe) out.push(`- ${t.year}: ${boldMarks(t.listing, t.marks)} (${where(t)})${t.why ? ` · ${t.why}` : ""}`);
     out.push("");
   }
   const list = (title: string, hits: ResearchHit[]) => {

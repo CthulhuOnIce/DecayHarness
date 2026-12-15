@@ -15,6 +15,14 @@
  * the listing. Such folders can live under the corpus folder or anywhere,
  * linked by path (`link`), so a PolkaDot run's output is used where it is.
  *
+ * A book from the Internet Archive (a folder with ia.json and lines.json.gz, see archive.ts) is
+ * read the same way: its OCR read back into listings (directory-text.ts), each with its scan page
+ * and its words' boxes, so a result is a crop of the printed listing. A plain text file that reads
+ * like a directory (an Archive full text, `_djvu.txt`) is read into listings too, without crops.
+ *
+ * The index also holds each word as OCR may have misread it (folded: "Srnith" and "Smith" alike)
+ * and every word it has seen, so a search also finds a name or street printed a letter off.
+ *
  * Kept apart from the source library: a file is your working copy, not a
  * source; nothing goes into an article until a stage saves it or a person
  * cites it from the Research tab.
@@ -24,7 +32,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type ColumnMap, guessColumns, readTable, rowNameAddress } from "../core/delimited";
-import { type NameShape, canonicalTokens, guessShape, matchName, parseAddress, parsePerson } from "../core/names";
+import { type Listing, looksLikeDirectory, parseDirectoryText } from "../core/directory-text";
+import { type NameShape, bareBusiness, canonicalTokens, guessShape, matchName, ocrFold, oneSlip, parseAddress, parsePerson } from "../core/names";
+import { isArchiveFolder, readArchiveLines } from "./archive";
 
 export const CORPUS_EXTENSIONS = [".csv", ".tsv", ".txt", ".md"];
 
@@ -42,8 +52,10 @@ export interface CorpusMeta {
   columns?: ColumnMap;
   /** What its names are: people, businesses, or either (default auto). */
   names?: "person" | "business" | "auto";
-  /** Text files: one unit per line or per paragraph (default: guessed). */
-  units?: "lines" | "paragraphs";
+  /** Text files: one unit per line, per paragraph, or per directory listing (default: guessed). */
+  units?: "lines" | "paragraphs" | "listings";
+  /** An Internet Archive book (its listings have scan crops). */
+  archive?: boolean;
   /** Made by PolkaDot (a parsed scan of a directory): its rows have crops. */
   polkadot?: boolean;
 }
@@ -83,6 +95,8 @@ export interface CorpusHit {
   row?: Record<string, string>;
   /** A picture of the unit (PolkaDot's crop of the listing), its path in the file's folder. */
   image?: string;
+  /** The listing can be cropped from its scan page (an Internet Archive book). */
+  scan?: number;
   score: number;
   why: string;
 }
@@ -107,7 +121,13 @@ CREATE TABLE IF NOT EXISTS corpus_files (id TEXT PRIMARY KEY, collection TEXT NO
 CREATE TABLE IF NOT EXISTS corpus_units (file_id TEXT NOT NULL, n INTEGER NOT NULL, page TEXT, year TEXT, name TEXT, address TEXT, text TEXT NOT NULL, row TEXT);
 CREATE INDEX IF NOT EXISTS corpus_units_file ON corpus_units(file_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS corpus_fts USING fts5(words, tokenize = 'unicode61');
+CREATE TABLE IF NOT EXISTS corpus_vocab (word TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS corpus_state (key TEXT PRIMARY KEY, value TEXT);
 `;
+/** Bumped when what the index holds changes: every file is read again. */
+const INDEX_VERSION = "2";
+/** Folded words go in the index under this prefix ("qxsmlth"), apart from the words as printed. */
+const FOLD = "qx";
 
 /** PolkaDot's tables worth searching (businesses.csv and business_index.csv repeat entries.csv). */
 const POLKADOT_TABLES = ["entries.csv", "ads.csv"];
@@ -132,6 +152,11 @@ export class Corpus {
     try {
       db.exec("ALTER TABLE corpus_files ADD COLUMN abs TEXT");
     } catch {}
+    const v = db.query("SELECT value FROM corpus_state WHERE key = 'version'").get() as Row | null;
+    if (v?.value !== INDEX_VERSION) {
+      db.exec("UPDATE corpus_files SET sig = ''");
+      db.query("INSERT OR REPLACE INTO corpus_state (key, value) VALUES ('version', ?)").run(INDEX_VERSION);
+    }
     mkdirSync(dir, { recursive: true });
   }
 
@@ -230,9 +255,11 @@ export class Corpus {
     const path = this.absPath(r as never);
     // A PolkaDot edition is described once, for its entries and its ads.
     const { columns: _c, units: _u, polkadot: _p, ...rest } = { ...f.meta, ...meta };
-    const sidecar = f.meta.polkadot ? join(dirname(path), "source.json") : `${path}.source.json`;
-    writeFileSync(sidecar, `${JSON.stringify(cleanMeta(f.meta.polkadot ? rest : { ...f.meta, ...meta }), null, 2)}\n`);
-    if (f.meta.polkadot) this.sync();
+    const folder = f.meta.polkadot || f.meta.archive;
+    const sidecar = folder ? join(dirname(path), "source.json") : `${path}.source.json`;
+    const { archive: _a, ...kept } = rest as CorpusMeta;
+    writeFileSync(sidecar, `${JSON.stringify(cleanMeta(folder ? kept : { ...f.meta, ...meta }), null, 2)}\n`);
+    if (folder) this.sync();
     else this.indexFile(path, f.path, f.collection, !!f.linked);
     return this.get(id)!;
   }
@@ -242,7 +269,9 @@ export class Corpus {
     if (!f) return false;
     if (f.linked) throw new Error(`${f.path} is in a linked folder: unlink the folder instead (its files are yours, and are left alone)`);
     const path = join(this.dir, f.path);
-    for (const p of [path, ...sidecars(path)]) if (existsSync(p)) rmSync(p);
+    // An Internet Archive book is its folder (its OCR, its description, the scan pages fetched).
+    if (f.meta.archive && isArchiveFolder(dirname(path))) rmSync(dirname(path), { recursive: true, force: true });
+    else for (const p of [path, ...sidecars(path)]) if (existsSync(p)) rmSync(p);
     this.drop(id);
     return true;
   }
@@ -258,6 +287,10 @@ export class Corpus {
     // rel: the path shown (and the id), "<collection>/…"; collection: the first folder.
     const walk = (dir: string, rel: string, collection: string | null, linked: boolean, depth = 0) => {
       if (!existsSync(dir) || depth > 6) return;
+      if (isArchiveFolder(dir)) {
+        consider(join(dir, "ia.json"), join(rel, "ia.json"), collection ?? "files", linked);
+        return;
+      }
       if (isPolkaDot(dir)) {
         for (const t of POLKADOT_TABLES) if (existsSync(join(dir, t))) consider(join(dir, t), join(rel, t), collection ?? "files", linked);
         return;
@@ -293,16 +326,44 @@ export class Corpus {
   private indexFile(path: string, rel = relative(this.dir, path), collection?: string, linked = false): void {
     const id = fileId(rel);
     collection ??= rel.includes("/") || rel.includes("\\") ? rel.split(/[\\/]/)[0]! : "files";
-    const text = readFileSync(path, "utf8");
+    const archive = basename(path) === "ia.json" && isArchiveFolder(dirname(path));
+    const text = archive ? "" : readFileSync(path, "utf8");
     const polka = POLKADOT_TABLES.includes(basename(path)) && isPolkaDot(dirname(path));
-    const { meta, described } = polka ? readPolkaDotMeta(dirname(path), basename(path)) : readMeta(path);
+    const { meta, described } = archive ? readArchiveMeta(dirname(path)) : polka ? readPolkaDotMeta(dirname(path), basename(path)) : readMeta(path);
     const table = [".csv", ".tsv"].includes(extname(path).toLowerCase());
     const units: { page?: string; year?: string; name?: string; address?: string; text: string; row?: Record<string, string> }[] = [];
     let columns: string[] | undefined;
     // A directory's year: what its description says, else its title's, else its file name's ("polk-1925.csv").
     const fileYear = yearOf(meta.published) ?? yearOf(meta.title) ?? yearOf(basename(path)) ?? yearOf(basename(dirname(path)));
     if (fileYear && !meta.published) meta.published = fileYear;
-    if (polka) {
+    // A directory's OCR read back into listings: its name, address, printed page, and where it is on the scan.
+    const listingUnits = (ls: Listing[]) => {
+      for (const l of ls)
+        units.push({
+          ...(l.name ? { name: l.name } : {}),
+          ...(l.address ? { address: l.address } : {}),
+          year: fileYear,
+          ...(l.page ? { page: l.page } : l.scan !== undefined && archive ? { page: `scan ${l.scan + 1}` } : {}),
+          text: l.text,
+          row: {
+            ...(l.printed !== l.text ? { printed: l.printed } : {}),
+            kind: l.kind,
+            ...(l.section ? { section: l.section } : {}),
+            ...(l.addresses ? { addresses: l.addresses.join("; ") } : {}),
+            ...(l.scan !== undefined ? { scan: String(l.scan) } : {}),
+            ...(l.boxes?.length ? { lines: [...(l.context ?? []), ...l.lines].join(",") } : {}),
+          },
+        });
+    };
+    if (archive) {
+      meta.units = "listings";
+      listingUnits(parseDirectoryText(readArchiveLines(dirname(path))));
+    } else if (!table && !polka && (meta.units === "listings" || (!meta.units && looksLikeDirectory(text)))) {
+      meta.units = "listings";
+      const lines = text.split(/\r?\n/);
+      let scan = 0;
+      listingUnits(parseDirectoryText(lines.map((l) => (l.includes("\f") ? (scan++, { text: l.replace(/\f/g, "") }) : { text: l }))));
+    } else if (polka) {
       const t = readTable(text);
       columns = t.header;
       meta.columns = { name: "name", address: "address", page: "printed_page", note: "occupation", kind: "kind" };
@@ -372,14 +433,25 @@ export class Corpus {
       this.drop(id);
       this.db
         .query("INSERT INTO corpus_files (id, collection, path, type, sig, size, meta, described, columns, units, indexed, abs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, collection, rel, table ? "table" : "text", signature(path), st.size, JSON.stringify(meta), described ? 1 : 0, columns ? JSON.stringify(columns) : null, units.length, Date.now(), linked ? path : null);
+        .run(id, collection, rel, table ? "table" : "text", signature(path), archive ? folderSize(dirname(path)) : st.size, JSON.stringify(meta), described ? 1 : 0, columns ? JSON.stringify(columns) : null, units.length, Date.now(), linked ? path : null);
       const ins = this.db.query("INSERT INTO corpus_units (file_id, n, page, year, name, address, text, row) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING rowid");
       const fts = this.db.query("INSERT INTO corpus_fts (rowid, words) VALUES (?, ?)");
+      const vocab = this.db.query("INSERT OR IGNORE INTO corpus_vocab (word) VALUES (?)");
+      const words = new Set<string>();
       units.forEach((u, n) => {
         const r = ins.get(id, n, u.page ?? null, u.year ?? null, u.name ?? null, u.address ?? null, u.text, u.row ? JSON.stringify(u.row) : null) as Row;
-        // The words in one spelling each, so any printed form finds it.
-        fts.run(r.rowid, canonicalTokens([u.text, u.name, u.address].filter(Boolean).join(" ")).join(" "));
+        // The words in one spelling each, so any printed form finds it; and as OCR may have misread them.
+        const toks = canonicalTokens([u.text, u.name, u.address].filter(Boolean).join(" "));
+        const folded = new Set<string>();
+        for (const t of toks) {
+          if (/^[a-z]{3,}$/.test(t)) {
+            folded.add(FOLD + ocrFold(t));
+            words.add(t);
+          } else if (/[a-z]/.test(t) && /\d/.test(t) && t.length >= 3) folded.add(FOLD + ocrFold(t));
+        }
+        fts.run(r.rowid, [...toks, ...folded].join(" "));
       });
+      for (const w of words) vocab.run(w);
     })();
   }
 
@@ -396,7 +468,7 @@ export class Corpus {
     const shape = !query.match || query.match === "auto" ? guessShape(q) : query.match;
     const min = query.minScore ?? 0.6;
     const limit = Math.max(1, query.limit ?? 20);
-    const fts = ftsFor(q, shape);
+    const fts = ftsFor(q, shape, (w) => this.nearWords(w));
     if (!fts) return [];
     const filters: string[] = [];
     const args: (string | number)[] = [];
@@ -428,12 +500,41 @@ export class Corpus {
         text: r.text,
         ...(r.row ? { row: JSON.parse(r.row) } : {}),
         ...(r.row && file.meta.polkadot && JSON.parse(r.row).crop ? { image: JSON.parse(r.row).crop as string } : {}),
+        ...(r.row && file.meta.archive && JSON.parse(r.row).lines ? { scan: Number(JSON.parse(r.row).scan) } : {}),
         score: m.score,
         why: m.why,
       });
     }
     hits.sort((a, b) => b.score - a.score || Number(a.year ?? 0) - Number(b.year ?? 0) || a.unit - b.unit);
     return hits.slice(0, limit);
+  }
+
+  /** Words in the index a letter off `w` ("broadwav" for "broadway"), for searching past OCR's slips. */
+  nearWords(w: string): string[] {
+    if (w.length < 5 || !/^[a-z]+$/.test(w)) return [];
+    const rows = this.db.query("SELECT word FROM corpus_vocab WHERE word >= ? AND word < ? AND length(word) BETWEEN ? AND ?").all(w[0]!, String.fromCharCode(w.charCodeAt(0) + 1), w.length - 1, w.length + 1) as Row[];
+    return rows.map((r) => String(r.word)).filter((x) => x !== w && oneSlip(x, w));
+  }
+
+  /**
+   * Where a listing is on its scan: the book's folder, the scan page, and its words' boxes (in the
+   * OCR's pixels), for a crop. Null for a unit that has none.
+   */
+  listing(id: string, n: number): { dir: string; scan: number; page: [number, number]; boxes: import("../core/directory-text").WordBox[]; text: string } | null {
+    const f = this.db.query("SELECT path, abs, meta FROM corpus_files WHERE id = ?").get(id) as Row | null;
+    if (!f || !JSON.parse(f.meta).archive) return null;
+    const u = this.db.query("SELECT row, text FROM corpus_units WHERE file_id = ? AND n = ?").get(id, n) as Row | null;
+    const row = u?.row ? (JSON.parse(u.row) as Record<string, string>) : null;
+    if (!row?.lines || row.scan === undefined) return null;
+    const dir = dirname(this.absPath(f as never));
+    const lines = archiveLines(dir);
+    const boxes = row.lines
+      .split(",")
+      .map(Number)
+      .flatMap((k) => lines[k]?.boxes ?? []);
+    const info = JSON.parse(readFileSync(join(dir, "ia.json"), "utf8")) as { pages: [number, number][] };
+    const scan = Number(row.scan);
+    return { dir, scan, page: info.pages[scan] ?? [0, 0], boxes, text: String(u!.text) };
   }
 
   stats(): { files: number; units: number; collections: string[] } {
@@ -444,23 +545,75 @@ export class Corpus {
   }
 }
 
-/** The FTS query that finds the candidates: the surname, the street, the distinctive words. */
-function ftsFor(q: string, shape: NameShape | "text"): string | null {
+/**
+ * The FTS query that finds the candidates: the surname, the street, the distinctive words, each
+ * also as OCR may have misread it (folded) and as the index has it a letter off. Scoring decides.
+ */
+function ftsFor(q: string, shape: NameShape | "text", near: (w: string) => string[] = () => []): string | null {
+  const any = (w: string) => {
+    const forms = [ftsWord(w)];
+    if (/[a-z]/.test(w) && w.length >= 3) forms.push(ftsWord(FOLD + ocrFold(w)));
+    for (const n of near(w)) forms.push(ftsWord(n));
+    return forms.length > 1 ? `(${[...new Set(forms)].join(" OR ")})` : forms[0]!;
+  };
   if (shape === "person") {
     const p = parsePerson(q);
     const s = p ? canonicalTokens(p.surname)[0] : undefined;
     if (!s) return null;
     // And the names that start the same way, for a surname misread later on ("Smiht", "Smyth"): scored, they become possible matches.
-    return /^[a-z]{4,}$/.test(s) ? `${ftsWord(s)} OR ${s.slice(0, 2)}*` : ftsWord(s);
+    return /^[a-z]{4,}$/.test(s) ? `${any(s)} OR ${s.slice(0, 2)}*` : any(s);
   }
   if (shape === "address") {
     const a = parseAddress(q);
     const street = a ? canonicalTokens(a.name) : [];
-    return street.length ? street.map(ftsWord).join(" ") : null;
+    return street.length ? street.map(any).join(" ") : null;
   }
-  const words = canonicalTokens(q).filter((w) => w.length > 1 && !["the", "and", "of", "co", "company", "inc"].includes(w));
+  const words = canonicalTokens(shape === "business" ? bareBusiness(q) || q : q).filter((w) => w.length > 1 && !["the", "and", "of", "co", "company", "inc"].includes(w));
   if (!words.length) return null;
-  return shape === "text" ? words.map(ftsWord).join(" ") : words.map(ftsWord).join(" OR ");
+  return shape === "text" ? words.map(ftsWord).join(" ") : words.map(any).join(" OR ");
+}
+
+/** A book's OCR lines, kept in memory for crops (a book is read once). */
+const archiveCache = new Map<string, { sig: string; lines: import("../core/directory-text").RawLine[] }>();
+function archiveLines(dir: string) {
+  const p = join(dir, "lines.json.gz");
+  const sig = existsSync(p) ? String(statSync(p).mtimeMs) : "";
+  const have = archiveCache.get(dir);
+  if (have?.sig === sig) return have.lines;
+  const lines = readArchiveLines(dir);
+  archiveCache.set(dir, { sig, lines });
+  if (archiveCache.size > 4) archiveCache.delete(archiveCache.keys().next().value!);
+  return lines;
+}
+
+/** What an Internet Archive book is: its source.json (yours to edit), else what the Archive said. */
+function readArchiveMeta(dir: string): { meta: CorpusMeta; described: boolean } {
+  let info: { title?: string; year?: string; publisher?: string; url?: string; identifier?: string } = {};
+  try {
+    info = JSON.parse(readFileSync(join(dir, "ia.json"), "utf8"));
+  } catch {}
+  let meta: Partial<CorpusMeta> = {
+    title: info.title || basename(dir),
+    kind: "directory",
+    ...(info.year ? { published: info.year } : {}),
+    ...(info.publisher ? { publisher: info.publisher } : {}),
+    ...(info.url ? { url: info.url } : {}),
+  };
+  let described = false;
+  try {
+    const v = JSON.parse(readFileSync(join(dir, "source.json"), "utf8")) as Partial<CorpusMeta>;
+    if (v && typeof v === "object") {
+      meta = { ...meta, ...v };
+      described = true;
+    }
+  } catch {}
+  return { meta: cleanMeta({ ...meta, names: "auto", archive: true }), described };
+}
+
+function folderSize(dir: string): number {
+  let n = 0;
+  for (const f of ["ia.json", "lines.json.gz"]) if (existsSync(join(dir, f))) n += statSync(join(dir, f)).size;
+  return n;
 }
 
 /** How well a unit matches: a table row on its name or address column, a line of text on its words. */
@@ -561,7 +714,11 @@ function cleanMeta(m: Partial<CorpusMeta>): CorpusMeta {
 
 /** What a file is on disk, its sidecar's included (a new or changed description reindexes it). */
 function signature(path: string): string {
-  const folder = POLKADOT_TABLES.includes(basename(path)) ? ["document.json", "source.json", "source.yaml", "source.yml"].map((f) => join(dirname(path), f)) : [];
+  const folder = POLKADOT_TABLES.includes(basename(path))
+    ? ["document.json", "source.json", "source.yaml", "source.yml"].map((f) => join(dirname(path), f))
+    : basename(path) === "ia.json"
+      ? ["lines.json.gz", "source.json"].map((f) => join(dirname(path), f))
+      : [];
   return [path, ...sidecars(path), ...folder].map((p) => (existsSync(p) ? `${statSync(p).mtimeMs}:${statSync(p).size}` : "-")).join("|");
 }
 

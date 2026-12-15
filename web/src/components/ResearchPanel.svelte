@@ -11,6 +11,7 @@
   import { live } from "../lib/live.svelte";
   import { attempt, toasts } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
+  import Marked from "./Marked.svelte";
 
   let { runId, onchanged }: { runId: string; onchanged?: () => void } = $props();
 
@@ -189,6 +190,16 @@
     digest?.flow === "building" ? "Tenants by year" : digest?.flow === "person" ? "Where they lived and worked" : digest?.flow === "organization" ? "Listings and locations" : "In the directories",
   );
   const foundBy = (t: TimelineRow) => (t.by === "both" ? "name + address" : t.by === "partial" ? "check: partial name" : t.by);
+  /** A directory listing (one of your files): it gets the directory look and its matches marked. */
+  const isDirectory = (h: ResearchHit) => h.source === "corpus";
+  const dirLabel = (h: ResearchHit) => {
+    const d = h.item.data ?? {};
+    const year = String(d.year ?? h.item.date ?? "").slice(0, 4);
+    return ["Directory", year, d.page ? `p. ${d.page}` : ""].filter(Boolean).join(" · ").replace("Directory · ", "Directory ");
+  };
+  /** A scanned listing's crop, every term that found it highlighted. */
+  const markedImage = (url: string, terms: string[]) =>
+    /^\/api\/corpus\/[^/]+\/listing\//.test(url) && terms.length ? `${url.split("?")[0]}?mark=${encodeURIComponent([...new Set(terms)].join("|"))}` : url;
   const host = (u?: string) => (u ? u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] : "");
 </script>
 
@@ -337,7 +348,7 @@
               {@const h = hits?.find((x) => x.id === t.hit)}
               <tr>
                 <td class="year">{t.year}</td>
-                <td><span class="mono">{t.listing}</span>{#if t.why}<div class="small muted">{t.why}</div>{/if}{#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}</td>
+                <td><span class="mono"><Marked text={t.listing} marks={t.marks ?? []} /></span>{#if t.why}<div class="small muted">{t.why}</div>{/if}{#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}</td>
                 <td class="small muted">{t.edition}{t.page ? `, p. ${t.page}` : ""}</td>
                 <td class="acts">
                   {#if h && !h.dismissed}
@@ -446,7 +457,7 @@
             <td class="mono small">{newYear || rows[i - 1]!.address !== t.address ? (t.address ?? t.number ?? "") : ""}</td>
           {/if}
           <td>
-            <span class="mono">{building && t.name ? t.name : t.listing}</span>
+            <span class="mono"><Marked text={building && t.name ? t.name : t.listing} marks={t.marks ?? []} /></span>
             {#if !building || t.by !== "address"}<span class="badge" class:waiting={t.by === "partial"} title="What it matched">{foundBy(t)}</span>{/if}
             {#if t.image}<div><a href={t.image} target="_blank" rel="noopener"><img class="crop" src={t.image} alt={t.listing} loading="lazy" /></a></div>{/if}
           </td>
@@ -464,7 +475,7 @@
 {/snippet}
 
 {#snippet hitCard(h: ResearchHit)}
-<li class="card hit" class:dismissed={h.dismissed}>
+<li class="card hit" class:dismissed={h.dismissed} class:directory={isDirectory(h)}>
   <div class="row wrap top">
     <div class="grow">
       <div class="title">
@@ -474,12 +485,20 @@
         {[h.item.date, h.sourceTitle, h.item.publisher, h.item.distance !== undefined ? `${h.item.distance} m away` : "", h.item.url && !h.item.cite ? host(h.item.url) : "", h.item.cite ? `cites ${h.item.cite.title}${h.item.cite.detail ? `, ${h.item.cite.detail}` : ""}` : ""].filter(Boolean).join(" · ")}
       </div>
     </div>
+    {#if isDirectory(h)}<span class="badge dir" title="A listing in one of your directories">{dirLabel(h)}</span>{/if}
     {#if h.relevanceBy}<span class="badge succeeded" title={`It ${h.relevanceBy === "both" ? "names the subject, at its address" : h.relevanceBy === "name" ? "names the subject" : "is at the subject's address"}: ${h.relevanceWhy ?? ""}`}>{h.relevanceBy === "both" ? "name + address" : h.relevanceBy}</span>{/if}
     {#if h.score !== undefined}<span class="badge" title="How well it matches what was searched for">{Math.round(h.score * 100)}%</span>{/if}
     {#if h.cited}<span class="badge succeeded" title="In the bundle's sources">cited</span>{/if}
   </div>
-  {#if h.item.image}<a href={h.item.image} target="_blank" rel="noopener"><img class="thumb" src={h.item.image} alt="" loading="lazy" /></a>{/if}
-  {#if h.item.text}<p class="small text">{h.item.text.length > 500 ? `${h.item.text.slice(0, 499)}…` : h.item.text}</p>{/if}
+  {#if h.item.image}<a href={markedImage(h.item.image, h.terms)} target="_blank" rel="noopener"><img class={isDirectory(h) ? "crop" : "thumb"} src={markedImage(h.item.image, h.terms)} alt="" loading="lazy" /></a>{/if}
+  {#if h.item.text}
+    {#if isDirectory(h)}
+      {@const [listing, ...rest] = h.item.text.split("\n")}
+      <p class="small text"><span class="mono listing"><Marked text={listing ?? ""} marks={h.terms} /></span>{#if rest.length}<br /><span class="muted">{rest.join(" ")}</span>{/if}</p>
+    {:else}
+      <p class="small text">{h.item.text.length > 500 ? `${h.item.text.slice(0, 499)}…` : h.item.text}</p>
+    {/if}
+  {/if}
   <div class="small muted meta">
     {#if h.subject}For <b>{h.subject}</b> · {/if}found by {h.stages.map((s) => s.title).join(", ")}{#if h.terms.length}{" "}for {#each h.terms.slice(0, 8) as t, i (i)}<span class="chip-v">{t}</span>{/each}{#if h.terms.length > 8} … {h.terms.length - 8} more{/if}{/if} · {ago(h.first)}
     {#if h.used?.length}<div>Added: {h.used.join("; ")}</div>{/if}
@@ -613,6 +632,16 @@
   .sec {
     margin: 8px 0 0;
     font-size: 15px;
+  }
+  .hit.directory {
+    border-left: 4px solid #e0a800;
+  }
+  .badge.dir {
+    background: color-mix(in srgb, #ffd400 30%, var(--panel, transparent));
+    border-color: #e0a800;
+  }
+  .listing {
+    font-size: 13px;
   }
   .timeline {
     width: 100%;

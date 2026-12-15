@@ -60,6 +60,7 @@ import { HttpCache } from "./cache";
 import { type LibrarySource, Library } from "./library";
 import { type LookupOutcome, Lookups, expandArgs } from "./lookup";
 import { Corpus } from "./corpus";
+import { ArchiveImports, cropListing } from "./archive";
 import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdown } from "./digest";
 import { useCorpus, useMaps } from "./sources";
 import { type MapMeta, MapLibrary } from "./maps/library";
@@ -242,6 +243,8 @@ export class Engine {
   readonly library: Library;
   /** Your own files to search (CSV and text), in <data>/corpus. */
   readonly corpus: Corpus;
+  /** Books brought in from the Internet Archive (into the corpus). */
+  readonly archive: ArchiveImports;
   /** Your maps (Workbench books, county aerials), in <data>/maps: every place lookup crops them. */
   readonly maps: MapLibrary;
   /** County aerials offered only as downloads, converted into Your maps with GDAL. */
@@ -254,6 +257,13 @@ export class Engine {
   readonly lookups: Lookups;
   private siteFetch: typeof fetch;
 
+  /** A listing cut from its scan page (an Internet Archive book), what matched `marks` highlighted. */
+  async listingCrop(fileId: string, unit: number, marks: string[]): Promise<Buffer | null> {
+    const l = this.corpus.listing(fileId, unit);
+    if (!l) return null;
+    return cropListing(l, marks, (dir, scan) => this.archive.page(dir, scan));
+  }
+
   constructor(private opts: EngineOptions) {
     this.settings = opts.settings ?? new SettingsStore();
     this.store = opts.store;
@@ -264,6 +274,7 @@ export class Engine {
     this.library = new Library(this.store.db);
     this.corpus = new Corpus(this.store.db, join(this.opts.dataDir, "corpus"));
     useCorpus(this.corpus);
+    this.archive = new ArchiveImports(join(this.opts.dataDir, "corpus"), () => this.corpus.sync(), ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.maps = new MapLibrary(join(this.opts.dataDir, "maps"));
     useMaps(this.maps);
     this.countyAerials = new CountyAerials(this.maps, join(this.opts.dataDir, "maps", "downloads"), () => {}, ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
@@ -2560,10 +2571,11 @@ export class Engine {
     const phrases = searchPhrases(flow, own, names, places);
     if (phrases.length && !skip.has("newspapers")) {
       const parts: string[] = [];
-      const rs = [
-        await search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q })),
-        await search("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })),
-      ];
+      // The two papers' sites at once: each still gets every phrase and every page of results.
+      const rs = await Promise.all([
+        search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q })),
+        search("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })),
+      ]);
       for (const r of rs) parts.push(r.failed ? `${r.title} ✗ ${r.why}` : `${r.title} ${r.items.length}`);
       const n = rs.reduce((k, r) => k + r.items.length, 0);
       const naming = this.research(run.id).filter((h) => (h.source === "hoosier_chronicles" || h.source === "loc_newspapers") && (h.subject ?? undefined) === who && (h.relevanceBy === "name" || h.relevanceBy === "both" || h.relevanceBy === "address")).length;

@@ -571,6 +571,28 @@ the name (Last name, First name) or the address (No., Street) is put back
 together (`Smith John A`, `900 Bway`); the year comes from *Describe*, the
 title, or the file's or folder's name (`gary-1958-householders.csv`).
 
+**From the Internet Archive.** Paste a scanned directory's link (`archive.org/details/…`) or
+identifier into Library › *Your files* › *From the Internet Archive* (or `POST /api/corpus/archive`
+with `{ "link": … }`). DecayHarness downloads its OCR with every word's place on the page
+(`_djvu.xml`; the full text where there's none) into `<data>/corpus/archive/<identifier>/` and reads
+it into listings:
+
+- an entry that wraps onto the next line is put back together, and a word split at a line's end rejoined;
+- a surname printed once (or as a ditto mark) is carried down to the entries under it;
+- in the street guide, each householder gets the house number and street they're listed under;
+- the printed page comes from the running heads, checked against their neighbours;
+- headings, ads and lines that fit no pattern are kept as listings of their own: nothing is dropped.
+
+Each result shows the listing cut from its scan page, with what was searched highlighted (the page
+is fetched from the Archive the first time and kept). A plain text file that reads like a directory
+(an Archive `_djvu.txt`, say) is read into listings the same way, without the crops.
+
+**Misreadings.** The index keeps each word as OCR may have misread it (rn for m, 1 for l, 0 for o),
+and every word it has seen, so "John A. Smith" also finds "Srnith Jno A" (a strong match) and a
+street a letter off ("Broadwav": a possible match, to check). In the Research tab and RESEARCH.md,
+the words that matched are highlighted in each directory listing (bold in RESEARCH.md), and directory
+results are marked "Directory 1922 · p. 137" with a yellow edge.
+
 **Other files.** Library › *Your files* takes CSV, TSV and text files, or drop them into
 `<data>/corpus/<collection>/` (they're indexed when next searched). Describe
 each once, in the UI or a sidecar beside it (`polk-1925.csv.source.yaml`):

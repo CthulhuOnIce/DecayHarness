@@ -6,7 +6,9 @@
    * file describes, with the page.
    */
   import { onMount } from "svelte";
-  import { type CorpusFile, type CorpusHit, type CorpusLink, type CorpusMeta, api } from "../lib/api";
+  import { onDestroy } from "svelte";
+  import { type ArchiveJob, type CorpusFile, type CorpusHit, type CorpusLink, type CorpusMeta, api } from "../lib/api";
+  import Marked from "./Marked.svelte";
   import { ago } from "../lib/format";
   import { attempt, toasts } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
@@ -26,6 +28,40 @@
   let match = $state("auto");
   let hits = $state<CorpusHit[] | null>(null);
   let searching = $state(false);
+  let searched = $state("");
+  // A book from the Internet Archive, by its link.
+  let iaLink = $state("");
+  let iaTitle = $state("");
+  let iaYear = $state("");
+  let jobs = $state<ArchiveJob[]>([]);
+  let poll: ReturnType<typeof setInterval> | undefined;
+  async function watchJobs() {
+    const r = await api.archiveJobs().catch(() => null);
+    if (!r) return;
+    const wasRunning = jobs.some((j) => !["done", "failed"].includes(j.state));
+    jobs = r.jobs;
+    const running = jobs.some((j) => !["done", "failed"].includes(j.state));
+    if (wasRunning && !running) void load();
+    if (!running && poll) {
+      clearInterval(poll);
+      poll = undefined;
+    }
+  }
+  async function addArchive(e: SubmitEvent) {
+    e.preventDefault();
+    if (!iaLink.trim()) return;
+    const r = await attempt(() => api.addFromArchive({ link: iaLink.trim(), ...(iaTitle.trim() ? { title: iaTitle.trim() } : {}), ...(iaYear.trim() ? { published: iaYear.trim() } : {}) }));
+    if (!r) return;
+    iaLink = iaTitle = iaYear = "";
+    jobs = [...jobs.filter((j) => j.identifier !== r.identifier), r];
+    poll ??= setInterval(watchJobs, 1500);
+  }
+  onMount(() => {
+    void watchJobs().then(() => {
+      if (jobs.some((j) => !["done", "failed"].includes(j.state))) poll ??= setInterval(watchJobs, 1500);
+    });
+  });
+  onDestroy(() => poll && clearInterval(poll));
 
   async function load() {
     try {
@@ -100,6 +136,7 @@
     searching = true;
     const r = await attempt(() => api.searchCorpus({ q: q.trim(), match }));
     searching = false;
+    searched = q.trim();
     hits = r?.hits ?? [];
   }
   const kb = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
@@ -163,6 +200,34 @@
   </div>
 </form>
 
+<form class="card card-pad form" onsubmit={addArchive}>
+  <div class="field">
+    <b>From the Internet Archive</b>
+    <span class="hint">
+      Paste a scanned book's link (<code>archive.org/details/…</code>) or identifier. Its OCR is downloaded with every word's place on the page and read into listings: entries put back together
+      across line breaks, surnames carried down, the street guide's households given their house numbers. Each result shows the listing cut from its scan, what matched highlighted.
+    </span>
+  </div>
+  <div class="row wrap gap linkrow">
+    <input class="grow" type="text" bind:value={iaLink} placeholder="https://archive.org/details/gary-city-directory-1922-images" />
+    <input type="text" bind:value={iaTitle} placeholder="Title (default: the Archive's)" />
+    <input type="text" bind:value={iaYear} placeholder="Year" size="6" />
+    <button class="btn primary" disabled={!iaLink.trim()}>Add</button>
+  </div>
+  {#if jobs.length}
+    <ul class="links">
+      {#each jobs as j (j.identifier)}
+        <li class="row gap">
+          {#if !["done", "failed"].includes(j.state)}<span class="spinner"></span>{:else}<Icon name="file" size={14} />{/if}
+          <code>{j.identifier}</code>
+          <span class="grow small {j.state === 'failed' ? 'err' : 'muted'}">{j.message}</span>
+          {#if !["done", "failed"].includes(j.state)}<progress max="1" value={j.progress}></progress>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</form>
+
 <form class="row wrap gap search" onsubmit={search}>
   <input type="search" bind:value={q} placeholder="Try a search: John A. Smith, 404 W 5th Avenue, Palace Theatre" />
   <select bind:value={match}>
@@ -183,8 +248,9 @@
         <li class="card hit">
           <div class="row wrap"><b class="grow">{h.name ?? h.address ?? h.text.slice(0, 80)}</b><span class="badge" title={h.why}>{Math.round(h.score * 100)}%</span></div>
           <div class="small muted">{[h.file.meta.title, h.page ? `p. ${h.page}` : "", h.year].filter(Boolean).join(" · ")}</div>
-          <div class="small mono">{h.text}</div>
-          {#if h.image}<a href={api.corpusAsset(h.file.id, h.image)} target="_blank" rel="noopener"><img class="crop" src={api.corpusAsset(h.file.id, h.image)} alt="" loading="lazy" /></a>{/if}
+          <div class="small mono"><Marked text={h.text} marks={[searched]} /></div>
+          {#if h.image}<a href={api.corpusAsset(h.file.id, h.image)} target="_blank" rel="noopener"><img class="crop" src={api.corpusAsset(h.file.id, h.image)} alt="" loading="lazy" /></a>
+          {:else if h.scan !== undefined}<a href={api.corpusListing(h.file.id, h.unit, [searched])} target="_blank" rel="noopener"><img class="crop" src={api.corpusListing(h.file.id, h.unit, [searched])} alt="The listing on its scan" loading="lazy" /></a>{/if}
         </li>
       {/each}
     </ul>
@@ -205,8 +271,10 @@
           <div class="grow">
             <b>{f.meta.title}</b>
             {#if f.meta.polkadot}<span class="badge" title="A scanned directory parsed by PolkaDot">PolkaDot</span>{/if}
+            {#if f.meta.archive}<span class="badge" title="A scanned book from the Internet Archive, read into listings, each cropped from its scan">Internet Archive</span>{/if}
+            {#if !f.meta.archive && f.meta.units === "listings"}<span class="badge" title="Read as a directory: entries put back together across line breaks, surnames carried down">read as a directory</span>{/if}
             {#if f.linked}<span class="badge" title="Searched where it is">linked</span>{/if}
-            {#if !f.described}<span class="badge" title="Say what document this is, so citations name it">{f.meta.polkadot ? "title guessed" : "not described"}</span>{/if}
+            {#if !f.described}<span class="badge" title="Say what document this is, so citations name it">{f.meta.polkadot || f.meta.archive ? "title guessed" : "not described"}</span>{/if}
             <div class="small muted">
               {[f.collection, f.name, f.type === "table" ? `${f.units} rows` : `${f.units} ${f.meta.units ?? "passages"}`, kb(f.size), f.meta.publisher, f.meta.published, `indexed ${ago(f.indexed)}`].filter(Boolean).join(" · ")}
             </div>

@@ -448,9 +448,116 @@ export interface NameMatch {
 export function matchName(query: string, text: string, shape: NameShape | "auto" = "auto"): NameMatch {
   const kind = shape === "auto" ? guessShape(query) : shape;
   const tokens = canonicalTokens(text);
+  const direct = matchTokens(query, tokens, kind);
+  if (direct.score >= 0.95) return direct;
+  // As OCR reads print: "Srnith" is Smith (rn for m), "Wa1nut" Walnut, "Broadwav" one letter off Broadway.
+  // The text's words are read as the query's where they're the same once OCR's confusions are undone
+  // (nearly as good) or a slip apart in a long word (a lead to check, not taken as it).
+  const key = keyTokens(query, kind);
+  if (!key.length) return direct;
+  let folded = false;
+  let slipped = false;
+  const repaired = tokens.map((t) => {
+    if (key.includes(t)) return t;
+    const f = ocrFold(t);
+    const k = key.find((q) => ocrFold(q) === f);
+    if (k) return (folded = true), k;
+    // A person's surname a letter off is already weighed by matchPerson ("one letter off Smith").
+    const s = kind !== "person" && t.length >= 5 && /^[a-z]+$/.test(t) ? key.find((q) => q.length >= 5 && oneSlip(t, q)) : undefined;
+    if (s) return (slipped = true), s;
+    return t;
+  });
+  if (!folded && !slipped) return direct;
+  const again = matchTokens(query, repaired, kind);
+  const score = Math.round(again.score * (slipped ? 0.8 : 0.92) * 100) / 100;
+  if (score <= direct.score) return direct;
+  const read = unique(tokens.filter((t, i) => t !== repaired[i])).map((t) => `“${t}”`);
+  return { ...again, score, why: `${again.why} (printed ${read.join(", ")})` };
+}
+
+function matchTokens(query: string, tokens: string[], kind: NameShape): NameMatch {
   if (kind === "address") return matchAddress(query, tokens);
   if (kind === "business") return matchBusiness(query, tokens);
   return matchPerson(query, tokens);
+}
+
+/** The words a query turns on: a person's surname and given names, an address's street, a business's distinctive words. */
+function keyTokens(query: string, kind: NameShape): string[] {
+  if (kind === "person") {
+    const p = parsePerson(query);
+    return p ? unique([...canonicalTokens(p.surname), ...p.given.flatMap((g) => canonicalTokens(g))]).filter((t) => t.length > 1) : [];
+  }
+  if (kind === "address") {
+    const a = parseAddress(query);
+    return a ? canonicalTokens(a.name).filter((t) => t.length > 2) : [];
+  }
+  return unique(canonicalTokens(bareBusiness(query))).filter((t) => t.length > 2 && !STOP.has(t));
+}
+
+/**
+ * A word as OCR may have read it, folded so its usual misreadings compare equal: rn and m, vv and w,
+ * 1 | ! i and l, 0 and o, 5 and s (inside words). "Srnith" and "Smith" fold the same; so do "Wa1nut" and "Walnut".
+ */
+export function ocrFold(w: string): string {
+  return w
+    .toLowerCase()
+    .replace(/rn/g, "m")
+    .replace(/vv/g, "w")
+    .replace(/(?<=[a-z])0|0(?=[a-z])/g, "o")
+    .replace(/(?<=[a-z])5|5(?=[a-z])/g, "s")
+    .replace(/(?<=[a-z])[1|!]|[1|!](?=[a-z])/g, "l")
+    .replace(/i/g, "l")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Where in `text` the queries are: the character spans of the words that match a name's surname and
+ * given names, an address's number and street, a business's words (as printed, misread or not), for
+ * highlighting. Adjacent marked words join into one span.
+ */
+export function markMatches(text: string, queries: string[]): [number, number][] {
+  const want = new Set<string>();
+  const wantFolded = new Set<string>();
+  const numbers = new Set<number>();
+  const long: string[] = [];
+  for (const q of queries) {
+    const kind = guessShape(q);
+    for (const k of keyTokens(q, kind)) {
+      want.add(k);
+      wantFolded.add(ocrFold(k));
+      if (k.length >= 5) long.push(k);
+    }
+    if (kind === "address") for (const n of houseNumbers(parseAddress(q)?.number ?? "")) numbers.add(n);
+    // A person's initials count where they stand next to the surname.
+    if (kind === "person") for (const g of parsePerson(q)?.given ?? []) if (g.length === 1) want.add(g.toLowerCase());
+  }
+  if (!want.size && !numbers.size) return [];
+  const spans: [number, number][] = [];
+  const re = /[A-Za-z0-9|!'’]+(?:[-–]\d+)?/g;
+  const found: { s: number; e: number; hit: boolean }[] = [];
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const raw = m[0];
+    const tok = canonicalTokens(raw)[0] ?? raw.toLowerCase();
+    const isNum = /^\d/.test(raw);
+    const hit = isNum
+      ? numbers.size > 0 && houseNumbers(raw.replace("–", "-")).some((n) => numbers.has(n))
+      : tok.length === 1
+        ? want.has(tok)
+        : want.has(tok) || wantFolded.has(ocrFold(tok)) || (tok.length >= 5 && /^[a-z]+$/.test(tok) && long.some((k) => oneSlip(tok, k)));
+    found.push({ s: m.index, e: m.index + raw.length, hit });
+  }
+  // A lone initial is only marked beside a marked word.
+  found.forEach((f, i) => {
+    if (!f.hit || f.e - f.s > 1) return;
+    if (!(found[i - 1]?.hit && found[i - 1]!.e - found[i - 1]!.s > 1) && !(found[i + 1]?.hit && found[i + 1]!.e - found[i + 1]!.s > 1)) f.hit = false;
+  });
+  for (const f of found) {
+    if (!f.hit) continue;
+    const last = spans.at(-1);
+    if (last && /^[\s,.]*$/.test(text.slice(last[1], f.s))) last[1] = f.e;
+    else spans.push([f.s, f.e]);
+  }
+  return spans;
 }
 
 /**

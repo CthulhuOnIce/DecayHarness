@@ -47,7 +47,8 @@ export function searchNames(flow: Flow, names: string[], city?: string): { names
     const short = unique(names.flatMap(shortForms)).filter((x) => !lower.has(x.toLowerCase()) && x.toLowerCase() !== town);
     return { names: all, short };
   }
-  return { names: unique(names.flatMap((n) => applyFilters([n], ["variants"]))), short: [] };
+  // A building's names are a place's, never a person's to turn around: "Shangri La" isn't "La, Shangri" or "S. La".
+  return { names: unique(names.flatMap((n) => (guessShape(n) === "address" ? applyFilters([n], ["variants"]) : businessVariants(n)))), short: [] };
 }
 
 /**

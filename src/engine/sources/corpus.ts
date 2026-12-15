@@ -42,6 +42,8 @@ export const corpusSource: SourceImpl = async (q) => {
         // Not the document's URL: every row would be one result.
         ...(doc.publisher ? { publisher: doc.publisher } : {}),
         ...(h.image ? { image: `/api/corpus/${h.file.id}/asset?path=${encodeURIComponent(h.image)}` } : {}),
+        // A scanned book's listing: cut from its page, what was searched highlighted.
+        ...(h.scan !== undefined && !h.image ? { image: `/api/corpus/${h.file.id}/listing/${h.unit}.jpg?mark=${encodeURIComponent(q.q ?? "")}` } : {}),
         data: {
           // The row's own columns, then what DecayHarness read from it (the printed page, not a PDF's).
           ...(h.row ?? {}),
