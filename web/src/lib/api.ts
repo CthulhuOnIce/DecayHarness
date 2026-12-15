@@ -286,22 +286,6 @@ export interface MapImport {
   mapId?: string;
   skipped?: { name: string; why: string }[];
 }
-export interface CountyAerial {
-  key: string;
-  county: string;
-  state: string;
-  year: string;
-  size: number;
-  added: string | null;
-  job: { state: "downloading" | "converting" | "adding" | "done" | "failed"; progress: number; message: string } | null;
-}
-export interface Gdal {
-  dir: string | null;
-  ecw: boolean;
-  version?: string;
-  why?: string;
-}
-
 export const api = {
   info: () => call<{ version: string; backend: string; pipelinesDir: string; maxConcurrent: number; running: number }>("/info"),
   pipelines: () => call<PipelineSummary[]>("/pipelines"),
@@ -398,8 +382,6 @@ export const api = {
   refreshMap: (id: string) => call<{ import: string }>(`/maps/${encodeURIComponent(id)}/refresh`, { method: "POST", json: {} }),
   updateMap: (id: string, meta: Partial<MapMeta>) => call<MapEntry>(`/maps/${encodeURIComponent(id)}`, { method: "PATCH", json: meta }),
   removeMap: (id: string) => call<{ removed: boolean }>(`/maps/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  countyAerials: () => call<{ aerials: CountyAerial[]; gdal: Gdal }>("/maps/county"),
-  addCountyAerial: (key: string) => call<{ started: string }>(`/maps/county/${encodeURIComponent(key)}`, { method: "POST", json: {} }),
   corpus: () => call<{ files: CorpusFile[]; stats: { files: number; units: number; collections: string[] } }>("/corpus"),
   addCorpusFile: (b: { collection?: string; name: string; content: string; meta?: Partial<CorpusMeta> }) => call<CorpusFile>("/corpus", { method: "POST", json: b }),
   describeCorpusFile: (id: string, meta: Partial<CorpusMeta>) => call<CorpusFile>(`/corpus/${encodeURIComponent(id)}`, { method: "PUT", json: meta }),

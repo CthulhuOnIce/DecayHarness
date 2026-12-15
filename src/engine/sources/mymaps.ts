@@ -1,7 +1,7 @@
 /**
  * Your maps (src/engine/maps/library.ts) inside the regular map lookups: the Sanborn lookup returns
  * your Sanborn books' sheets at the place, the historic maps lookup your other maps, the aerial
- * photos lookup your aerials (the county's 1978, 1980, 1998 flights), each cropped at the place,
+ * photos lookup your aerials (GeoTIFFs), each cropped at the place,
  * north up, alongside what the online sources have. Not a lookup of its own.
  */
 import type { MapKind, MapLibrary } from "../maps/library";

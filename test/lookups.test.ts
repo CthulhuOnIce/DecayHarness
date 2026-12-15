@@ -20,11 +20,14 @@ describe("the sources", () => {
     const run = (s: string, a: Record<string, unknown>) => engine.lookups.run(s, a, null);
 
     const aerials = await run("indiana_aerials", PALACE);
-    expect(aerials.items.map((i) => i.date)).toEqual(["2005", "2013", "2017", "2018", "2023"]); // 2018: the statewide flight, not the rim raster
-    expect(aerials.items[0]!.image).toContain("/Indiana_2005_Imagery/ImageServer/exportImage?bbox=");
+    const state = aerials.items.filter((i) => i.publisher === "State of Indiana, IndianaMap orthophotography");
+    expect(state.map((i) => i.date)).toEqual(["2005", "2013", "2017", "2018", "2023"]); // 2018: the statewide flight, not the rim raster
+    // Lake County's own flights, from its map server.
+    expect(aerials.items.filter((i) => /Lake County/.test(String(i.publisher))).map((i) => i.date)).toEqual(["1978", "1980", "1998", "2013", "2018", "2022", "2023"]);
+    expect(state[0]!.image).toContain("/Indiana_2005_Imagery/ImageServer/exportImage?bbox=");
     expect(aerials.items.find((i) => i.date === "2017")!.image).toContain("lockRasterIds%22%3A%5B3%5D");
-    expect(aerials.items[0]!.libraryId).toMatch(/^src_/);
-    expect((await run("indiana_aerials", { ...PALACE, from: 2015 })).items.map((i) => i.date)).toEqual(["2017", "2018", "2023"]);
+    expect(state[0]!.libraryId).toMatch(/^src_/);
+    expect((await run("indiana_aerials", { ...PALACE, from: 2015 })).items.filter((i) => !/Lake County/.test(String(i.publisher))).map((i) => i.date)).toEqual(["2017", "2018", "2023"]);
 
     const n = await run("naip", PALACE);
     expect(n.items.map((i) => i.date)).toEqual(["2012-06-08", "2022-06-16"]); // one per year
@@ -209,7 +212,7 @@ stages:
     expect(entry.body).toContain("Aerial photograph, 2005 (IndianaMap)");
     expect(entry.body).toContain("### Nowhere Place");
     expect(entry.body).toContain("Failed: needs a place");
-    expect(entry.data).toMatchObject({ source: "indiana_aerials", found: 5, failed: 1 });
+    expect(entry.data).toMatchObject({ source: "indiana_aerials", found: 9, failed: 1 });
     const dossier = readFileSync(join(done.workspace, "DOSSIER.md"), "utf8");
     expect(dossier).toContain("## Aerial photos · Palace Theater");
     expect(dossier).toContain("## Historic survey");

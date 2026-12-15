@@ -53,7 +53,7 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     id: "indiana_aerials",
     title: "Indiana aerial photos (IndianaMap)",
     description:
-      "Every year of the state's orthophotography that covers the place (1998, then 2005 onward; the Lake Michigan rim yearly 2012–2020; 1970s where flown), each cropped to the footprint. A dated series shows when a building stood, and when it was gone. Plus your own aerials (Library › Your maps, such as Lake County's 1978 and 1980 flights) that show the place.",
+      "Every year of the state's orthophotography that covers the place (1998, then 2005 onward; the Lake Michigan rim yearly 2012–2020; 1970s where flown), each cropped to the footprint. A dated series shows when a building stood, and when it was gone. In Lake County, the county's own flights too (1978, 1980, 1998, 2013, 2018, 2022, 2023). Plus your own aerials (Library › Your maps) that show the place.",
     needs: ["place"],
     license: "Public (State of Indiana, IndianaMap). The crops can go in images.md.",
     coverage: "Indiana",

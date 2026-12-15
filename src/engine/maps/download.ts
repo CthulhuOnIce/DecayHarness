@@ -1,5 +1,5 @@
 /**
- * Big downloads onto this machine: a map zip from a link, a county's aerials. Resumable (what came
+ * Big downloads onto this machine: a map zip from a link. Resumable (what came
  * before a dropped connection is kept and the rest asked for), with no time limit, and refusing a
  * web page where a zip was expected.
  */

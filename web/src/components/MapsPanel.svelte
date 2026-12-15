@@ -1,11 +1,11 @@
 <script lang="ts">
   /**
    * Your maps: Workbench exports (Sanborn books, plats, any map you aligned) and aerial photos
-   * (the county's 1978, 1980 and 1998 flights). Nothing to run: the Sanborn, historic maps and
+   * (GeoTIFFs). Nothing to run: the Sanborn, historic maps and
    * aerial photos lookups crop every one that shows the place they're asked about.
    */
   import { onDestroy, onMount } from "svelte";
-  import { type CountyAerial, type Gdal, type MapEntry, type MapImport, type MapKind, type MapMeta, api } from "../lib/api";
+  import { type MapEntry, type MapImport, type MapKind, type MapMeta, api } from "../lib/api";
   import { ago } from "../lib/format";
   import { attempt, toasts } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
@@ -19,8 +19,6 @@
 
   let maps = $state<MapEntry[] | null>(null);
   let imports = $state<MapImport[]>([]);
-  let county = $state<CountyAerial[]>([]);
-  let gdal = $state<Gdal | null>(null);
   let file = $state<File | null>(null);
   let meta = $state<MapMeta>({ title: "", year: "", kind: "sanborn", description: "", citation: "", license: "" });
   let sending = $state(false);
@@ -33,17 +31,15 @@
 
   async function load() {
     try {
-      const [m, c] = await Promise.all([api.maps(), api.countyAerials()]);
+      const m = await api.maps();
       maps = m.maps;
       imports = m.imports;
-      county = c.aerials;
-      gdal = c.gdal;
     } catch (err) {
       toasts.error(err);
     }
     clearTimeout(timer);
     // Check again while something is being added.
-    const busy = imports.some((i) => i.state === "working") || county.some((a) => a.job && !["done", "failed"].includes(a.job.state));
+    const busy = imports.some((i) => i.state === "working");
     if (busy) timer = setTimeout(load, 1000);
   }
   onMount(load);
@@ -108,18 +104,10 @@
     if (await attempt(() => api.removeMap(m.id))) await load();
   }
 
-  async function addCounty(a: CountyAerial) {
-    const mb = Math.round(a.size / 1e6);
-    const note = a.size > 4e9 ? `\n\nIt's ${(a.size / 1e9).toFixed(1)} GB: the download and the conversion take a while, and the converted copy takes a few GB of disk.` : "";
-    if (!confirm(`Download ${a.county} County's ${a.year} aerials (${mb.toLocaleString()} MB) and convert them with GDAL?${note}`)) return;
-    if (await attempt(() => api.addCountyAerial(a.key))) await load();
-  }
-
   const working = $derived(imports.filter((i) => i.state === "working"));
   const finished = $derived(imports.filter((i) => i.state !== "working").slice(-3).reverse());
+  const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
   const sheets = (m: MapEntry) => `${m.sheets.length} sheet${m.sheets.length === 1 ? "" : "s"}`;
-  const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
-  const jobBusy = (a: CountyAerial) => !!a.job && !["done", "failed"].includes(a.job.state);
 </script>
 
 <p class="muted small">
@@ -221,43 +209,6 @@
   </ul>
 {/if}
 
-<section class="card card-pad county">
-  <div class="field">
-    <b>The county's 20th-century aerials</b>
-    <span class="hint">
-      Lake County, Indiana's countywide flights. The county offers them only as downloads in ECW, a format that needs GDAL with ECW support, which comes with QGIS. Each is downloaded once and converted
-      once; after that the aerial photos lookup crops it at every place in the county.
-    </span>
-  </div>
-  {#if gdal}
-    {#if gdal.ecw}
-      <p class="small"><Icon name="check" size={14} /> Using {gdal.version ?? "GDAL"}{gdal.dir ? ` from ${gdal.dir}` : ""}.</p>
-    {:else}
-      <p class="small warn"><Icon name="warn" size={14} /> {gdal.why ?? "No GDAL with ECW support found"}. Install QGIS (its GDAL reads ECW), or set <code>DECAYHARNESS_GDAL</code> to the folder <code>gdalwarp</code> is in, then restart DecayHarness.</p>
-    {/if}
-  {/if}
-  <ul class="aerials">
-    {#each county as a (a.key)}
-      <li class="row wrap gap">
-        <b>{a.county} County, {a.year}</b>
-        <span class="small muted">{size(a.size)}</span>
-        <span class="grow small" class:warn={a.job?.state === "failed"}>
-          {#if a.added && !jobBusy(a)}
-            <Icon name="check" size={14} /> Added
-          {:else if a.job}
-            {a.job.message}
-          {/if}
-        </span>
-        {#if jobBusy(a)}
-          <progress max="1" value={a.job!.progress}></progress>
-        {:else if !a.added}
-          <button class="btn sm" disabled={!gdal?.ecw} onclick={() => addCounty(a)}><Icon name="download" size={14} /> {a.job?.state === "failed" ? "Try again" : "Add"}</button>
-        {/if}
-      </li>
-    {/each}
-  </ul>
-</section>
-
 <style>
   .grid {
     display: grid;
@@ -282,8 +233,7 @@
   .job.failed {
     border-color: var(--red, #c33);
   }
-  .maps,
-  .aerials {
+  .maps {
     list-style: none;
     margin: 8px 0;
     padding: 0;
@@ -304,14 +254,6 @@
     border-top: 1px solid var(--border);
     padding-top: 10px;
   }
-  .county {
-    margin-top: 16px;
-  }
-  .aerials li {
-    align-items: center;
-    padding: 6px 0;
-    border-top: 1px solid var(--border);
-  }
   .warn {
     color: var(--amber, #b26b00);
   }
@@ -322,8 +264,5 @@
     cursor: pointer;
     text-align: left;
     text-decoration: underline;
-  }
-  progress {
-    width: 160px;
   }
 </style>

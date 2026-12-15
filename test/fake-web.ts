@@ -18,6 +18,12 @@ export function fakeWeb() {
         return json({ features: [{ attributes: { OBJECTID: 3, Name: "LakeRim_2017_6in" } }, { attributes: { OBJECTID: 2, Name: "LakeRim_2018_6in" } }] });
       return json({ features: [] });
     }
+    // Lake County's own aerial flights: a pixel value inside the county, nothing outside it.
+    if (h === "lcsogis.lakecountyin.org" && p.endsWith("/MapServer/identify")) {
+      const [x, y] = (sp.get("geometry") ?? "").split(",").map(Number);
+      const inside = x! > -87.53 && x! < -87.21 && y! > 41.2 && y! < 41.77;
+      return json({ results: inside ? [{ layerId: 0, layerName: "LakeIN.tif", attributes: { "Stretch.Pixel Value": "132" } }] : [] });
+    }
     if (h === "planetarycomputer.microsoft.com" && p === "/api/stac/v1/search")
       return json({
         features: [

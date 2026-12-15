@@ -3,8 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { COUNTY_AERIALS, CountyAerials } from "../src/engine/maps/county";
-import { directLink } from "../src/engine/maps/download";
+import { directLink, download } from "../src/engine/maps/download";
 import { MapLibrary } from "../src/engine/maps/library";
 import { addImages } from "../src/engine/hydrate";
 import { indianaAerials } from "../src/engine/sources/aerials";
@@ -12,8 +11,9 @@ import { allmaps } from "../src/engine/sources/history";
 import { sanborn } from "../src/engine/sources/loc";
 import { useMaps, yourMaps } from "../src/engine/sources/mymaps";
 import { createApp } from "../src/server/app";
+import { PALACE, fakeWeb } from "./fake-web";
 import { setup } from "./helpers";
-import { BLUE, CENTRE, MASKED, RED, fakeGdal, workbenchZip } from "./maps-fixture";
+import { BLUE, CENTRE, MASKED, RED, workbenchZip } from "./maps-fixture";
 
 const unique = <T>(xs: T[]) => [...new Set(xs)];
 /** Bytes that start as a zip does ("PK"). */
@@ -94,41 +94,6 @@ test("your maps come back in the regular map lookups: Sanborn books in the Sanbo
   }
 });
 
-test("county aerials: downloaded once, converted with GDAL, then in the aerial photos at every place they cover", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "county-"));
-  const gdal = fakeGdal(join(dir, "gdal"));
-  const lib = new MapLibrary(join(dir, "maps"));
-  const body = zipBytes(1000);
-  const fetchFn = (async () => new Response(body, { headers: { "content-length": "1000" } })) as unknown as typeof fetch;
-  const jobs: string[] = [];
-  const county = new CountyAerials(lib, join(dir, "downloads"), (j) => jobs.push(j.state), fetchFn, { ...process.env, DECAYHARNESS_GDAL: gdal });
-  const entry = await county.add("lake-in-1978");
-  expect([entry.title, entry.year, entry.kind, entry.source]).toEqual(["Lake County aerial photographs, 1978", "1978", "aerial", "county"]);
-  expect(entry.citation).toContain("Lake County Surveyor's Office");
-  expect(unique(jobs)).toEqual(["downloading", "converting", "adding", "done"]);
-  const args = JSON.parse(readFileSync(join(gdal, "gdalwarp.args"), "utf8")) as string[];
-  expect(args).toContain("EPSG:3857");
-  expect(args.at(-2)).toBe(`/vsizip/${join(dir, "downloads", "lake-in-1978.zip")}/1978/LakeIN-1978.ecw`);
-  // The download and GDAL's side files are cleaned up; the aerial is in the library.
-  expect(existsSync(join(dir, "downloads", "lake-in-1978.zip"))).toBe(false);
-  expect(county.list().find((a) => a.key === "lake-in-1978")!.added).toBe(entry.id);
-  useMaps(lib);
-  try {
-    const mine = await yourMaps({ center: CENTRE, limit: 8, args: {} }, "aerial", 60);
-    expect(mine.items.map((it) => [it.title, it.date, it.kind])).toEqual([["Lake County aerial photographs, 1978", "1978", "photograph"]]);
-  } finally {
-    useMaps(null);
-  }
-});
-
-test("county aerials without a GDAL that reads ECW: the job says how to do it in QGIS", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "county-"));
-  const gdal = fakeGdal(join(dir, "gdal"), { ecw: false });
-  const county = new CountyAerials(new MapLibrary(join(dir, "maps")), join(dir, "downloads"), () => {}, fetch, { ...process.env, DECAYHARNESS_GDAL: gdal, PATH: "/nonexistent" });
-  await expect(county.add("lake-in-1980")).rejects.toThrow(/GDAL 3\.10\.0.* can't read ECW\. .*Raster › Projections › Warp/);
-  expect(county.jobs.get("lake-in-1980")!.state).toBe("failed");
-});
-
 test("a map added through the app: uploaded, added in the background, its crops served", async () => {
   const { engine } = await setup({ p: "name: x\nstages:\n  a: { type: end }\n" });
   const app = createApp(engine, { version: "test", webDir: mkdtempSync(join(tmpdir(), "web-")), trustAll: true });
@@ -152,7 +117,7 @@ test("a map added through the app: uploaded, added in the background, its crops 
   expect((await req(`/maps?${qs}`, { method: "POST", headers: { "content-type": "text/plain" }, body: "x" })).status).toBe(415);
 });
 
-test("aerial photos: the state's 1998 flight and your 1978 aerial come before 2005, oldest first", async () => {
+test("aerial photos: your 1978 aerial, the county's 1980 and the state's 1998 come before 2005, oldest first", async () => {
   const lib = new MapLibrary(mkdtempSync(join(tmpdir(), "maps-")));
   await lib.importZip(await workbenchZip(), "lake-1978.zip", { title: "Lake County aerial photographs, 1978", year: "1978", kind: "aerial", citation: "Lake County Surveyor's Office" });
   useMaps(lib);
@@ -161,29 +126,46 @@ test("aerial photos: the state's 1998 flight and your 1978 aerial come before 20
     const ctx = {
       json: async (url: string) => {
         asked.push(url);
+        if (/lcsogis.*\/(1978|1980)_Lake_County_Aerial\/MapServer\/identify/.test(url)) return { results: [{ layerId: 0 }] } as never;
         const has = /\/(NRCS_1998|Indiana_2005_Imagery)\/ImageServer\/identify/.test(url);
-        return (has ? { value: "42" } : /identify/.test(url) ? { value: "NoData" } : { features: [] }) as never;
+        return (has ? { value: "42" } : /identify/.test(url) ? { value: "NoData", results: [] } : { features: [] }) as never;
       },
       get: async () => ({ status: 200, body: "", fromCache: false }),
       key: () => undefined,
     };
     const r = await indianaAerials({ center: RED, limit: 8, args: {} }, ctx as never);
+    // Your 1978 (converted from the county's download) stands in for the county's live 1978; its 1980 comes from the county.
     expect(r.items.map((it) => [it.date, it.publisher])).toEqual([
       ["1978", "Your maps"],
+      ["1980", "Lake County, Indiana, Surveyor's Office"],
       ["1998", "State of Indiana, IndianaMap orthophotography"],
       ["2005", "State of Indiana, IndianaMap orthophotography"],
     ]);
     expect(asked.some((u) => u.includes("/Indiana_2026_Imagery/"))).toBe(true);
     // Your crop is served by DecayHarness only, so it isn't put in images.md as a web image.
-    expect(addImages("", r.items as never, 10).added).toBe(2);
+    expect(addImages("", r.items as never, 10).added).toBe(3);
   } finally {
     useMaps(null);
   }
 });
 
-test("a county download that breaks off carries on from where it stopped", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "county-"));
-  const gdal = fakeGdal(join(dir, "gdal"));
+test("Lake County's own flights come from its map server: 1978 and 1980, and its 1998 beside the state's", async () => {
+  const web = fakeWeb();
+  const { engine } = await setup({ p: "name: x\nstages:\n  a: { type: end }\n" }, undefined, { fetch: web.fetchFn });
+  const r = await engine.lookups.run("indiana_aerials", { ...PALACE, limit: 40 }, null);
+  const county = r.items.filter((it) => it.publisher === "Lake County, Indiana, Surveyor's Office");
+  expect(county.map((it) => it.date)).toEqual(["1978", "1980", "1998", "2013", "2018", "2022", "2023"]);
+  expect(county[0]!.image).toStartWith("https://lcsogis.lakecountyin.org/server/rest/services/1978_Lake_County_Aerial/MapServer/export?bbox=");
+  expect(county[0]!.image).toContain("&imageSR=3857&");
+  // Years the state flew too keep both photos.
+  expect(r.items.filter((it) => it.date === "2013").map((it) => it.publisher)).toHaveLength(2);
+  // Outside the county: none of the county's.
+  const far = await engine.lookups.run("indiana_aerials", { lat: 39.7684, lon: -86.1581, limit: 40 }, null);
+  expect(far.items.some((it) => /Lake County/.test(String(it.publisher)))).toBe(false);
+});
+
+test("a download that breaks off carries on from where it stopped", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "download-"));
   const size = 1000;
   const ranges: (string | null)[] = [];
   let call = 0;
@@ -205,19 +187,11 @@ test("a county download that breaks off carries on from where it stopped", async
     const from = Number(/bytes=(\d+)-/.exec(range ?? "")?.[1] ?? 0);
     return new Response(new Uint8Array(size - from), { status: from ? 206 : 200, headers: { "content-length": String(size - from) } });
   }) as unknown as typeof fetch;
-  const county = new CountyAerials(new MapLibrary(join(dir, "maps")), join(dir, "downloads"), () => {}, fetchFn, { ...process.env, DECAYHARNESS_GDAL: gdal });
-  // The real zip's size, for the test: 1000 bytes.
-  const real = COUNTY_AERIALS.find((a) => a.key === "lake-in-1980")!;
-  const was = real.size;
-  real.size = size;
-  try {
-    await expect(county.add("lake-in-1980")).rejects.toThrow(/connection reset/);
-    const entry = await county.add("lake-in-1980");
-    expect(entry.year).toBe("1980");
-    expect(ranges).toEqual([null, "bytes=600-"]);
-  } finally {
-    real.size = was;
-  }
+  const path = join(dir, "book.zip");
+  await expect(download(fetchFn, "https://example.org/book.zip", path, { zip: true })).rejects.toThrow(/connection reset/);
+  await download(fetchFn, "https://example.org/book.zip", path, { zip: true });
+  expect(readFileSync(path).length).toBe(size);
+  expect(ranges).toEqual([null, "bytes=600-"]);
 });
 
 describe("a map from a link", () => {

@@ -1,5 +1,4 @@
 /** HTTP API, live event stream, MCP endpoint and the web UI. */
-import { findGdal } from "../engine/maps/county";
 import { runDigestMarkdown, summaryLine } from "../engine/digest";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -649,14 +648,6 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const p = engine.maps.cropPath(c.req.param("file"));
     if (!p) return c.json({ error: "no such crop" }, 404);
     return new Response(Bun.file(p), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
-  });
-  api.get("/maps/county", async (c) => c.json({ aerials: engine.countyAerials.list(), gdal: await findGdal() }));
-  api.post("/maps/county/:key", (c) => {
-    const key = c.req.param("key");
-    const job = engine.countyAerials.jobs.get(key);
-    if (job && !["done", "failed"].includes(job.state)) return c.json({ error: "already being added" }, 409);
-    void engine.countyAerials.add(key).catch(() => {});
-    return c.json({ started: key });
   });
 
   // the source library ------------------------------------------------------

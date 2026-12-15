@@ -60,31 +60,3 @@ export async function workbenchZip(opts: { withScans?: boolean } = {}): Promise<
   if (opts.withScans !== false) files["sheet-1.png"] = new Uint8Array(await sheetPng());
   return zipSync(files);
 }
-
-/**
- * A stand-in for QGIS's GDAL: gdalinfo lists formats (with ECW, or without), gdalwarp logs its
- * arguments, prints progress as GDAL does and writes a small grey GeoTIFF round CENTRE with a world file.
- */
-export function fakeGdal(dir: string, opts: { ecw?: boolean } = {}): string {
-  const { mkdirSync, writeFileSync, chmodSync } = require("node:fs") as typeof import("node:fs");
-  const { join } = require("node:path") as typeof import("node:path");
-  mkdirSync(dir, { recursive: true });
-  const sharpPath = require.resolve("sharp");
-  const [X0, Y0] = toMerc(CENTRE);
-  writeFileSync(join(dir, "gdalinfo"), `#!${process.execPath}\nif (process.argv.includes("--version")) console.log("GDAL 3.10.0, released 2025/01/01");\nelse console.log("Supported Formats:\\n  GTiff -raster- (rw+vs): GeoTIFF\\n${opts.ecw === false ? "" : "  ECW -raster- (rov): ERDAS Compressed Wavelets (SDK 5.5)\\n"}");\n`);
-  writeFileSync(
-    join(dir, "gdalwarp"),
-    `#!${process.execPath}
-const sharp = (await import(${JSON.stringify(sharpPath)})).default;
-const args = process.argv.slice(2);
-require("node:fs").writeFileSync(${JSON.stringify(join(dir, "gdalwarp.args"))}, JSON.stringify(args));
-const out = args.at(-1);
-process.stdout.write("0...10...20...30...40...50...60...70...80...90...100 - done.\\n");
-await sharp({ create: { width: 400, height: 400, channels: 3, background: "#808080" } }).tiff({ compression: "jpeg" }).toFile(out);
-require("node:fs").writeFileSync(out.replace(/\\.tif$/, ".tfw"), [1, 0, 0, -1, ${X0} - 200 + 0.5, ${Y0} + 200 - 0.5].join("\\n"));
-`,
-  );
-  chmodSync(join(dir, "gdalinfo"), 0o755);
-  chmodSync(join(dir, "gdalwarp"), 0o755);
-  return dir;
-}

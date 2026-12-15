@@ -4,8 +4,8 @@
  * Each map is one or more sheets. Each sheet is kept as a tiled JPEG TIFF with the affine that puts
  * its pixels on the ground (Web Mercator metres), its outline, and the parts of it that are blanked
  * out (cut out as sub-maps). A lookup finds every sheet whose outline holds the point and crops it
- * there, north up. Workbench book zips and GeoTIFFs come in through `importZip`; converted county
- * aerials through `addRaster`.
+ * there, north up. Workbench book zips and GeoTIFFs come in through `importZip`; a raster
+ * already on disk through `addRaster`.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";

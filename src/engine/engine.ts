@@ -64,7 +64,6 @@ import { ArchiveImports, cropListing } from "./archive";
 import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdown } from "./digest";
 import { useCorpus, useMaps } from "./sources";
 import { type MapMeta, MapLibrary } from "./maps/library";
-import { CountyAerials } from "./maps/county";
 import { directLink, download, linkName, mb } from "./maps/download";
 import { describeSources, sourceInfo } from "../core/lookups";
 import { bodyToText } from "./text";
@@ -245,10 +244,8 @@ export class Engine {
   readonly corpus: Corpus;
   /** Books brought in from the Internet Archive (into the corpus). */
   readonly archive: ArchiveImports;
-  /** Your maps (Workbench books, county aerials), in <data>/maps: every place lookup crops them. */
+  /** Your maps (Workbench books, GeoTIFFs), in <data>/maps: every place lookup crops them. */
   readonly maps: MapLibrary;
-  /** County aerials offered only as downloads, converted into Your maps with GDAL. */
-  readonly countyAerials: CountyAerials;
   /** Maps being added (a book's scans take a while): progress, or what went wrong. */
   /** Look it all up again, per run: how far it is. */
   readonly researchAgainJobs = new Map<string, { state: "working" | "done" | "failed"; done: number; total: number; current: string; message: string }>();
@@ -277,7 +274,6 @@ export class Engine {
     this.archive = new ArchiveImports(join(this.opts.dataDir, "corpus"), () => this.corpus.sync(), ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.maps = new MapLibrary(join(this.opts.dataDir, "maps"));
     useMaps(this.maps);
-    this.countyAerials = new CountyAerials(this.maps, join(this.opts.dataDir, "maps", "downloads"), () => {}, ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.siteFetch = this.cache.fetcher("site");
     this.lookups = new Lookups({
       cache: this.cache,

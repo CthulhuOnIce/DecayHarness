@@ -1,6 +1,6 @@
 /**
  * Dated aerial photographs of the place, cropped to the footprint: Indiana's
- * orthophotography (IndianaMap) and USDA's NAIP (through Microsoft's Planetary
+ * orthophotography (IndianaMap), Lake County's own flights (1978 onward), and USDA's NAIP (through Microsoft's Planetary
  * Computer, which keeps every year). Each crop is a stable image URL, so it
  * can be shown, cited and put in images.md.
  */
@@ -21,6 +21,11 @@ const YEARLY = [
   { year: "2024", service: "Indiana_County_Collect_2024_Imagery" },
 ];
 const MULTI = ["Lake_Michigan_Rim_Historical_Imagery"];
+
+/** Lake County, Indiana's own countywide flights, served live by the county's GIS (lcsogis.lakecountyin.org). */
+export const LAKE_COUNTY_GIS = "https://lcsogis.lakecountyin.org/server/rest/services";
+const COUNTY = ["1978", "1980", "1998", "2013", "2018", "2022", "2023"].map((year) => ({ year, service: `${year}_Lake_County_Aerial`, county: "Lake" }));
+const COUNTY_PUBLISHER = "Lake County, Indiana, Surveyor's Office";
 
 const exportUrl = (service: string, b: BBox, size: [number, number], lock?: number[]) =>
   `${INDIANA_IMAGERY}/${service}/ImageServer/exportImage?bbox=${b.map((x) => x.toFixed(6)).join(",")}&bboxSR=4326&imageSR=3857&size=${size.join(",")}&format=jpg&f=image` +
@@ -58,18 +63,46 @@ export const indianaAerials: SourceImpl = async (q, ctx) => {
       notes.push(`${service}: ${(err as Error).message}`);
     }
   };
+  // The county's flights: identify answers with a pixel value where the flight covers the point, nothing outside the county.
+  const county = async (y: (typeof COUNTY)[number]) => {
+    try {
+      const ext = `${c[0] - 0.01},${c[1] - 0.01},${c[0] + 0.01},${c[1] + 0.01}`;
+      const d = await ctx.json<{ results?: unknown[]; error?: { message?: string } }>(
+        `${LAKE_COUNTY_GIS}/${y.service}/MapServer/identify?geometry=${c[0]},${c[1]}&geometryType=esriGeometryPoint&sr=4326&layers=all&tolerance=0&mapExtent=${ext}&imageDisplay=400,400,96&returnGeometry=false&f=json`,
+      );
+      if (d.error || !d.results?.length) return;
+      const image = `${LAKE_COUNTY_GIS}/${y.service}/MapServer/export?bbox=${box.map((x) => x.toFixed(6)).join(",")}&bboxSR=4326&imageSR=3857&size=${size.join(",")}&format=jpg&f=image`;
+      items.push({
+        title: `Aerial photograph, ${y.year} (${y.county} County, Indiana)`,
+        date: y.year,
+        url: image,
+        image,
+        kind: "photograph",
+        publisher: COUNTY_PUBLISHER,
+        license: `${y.county} County, Indiana, ${y.year} aerial photography. Credit: ${COUNTY_PUBLISHER}.`,
+        text: `The county's ${y.year} countywide flight, cropped to the subject.`,
+        data: { service: y.service, county: y.county },
+      });
+    } catch (err) {
+      notes.push(`${y.county} County ${y.year}: ${(err as Error).message}`);
+    }
+  };
   // A few at a time: the state's server is shared.
-  const jobs = [...YEARLY.map((y) => () => yearly(y)), ...MULTI.map((s) => () => multi(s))];
+  const jobs = [...YEARLY.map((y) => () => yearly(y)), ...MULTI.map((s) => () => multi(s)), ...COUNTY.map((y) => () => county(y))];
   for (let i = 0; i < jobs.length; i += 6) await Promise.all(jobs.slice(i, i + 6).map((j) => j()));
-  // One photo per year (the statewide flight first), oldest first.
+  // Your own aerials that show the place.
+  const mine = await yourMaps(q, "aerial", Number(q.args.pad) || 60);
+  // A county flight you already added yourself (converted from the county's download) isn't shown twice.
+  const yours = new Set(mine.items.filter((it) => /\b(lake) county\b/i.test(it.title)).map((it) => String(it.date).slice(0, 4)));
+  // One photo per year from each publisher (the state's statewide flight before its others), oldest first.
   const byYear = new Map<string, LookupItem>();
   for (const it of items) {
-    const have = byYear.get(it.date!);
-    if (!have || (have.data?.raster && !it.data?.raster)) byYear.set(it.date!, it);
+    if (it.publisher === COUNTY_PUBLISHER && yours.has(String(it.date))) continue;
+    const k = `${it.date}|${it.publisher}`;
+    const have = byYear.get(k);
+    if (!have || (have.data?.raster && !it.data?.raster)) byYear.set(k, it);
   }
-  // Your own aerials (the county's 1978, 1980, 1998 flights, converted) that show the place.
-  const mine = await yourMaps(q, "aerial", Number(q.args.pad) || 60);
-  const list = [...mine.items, ...inYears([...byYear.values()], q)].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const list = [...mine.items, ...inYears([...byYear.values()], q)].sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.publisher).localeCompare(String(b.publisher)));
   return { query: `aerial photos at ${c[1].toFixed(5)}, ${c[0].toFixed(5)}`, items: list.slice(0, Math.max(q.limit, 40)), notes: [...mine.notes, ...notes] };
 };
 

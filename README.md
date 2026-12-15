@@ -476,7 +476,7 @@ each):
 
 | Source (`id`) | Gives | Needs |
 |---|---|---|
-| Indiana aerial photos (`indiana_aerials`) | every year of IndianaMap orthophotography over the place (USDA's 1998 flight, then statewide 2005, 2011–2026; Lake Michigan rim 2012–2020), cropped to the footprint, plus your own aerials that cover it (such as Lake County's 1978 and 1980 flights, see *Your maps*), oldest first | a place, in Indiana |
+| Indiana aerial photos (`indiana_aerials`) | every year of IndianaMap orthophotography over the place (USDA's 1998 flight, then statewide 2005, 2011–2026; Lake Michigan rim 2012–2020), cropped to the footprint, in Lake County the county's own flights (1978, 1980, 1998, 2013, 2018, 2022, 2023), plus your own aerials that cover it, oldest first | a place, in Indiana |
 | NAIP aerial photos (`naip`) | USDA NAIP over the place, one per flight (2012–2025 in Gary), cropped | a place |
 | Google Street View (`streetview`) | the nearest capture's date and a link facing the subject (cite and link only) | a place; a Google key |
 | Wikimedia Commons (`commons`) | photos near the place or matching words, with date, author, licence | a place or words |
@@ -672,20 +672,11 @@ a projection other than those two (reproject it in QGIS first). Each sheet is
 stored once as a tiled TIFF in `<data>/maps/`, so cropping a 6,000-pixel scan
 takes a fraction of a second.
 
-**The county's 20th-century aerials.** Lake County, Indiana offers its 1978,
-1980 and 1998 countywide flights only as ECW downloads (725 MB, 641 MB and
-9 GB). *Your maps* lists them with an *Add* button: DecayHarness downloads
-the zip (resuming if the connection drops), converts it once with GDAL to a
-tiled GeoTIFF in Web Mercator, and adds it as an aerial photograph citing the
-Lake County Surveyor's Office (its licence asks for that attribution and
-allows no commercial use). After that the aerial photos lookup includes the
-year at every place in the county.
-ECW needs GDAL built with the maker's SDK, which QGIS includes: DecayHarness
-looks for it on PATH, in `C:\Program Files\QGIS*\bin`, `C:\OSGeo4W\bin` and
-`/Applications/QGIS*.app`, or in the folder `DECAYHARNESS_GDAL` names. Without
-it, the panel says so and how to convert the file in QGIS yourself (Raster ›
-Projections › Warp to EPSG:3857); add the result, zipped with its `.tfw`, as
-an aerial photograph.
+**The county's own aerials.** In Lake County, Indiana, the aerial photos
+lookup also crops the county's countywide flights (1978, 1980, 1998, 2013,
+2018, 2022, 2023) straight from the county's map server
+(`lcsogis.lakecountyin.org`), crediting the Lake County Surveyor's Office.
+Nothing to download. A year both the state and the county flew shows both.
 
 The same lookups: `decay_lookup` for agents, `list_sources` and `lookup` on the
 MCP server, `GET /api/sources` and `POST /api/lookup` over HTTP.
