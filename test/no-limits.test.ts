@@ -125,46 +125,57 @@ test("Look it all up again brings back a run's lost results without touching the
   expect(engine.store.getRun(run.id)!.status).toBe("waiting");
 });
 
-test("a page that fails is tried again, and one that keeps failing keeps the pages before it", async () => {
+test("a page that fails is tried again, then fetched in smaller pages; nothing before or after it is lost", async () => {
   const { pageRetryDelays } = await import("../src/engine/sources/util");
   const saved = pageRetryDelays.splice(0, pageRetryDelays.length, 1, 1);
+  const range = (page: number, size: number, total: number) => Array.from({ length: size }, (_, i) => page * size + i).filter((x) => x < total);
   try {
+    // Busy, then fine: retried.
     let tries = 0;
-    const flaky = await allPages(Infinity, 2, async (page) => {
+    const flaky = await allPages(Infinity, 2, async (page, size) => {
       if (page === 1 && tries++ < 2) throw new Error("www.loc.gov is having trouble (HTTP 503); try again later");
-      return { items: [page * 2, page * 2 + 1], more: page < 2 };
+      return { items: range(page, size, 6), more: page < 2 };
     });
     expect(flaky.items).toEqual([0, 1, 2, 3, 4, 5]);
+
+    // The Library of Congress: pages of 10 holding results 10–19 fail every time; pages of 2 don't.
+    const asked: string[] = [];
+    const loc = await allPages(Infinity, 10, async (page, size) => {
+      asked.push(`${page}x${size}`);
+      if (size === 10 && page === 1) throw new Error("www.loc.gov answered HTTP 404: {}");
+      return { items: range(page, size, 35), more: (page + 1) * size < 35, total: 35 };
+    });
+    expect(loc.items).toEqual(Array.from({ length: 35 }, (_, i) => i));
+    // No page past the count.
+    expect(asked).not.toContain("4x10");
+
+    // One result that can't be fetched even alone: everything else is kept, and the note says which.
     const notes: string[] = [];
-    const broken = await allPages(
+    const bad = await allPages(
       Infinity,
-      2,
-      async (page) => {
-        if (page >= 2) throw new Error("www.loc.gov is having trouble (HTTP 503); try again later");
-        return { items: [page], more: true };
+      10,
+      async (page, size) => {
+        if (page * size <= 13 && 13 < (page + 1) * size) throw new Error("www.loc.gov answered HTTP 404: {}");
+        return { items: range(page, size, 30), more: (page + 1) * size < 30, total: 30 };
       },
       { note: (t) => notes.push(t) },
     );
-    expect(broken.items).toEqual([0, 1]);
-    expect(notes[0]).toMatch(/^Got 2 results: pages 3 on \(2 results a page\) couldn't be fetched/);
-    // One bad page in the middle is skipped; the pages after it are still fetched.
-    const holed: string[] = [];
-    const hole = await allPages(Infinity, 1, async (page) => {
-      if (page === 1) throw new Error("www.loc.gov answered HTTP 404: {}");
-      return { items: [page], more: page < 3 };
-    }, { note: (t) => holed.push(t) });
-    expect(hole.items).toEqual([0, 2, 3]);
-    expect(holed[0]).toMatch(/^Got 3 results: page 2 \(1 results a page\)/);
-    // A page that fails, then comes on the second pass; and no page past the count the source gives.
-    let second = 0;
-    const asked: number[] = [];
-    const late = await allPages(Infinity, 2, async (page) => {
-      asked.push(page);
-      if (page === 1 && second++ < 3) throw new Error("www.loc.gov answered HTTP 404: {}");
-      return { items: [page * 2, page * 2 + 1].filter((x) => x < 5), more: true, total: 5 };
-    });
-    expect(late.items).toEqual([0, 1, 2, 3, 4]);
-    expect(Math.max(...asked)).toBe(2);
+    expect(bad.items).toEqual(Array.from({ length: 30 }, (_, i) => i).filter((x) => x !== 13));
+    expect(notes[0]).toMatch(/^Got 29 of 30 results: 1 result \(number 14 in the source's order\) couldn't be fetched/);
+
+    // No count, and the service fails from page 3 on, though page 2 said there was more.
+    const broken: string[] = [];
+    const tail = await allPages(
+      Infinity,
+      2,
+      async (page, size) => {
+        if (page * size >= 4) throw new Error("www.loc.gov is having trouble (HTTP 503); try again later");
+        return { items: range(page, size, 100), more: true };
+      },
+      { note: (t) => broken.push(t) },
+    );
+    expect(tail.items).toEqual([0, 1, 2, 3]);
+    expect(broken[0]).toMatch(/^Got 4 results: 2 results \(numbers 5, 6/);
   } finally {
     pageRetryDelays.splice(0, pageRetryDelays.length, ...saved);
   }

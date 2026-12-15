@@ -115,70 +115,109 @@ export async function allPages<T>(
   ctx?: Pick<LookupContext, "note">,
 ): Promise<{ items: T[]; pages: number; stopped?: string }> {
   const n = Math.max(1, Math.min(size, limit));
+  /** What came, by the offset of its first result. */
   const got = new Map<number, T[]>();
-  let total: number | undefined;
-  const skipped: number[] = [];
-  let failedInARow = 0;
+  const failed: number[] = [];
   let lastErr: unknown;
-  /** Whether the last page that came said there were more. */
-  const more = new Map<number, boolean>();
+  let pages = 0;
   const count = () => [...got.values()].reduce((k, v) => k + v.length, 0);
-  for (let page = 0; count() < limit; page++) {
-    // The source said how many there are: no page past the last.
-    if (total !== undefined && page * n >= total) break;
-    try {
-      // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves later).
-      const r = await retrying(() => fetch(page, n), page > 0);
-      failedInARow = 0;
-      if (r.total !== undefined) total = r.total;
-      got.set(page, r.items);
-      more.set(page, r.more && r.items.length > 0);
-      if (!r.more || !r.items.length) break;
-    } catch (err) {
-      // The first page failing is the lookup failing; a later one is skipped, and the pages after it still fetched.
-      if (page === 0) throw err;
-      lastErr = err;
-      skipped.push(page);
-      // With no count to go by, three failures in a row is taken as the end.
-      if (total === undefined && ++failedInARow >= 3) break;
+
+  // The first page: a failure here is the lookup failing.
+  const first = await retrying(() => fetch(0, n));
+  pages++;
+  got.set(0, first.items);
+  let total = first.total;
+  let more = first.more && first.items.length > 0;
+
+  if (more && total !== undefined) {
+    // The source says how many: fetch the rest a few at a time (each takes as long alone as together).
+    const last = Math.ceil(Math.min(total, limit) / n);
+    const todo = Array.from({ length: Math.max(0, last - 1) }, (_, i) => i + 1);
+    await pool(todo, PAGE_CONCURRENCY, async (page) => {
+      try {
+        const r = await retrying(() => fetch(page, n), true);
+        pages++;
+        got.set(page * n, r.items);
+      } catch (err) {
+        lastErr = err;
+        failed.push(page * n);
+      }
+    });
+  } else {
+    // No count: one page after another until the source says there's no more.
+    let failedInARow = 0;
+    for (let page = 1; more && count() < limit; page++) {
+      try {
+        // Past the first page, a 404 is the service stumbling (the Library of Congress does, on pages it serves later).
+        const r = await retrying(() => fetch(page, n), true);
+        pages++;
+        failedInARow = 0;
+        got.set(page * n, r.items);
+        more = r.more && r.items.length > 0;
+      } catch (err) {
+        lastErr = err;
+        failed.push(page * n);
+        // Three failures in a row, with no count to go by, is taken as the end.
+        if (++failedInARow >= 3) break;
+      }
     }
+    // The failures after the last page that came were past the end, unless that page said there were more.
+    const lastGot = Math.max(...got.keys());
+    const lastSaidMore = more;
+    for (let i = failed.length - 1; i >= 0; i--) if (failed[i]! > lastGot && !(lastSaidMore && failed[i] === lastGot + n)) failed.splice(i, 1);
   }
-  // A second pass at the pages that failed, once the service has had a rest.
-  const still: number[] = [];
-  for (const page of skipped) {
-    if (total !== undefined ? page * n >= total : false) continue;
-    try {
-      const r = await retrying(() => fetch(page, n), true);
-      got.set(page, r.items);
-    } catch (err) {
-      lastErr = err;
-      still.push(page);
+
+  // A page that keeps failing (the Library of Congress fails some pages of 100 every time, but not the same
+  // results 20 at a time): fetch what it holds in smaller pages, down to a result at a time.
+  const lost: number[] = [];
+  const split = async (offset: number, sz: number): Promise<void> => {
+    const m = sz % 5 === 0 && sz > 5 ? sz / 5 : sz % 2 === 0 ? sz / 2 : 1;
+    if (sz <= 1) {
+      lost.push(offset);
+      return;
     }
-  }
-  // With no count, failures after the last page that came are the end, unless that page said there were more.
-  const maxGot = Math.max(...got.keys());
-  const between = total !== undefined ? still : still.filter((p) => p < maxGot);
-  const unknownEnd = total === undefined && more.get(maxGot) === true && still.some((p) => p > maxGot);
-  const missing = between;
+    await pool(Array.from({ length: Math.ceil(sz / m) }, (_, j) => offset + j * m), PAGE_CONCURRENCY, async (off) => {
+      if (total !== undefined && off >= total) return;
+      try {
+        const r = await retrying(() => fetch(off / m, m), true, pageRetryDelays.slice(0, 1));
+        pages++;
+        got.set(off, r.items);
+      } catch (err) {
+        lastErr = err;
+        await split(off, m);
+      }
+    });
+  };
+  for (const offset of failed.sort((x, y) => x - y)) await split(offset, n);
+
   const items = [...got.entries()].sort((x, y) => x[0] - y[0]).flatMap(([, v]) => v).slice(0, limit);
-  if (!missing.length && !unknownEnd) return { items, pages: got.size };
-  const list = [...missing.map((p) => String(p + 1)), ...(unknownEnd ? [`${maxGot + 2} on`] : [])].join(", ");
-  const plural = missing.length + (unknownEnd ? 2 : 0) > 1;
-  const stopped = `Got ${items.length}${total !== undefined ? ` of ${total}` : ""} results: page${plural ? "s" : ""} ${list} (${n} results a page) couldn't be fetched after several tries (${(lastErr as Error)?.message?.slice(0, 120)}). Run the lookup again to fetch ${plural ? "them" : "it"}; the pages already fetched come from the cache.`;
+  if (!lost.length) return { items, pages };
+  const stopped = `Got ${items.length}${total !== undefined ? ` of ${total}` : ""} results: ${lost.length} result${lost.length === 1 ? "" : "s"} (number${lost.length === 1 ? "" : "s"} ${lost.slice(0, 20).map((o) => o + 1).join(", ")}${lost.length > 20 ? ", …" : ""} in the source's order) couldn't be fetched, even one at a time (${(lastErr as Error)?.message?.slice(0, 120)}). Run the lookup again to try them; what was fetched comes from the cache.`;
   ctx?.note?.(stopped);
-  return { items, pages: got.size, stopped };
+  return { items, pages, stopped };
+}
+
+/** How many pages of one search are fetched at once. */
+export const PAGE_CONCURRENCY = 4;
+
+/** Run `fn` over `items`, `k` at a time. */
+async function pool<T>(items: T[], k: number, fn: (x: T) => Promise<void>): Promise<void> {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(k, items.length) }, async () => {
+    while (i < items.length) await fn(items[i++]!);
+  }));
 }
 
 /** How long to wait before each retry of a page that failed (ms). */
 export const pageRetryDelays: number[] = [3_000, 10_000, 30_000, 60_000];
 
 /** A page, tried again while the service is busy (the Library of Congress often answers 503). */
-async function retrying<T>(fn: () => Promise<T>, notFoundToo = false): Promise<T> {
+async function retrying<T>(fn: () => Promise<T>, notFoundToo = false, delays: number[] = pageRetryDelays): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (err) {
-      const wait = pageRetryDelays[attempt];
+      const wait = delays[attempt];
       const msg = (err as Error).message;
       const transient = /HTTP (429|5\d\d)|timed out|timeout|ECONNRESET|socket|fetch failed/i.test(msg) || (notFoundToo && /HTTP 404/.test(msg));
       if (wait === undefined || !transient) throw err;

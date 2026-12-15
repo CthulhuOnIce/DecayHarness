@@ -61,8 +61,8 @@ export const sanborn: SourceImpl = async (q, ctx) => {
   const found = await allPages(Infinity, 100, async (page, size) => {
     p.set("c", String(size));
     p.set("sp", String(page + 1));
-    const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { next?: string | null } }>(`${LOC}/collections/sanborn-maps/?${p}`, { timeoutMs: 60_000 });
-    return { items: d.results ?? [], more: !!d.pagination?.next };
+    const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { next?: string | null; of?: number } }>(`${LOC}/collections/sanborn-maps/?${p}`, { timeoutMs: 60_000 });
+    return { items: d.results ?? [], more: !!d.pagination?.next, total: d.pagination?.of };
   }, ctx);
   const want = city.toLowerCase();
   const atlases = found.items
@@ -165,7 +165,7 @@ export const loc: SourceImpl = async (q, ctx) => {
     p.set("sp", String(page + 1));
     const d = await ctx.json<{ results?: Record<string, any>[]; pagination?: { of?: number; next?: string | null } }>(`${base}?${p}`, { timeoutMs: 60_000 });
     of = d.pagination?.of ?? of;
-    return { items: d.results ?? [], more: !!d.pagination?.next };
+    return { items: d.results ?? [], more: !!d.pagination?.next, total: d.pagination?.of };
   }, ctx);
   const items: LookupItem[] = all.items
     .filter((r) => !/newspaper/i.test(String([r.original_format].flat()[0] ?? "")) || format === "newspaper")
