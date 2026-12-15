@@ -224,7 +224,7 @@ export const LoopStage = z.object({
    * `items: subjects`, every subject is always taken: this is how many fix
    * items it takes on top of them.
    */
-  max_items: z.number().int().positive().optional(),
+  max_items: z.number().int().positive().default(30),
   /**
    * Where each item's instructions for each body stage come from:
    * plan: the planner wrote them per step (no extra agent);
@@ -248,13 +248,13 @@ export const LoopStage = z.object({
 
 /** Run a stage once per value of a run variable. `search_terms` is short for `{ var: search_terms }`. */
 export const ForEach = z.union([
-  z.string().regex(VAR_NAME).transform((v) => ({ var: v, as: "term", max: undefined as number | undefined })),
+  z.string().regex(VAR_NAME).transform((v) => ({ var: v, as: "term", max: 25 })),
   z.object({
     var: z.string().regex(VAR_NAME),
     /** The value's name in templates (default `term`). */
     as: z.string().regex(VAR_NAME).default("term"),
-    /** At most this many values (default: every one). */
-    max: z.number().int().positive().optional(),
+    /** At most this many values (default 25). */
+    max: z.number().int().positive().default(25),
   }),
 ]);
 export type ForEach = z.infer<typeof ForEach>;

@@ -72,7 +72,7 @@ export const isoDate = (ms: unknown): string | undefined => {
 export async function arcgisQuery(
   ctx: LookupContext,
   layer: string,
-  opts: { center?: Pos; distance?: number; where?: string; outFields?: string },
+  opts: { center?: Pos; distance?: number; where?: string; outFields?: string; limit?: number },
 ): Promise<{ attributes: Record<string, any>; geometry?: { x?: number; y?: number; rings?: number[][][] } }[]> {
   const p = new URLSearchParams({ where: opts.where ?? "1=1", outFields: opts.outFields ?? "*", returnGeometry: "true", outSR: "4326", f: "json" });
   if (opts.center) {
@@ -82,7 +82,8 @@ export async function arcgisQuery(
     p.set("spatialRel", "esriSpatialRelIntersects");
     if (opts.distance) (p.set("distance", String(opts.distance)), p.set("units", "esriSRUnit_Meter"));
   }
-  // Every feature: the service sends a page at a time and says when there's more.
+  if (opts.limit) p.set("resultRecordCount", String(opts.limit));
+  // The service sends a page at a time and says when there's more (with a limit: that one page).
   const out: any[] = [];
   let fetched = 0;
   for (let offset = 0; ; ) {
@@ -99,7 +100,7 @@ export async function arcgisQuery(
     fetched++;
     const page = d.features ?? [];
     out.push(...page);
-    if (!d.exceededTransferLimit || !page.length) return out;
+    if (opts.limit || !d.exceededTransferLimit || !page.length) return out;
     offset += page.length;
   }
 }

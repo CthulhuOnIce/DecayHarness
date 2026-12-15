@@ -1,7 +1,7 @@
 /** Photographs of the place: Google Street View (dates and links only), Wikimedia Commons, Flickr (free licences). */
 import { bearing, metersBetween } from "../../core/geo";
 import { type LookupItem, LookupRefused, type SourceImpl, WIKIMEDIA_HEADERS } from "./types";
-import { allPages, enc, inYears, needPlace, needText, stripHtml, wikiPages } from "./util";
+import { allPages, clip, enc, inYears, needPlace, needText, stripHtml, wikiPages } from "./util";
 
 export const streetview: SourceImpl = async (q, ctx) => {
   const key = ctx.key("google");
@@ -74,7 +74,7 @@ export const commons: SourceImpl = async (q, ctx) => {
       license: val("LicenseShortName") || undefined,
       kind: "photograph",
       publisher: "Wikimedia Commons",
-      text: val("ImageDescription") || undefined,
+      text: clip(val("ImageDescription"), 400) || undefined,
       distance: q.center && coords ? Math.round(metersBetween(q.center, [coords.lon, coords.lat])) : undefined,
     });
   }
@@ -147,7 +147,7 @@ export const flickr: SourceImpl = async (q, ctx) => {
     license: FLICKR_LICENSES[String(ph.license)] ?? `licence ${ph.license}`,
     kind: "photograph",
     publisher: "Flickr",
-    text: stripHtml(ph.description?._content) || undefined,
+    text: clip(stripHtml(ph.description?._content), 300) || undefined,
     distance: q.center && ph.latitude && ph.longitude && Number(ph.latitude) ? Math.round(metersBetween(q.center, [Number(ph.longitude), Number(ph.latitude)])) : undefined,
   }));
   return { query, items: items.slice(0, q.limit) };

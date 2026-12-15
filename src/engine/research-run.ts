@@ -89,11 +89,12 @@ export function searchPhrases(flow: Flow, own: string[], names: string[], places
             .map((a) => {
               const m = /^(\d+)\s*[-–]\s*\d+[A-Za-z]?\s+(.+)$/.exec(a);
               const one = m ? `${m[1]} ${m[2]}` : a;
-              // The street in full (Bway is Broadway), in ordinary case, without its type: "6225 Melton" finds
-              // "6225 Melton Road", "6225 Melton Rd." and "6225 Melton" alike.
+              // The street in full (Bway is Broadway), in ordinary case. Without its type ("6225 Melton" finds
+              // "6225 Melton Road", "6225 Melton Rd." and "6225 Melton" alike) only with the town: "500 Lake"
+              // alone is in every paper in the state.
               const full = (applyFilters([one], ["expand"])[0] ?? one).replace(/\b([A-Z])([A-Z]+)\b/g, (_, f: string, r: string) => f + r.toLowerCase());
               const bare = full.replace(/\s+(?:road|rd|street|st|avenue|ave|av|boulevard|blvd|drive|dr|lane|ln|place|pl|court|ct|terrace|ter|parkway|pkwy|highway|hwy|way|trail|trl|circle|cir)\.?$/i, "");
-              return /^\d+[A-Za-z]?\s+(?:[NSEW]\.?\s+)?\S+/.test(bare) ? bare : full;
+              return town && bare !== full && /^\d+[A-Za-z]?\s+(?:[NSEW]\.?\s+)?\S+/.test(bare) ? `"${bare}" ${town}` : `"${full.replace(/"/g, "")}"`;
             }),
         );
   // A shorter name it went by ("Honey's" for Honey's Gentlemen's Club; "Shangri La" also finds "Shangri La Restaurant"),
@@ -101,7 +102,7 @@ export function searchPhrases(flow: Flow, own: string[], names: string[], places
   const shortPhrases = flow === "person" ? [] : short.map((x) => `"${x.replace(/"/g, "")}"${town ? ` ${town}` : ""}`);
   // The papers' sites read "Shangri-La" as "Shangri La": one search for both.
   const seen = new Set<string>();
-  return [...unique([...spoken, ...addresses].filter(Boolean)).map((s) => `"${s.replace(/"/g, "")}"`), ...shortPhrases].filter((p) => {
+  return [...unique(spoken.filter(Boolean)).map((s) => `"${s.replace(/"/g, "")}"`), ...addresses, ...shortPhrases].filter((p) => {
     const k = p.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     if (seen.has(k)) return false;
     seen.add(k);

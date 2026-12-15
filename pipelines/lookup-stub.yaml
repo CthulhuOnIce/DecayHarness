@@ -61,14 +61,14 @@ stages:
     type: lookup
     title: Newspapers
     source: loc_newspapers
-    args: { q: '"${subject.name}" ${region.city}', state: "${region.state}", limit: all }
+    args: { q: '"${subject.name}" ${region.city}', state: "${region.state}", limit: 6 }
     on: { found: loc_photos, empty: loc_photos, error: loc_photos }
 
   loc_photos:
     type: lookup
     title: Library of Congress photographs
     source: loc
-    args: { q: "${subject.name} ${region.city}", format: photo, limit: all }
+    args: { q: "${subject.name} ${region.city}", format: photo, limit: 10 }
     on: { found: photos, empty: photos, error: photos }
 
   photos:

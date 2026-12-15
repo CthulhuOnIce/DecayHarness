@@ -175,7 +175,7 @@ export const SOURCE_CATALOG: SourceInfo[] = [
       "Historic maps that libraries have georeferenced on Allmaps (city plats, Sanborn sheets, county and regional maps) covering the place, the most detailed first, each with its title, date, holding library and a crop of the map around the place.",
     needs: ["place"],
     license: "Each map's holder states its rights (most are public domain). Cite the map; the crop shows where.",
-    params: { max_area: "Leave out maps covering more than this many km² (default: none left out)", radius: "Metres around the place in the crop (default 120)" },
+    params: { max_area: "Leave out maps covering more than this many km² (default 2500)", radius: "Metres around the place in the crop (default 120)" },
   },
   {
     id: "openhistoricalmap",

@@ -375,7 +375,7 @@ export function parseAddress(s: string): StreetAddress | null {
   return { number: m[1]!.replace(/\s+/g, ""), ...(direction ? { direction } : {}), name: nameWords.join(" "), ...(type ? { type } : {}), ...(rest ? { rest } : {}) };
 }
 
-/** "404-18" → 404, 406 … 418 (the same side of the street). */
+/** "404-18" → 404, 406 … 418 (the same side of the street); at most 30. */
 export function houseNumbers(number: string): number[] {
   const m = /^(\d+)(?:[-–](\d+))?/.exec(number);
   if (!m) return [];
@@ -384,9 +384,9 @@ export function houseNumbers(number: string): number[] {
   let b = Number(m[2]);
   // "404-18": the end shares the start's leading digits.
   if (m[2].length < m[1]!.length) b = Number(m[1]!.slice(0, m[1]!.length - m[2].length) + m[2]);
-  if (b < a) return [a];
+  if (b < a || b - a > 60) return [a];
   const out: number[] = [];
-  for (let n = a; n <= b; n += 2) out.push(n);
+  for (let n = a; n <= b && out.length < 30; n += 2) out.push(n);
   return out;
 }
 

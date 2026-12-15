@@ -1,7 +1,7 @@
 /** Written sources: Library of Congress newspapers, the Internet Archive, Wikipedia, Wikidata. */
 import { metersBetween } from "../../core/geo";
 import { type LookupItem, type SourceImpl, WIKIMEDIA_HEADERS } from "./types";
-import { allPages, enc, first, needText, stripHtml, wikiPages } from "./util";
+import { allPages, clip, enc, first, needText, stripHtml, wikiPages } from "./util";
 
 export const locNewspapers: SourceImpl = async (q, ctx) => {
   const t = needText(q);
@@ -30,7 +30,7 @@ export const locNewspapers: SourceImpl = async (q, ctx) => {
       url: String(r.url ?? r.id ?? "").replace(/&q=[^&]*/, "") || undefined,
       kind: "newspaper",
       publisher: paper,
-      text: stripHtml(first(r.description)) || undefined,
+      text: clip(stripHtml(first(r.description)), 600) || undefined,
       license: "Public domain (Library of Congress, Chronicling America)",
     };
   });
@@ -61,7 +61,7 @@ export const internetArchive: SourceImpl = async (q, ctx) => {
     author: first(r.creator),
     publisher: first(r.publisher),
     kind: IA_KIND[String(r.mediatype)] ?? "archive",
-    text: stripHtml(first(r.description)) || undefined,
+    text: clip(stripHtml(first(r.description)), 400) || undefined,
   }));
   return { query: `Internet Archive items matching "${t}"`, items, notes: found ? [`${found} items match in all.`] : [] };
 };
@@ -91,7 +91,7 @@ export const wikipedia: SourceImpl = async (q, ctx) => {
       kind: "website",
       publisher: "Wikipedia",
       license: "CC BY-SA 4.0",
-      text: String(p.extract ?? "").trim() || undefined,
+      text: clip(String(p.extract ?? "").trim(), 1200) || undefined,
       distance: q.center && co ? Math.round(metersBetween(q.center, [co.lon, co.lat])) : undefined,
       data: p.pageprops?.wikibase_item ? { wikidata: p.pageprops.wikibase_item } : undefined,
     };

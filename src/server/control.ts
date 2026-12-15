@@ -578,7 +578,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         return `${notes.length || skipped.length ? `${[...notes, ...skipped.map((s) => `Skipped ${s.title}: ${s.why}`)].join("\n")}\n\n` : ""}${JSON.stringify(bundle, null, 2)}`;
       }
       case "search_sources": {
-        const hits = engine.library.search(str(a.query), { kind: str(a.kind) || undefined, limit: Number(a.limit) || undefined });
+        const hits = engine.library.search(str(a.query), { kind: str(a.kind) || undefined, limit: Number(a.limit) || 15 });
         return j(hits.map((h) => ({ ...h.source, snippet: h.snippet, usedBy: h.usedBy })));
       }
       case "read_source":

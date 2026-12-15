@@ -513,24 +513,22 @@ name. A lookup stage's `args` can use `${subject.name}`, `${subject.address}`,
     on: { found: write, empty: research, error: write }
 ```
 
-**How many results:** `limit` (in `args`, `decay_lookup` or
-`POST /api/lookup`) is any number, or `all`. With `all` the lookup pages
-through the source until it has nothing more: every Chronicling America page
-that matches, every Internet Archive item, every feature of a map layer
-within the radius, every historic map over the place. With no `limit` it
-returns the source's first few (8; 20 for your files), for a quick question.
-The research step and the bundled no-AI pipelines always ask for `all`, and
-nothing a lookup finds is ever cut off afterwards. That takes longer: the
-Library of Congress takes 30–40 seconds a page of 100, so pages are fetched
-four at a time once a source says how many results there are. A phrase that
-matches 857 newspaper pages ("Gary Land Company") takes about two minutes.
+**How many results:** with no `limit` a lookup returns the source's first
+page, most relevant first (8 results; 50 for your files). `limit` (in
+`args`, `decay_lookup` or `POST /api/lookup`) asks for more, up to `all`,
+which pages through the source until it has nothing more. Ask for `all` only
+when you mean it: one phrase can match hundreds of newspaper pages, and the
+Library of Congress takes 30–40 seconds a page of 100. The research step
+takes each source's first page for each name and address; your directories
+are searched more deeply (100 a name, 200 an address), since they're local.
+Long texts are clipped (a newspaper page's snippet to 600 characters) so
+lookups don't swamp an agent's context; the link has the whole page.
+Historic maps (Allmaps) are maps of 2,500 km² or less unless `max_area` says
+otherwise: a map of the state or the world says little about one building.
 Searches of more than a page are made in date order, since by relevance the
-Library of Congress repeats some results across pages and skips others. A
-page that fails is tried again four times (3, 10, 30 and 60 seconds apart),
-then fetched in pages of 20, then 4, 2 and one result at a time, so only a
-result that can't be fetched even alone is missing. The lookup's note names
-any such result; run the lookup again to try it, since what was fetched
-comes from the cache.
+Library of Congress repeats some results across pages and skips others; a
+page that fails is tried again, then fetched in smaller pieces, and the
+lookup's note names any result that couldn't be fetched.
 
 Every result is a candidate: a name search finds every Palace Theater. The
 dossier says so, and writers are told to use only what's about their subject.
@@ -788,7 +786,7 @@ can be changed there), never in the article.
       addresses: "${subject.address:address_variants}"
       search_terms:
         set: ["${names:quote}", "${addresses:quote}"]
-        unique: true            # also add, remove, clear, sort, max (no limit unless you set one)
+        unique: true            # also add, remove, clear, sort, max (1,000 values of 2,000 characters at most)
       directory_terms: ["${names:last_first}", "${addresses:directory}"]
     if_empty: search_terms      # route `empty` when it has no values
     on: { done: files, empty: maps }
@@ -802,7 +800,7 @@ can be changed there), never in the article.
   files:
     type: lookup
     source: corpus
-    for_each: directory_terms   # once per value, as ${term}: { var: …, as: term, max: N } (every value unless max is set)
+    for_each: directory_terms   # once per value, as ${term}: { var: …, as: term, max: N } (25 values unless max is set)
     args: { q: "${term}" }
     report: summary             # the conversation gets a line; the results go to the Research tab
 
@@ -891,9 +889,9 @@ uses it:
 Nothing is ever dropped from the Research tab: it keeps every result of every
 subject, however many (`research.json` in the article folder). *Every result*
 shows them 200 at a time, a subject at a time in a group, your maps first
-(the source menu has a *Your maps* choice). Allmaps finds every map that
-covers the point, thousands at Gary, most of them of the county, the state,
-the country or the world; each historic map is classed by the ground it
+(the source menu has a *Your maps* choice). With a large `max_area`,
+Allmaps finds thousands of maps over Gary, most of them of the county, the
+state, the country or the world; each historic map is classed by the ground it
 covers (`data.scale`: `town` up to 250 km², `region` up to 10,000 km²,
 `state` up to 500,000 km², `world` beyond), and *Every result* folds those
 larger than the town into a collapsed group per scale, with its count,

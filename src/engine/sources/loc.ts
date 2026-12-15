@@ -176,14 +176,14 @@ export const loc: SourceImpl = async (q, ctx) => {
     .map((r) => {
       const fmt = String([r.original_format].flat()[0] ?? "");
       return {
-        title: stripHtml(r.title),
+        title: clip(stripHtml(r.title), 200),
         date: first(r.date) ?? (yearOf(r.dates?.[0]) ? String(yearOf(r.dates?.[0])) : undefined),
         url: String(r.url ?? r.id ?? "").replace(/^http:/, "https:") || undefined,
         image: first(r.image_url)?.replace(/#.*$/, ""),
         kind: KIND.find(([re]) => re.test(fmt))?.[1] ?? "archive",
         publisher: first(r.partof) ? `Library of Congress: ${first(r.partof)}` : "Library of Congress",
         author: first(r.contributor),
-        text: stripHtml(first(r.description)) || undefined,
+        text: clip(stripHtml(first(r.description)), 500) || undefined,
       };
     });
   return { query: `Library of Congress items matching "${t}"${format ? ` (${format})` : ""}`, items, notes: of ? [`${of} items match in all.`] : [] };

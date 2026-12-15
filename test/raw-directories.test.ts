@@ -176,8 +176,9 @@ test("a building's other names are a place's: never turned around like a person'
   // The papers read the hyphen as a space: one search for "Shangri-La" and "Shangri La".
   expect(phrases).toContain('"Shangri-La Gentleman\'s Club"');
   expect(phrases).not.toContain('"Shangri La Gentleman\'s Club"');
-  // Without its type, the address finds "6225 Melton Rd." and "6225 Melton" too.
-  expect(phrases).toContain('"6225 Melton"');
+  // Without its type (with the town), the address finds "6225 Melton Rd." and "6225 Melton" too.
+  expect(phrases).toContain('"6225 Melton" Gary');
+  expect(searchPhrases("building", own, s.names, ["500 Lake Street"], [], "")).toContain('"500 Lake Street"');
   expect(phrases).not.toContain('"6225 Melton Road"');
   // A shorter name with the town: "Shangri-La" is in every paper in the country.
   expect(phrases).toContain('"Shangri-La" Gary');

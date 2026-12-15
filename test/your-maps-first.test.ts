@@ -32,8 +32,8 @@ test("each historic map is classed by how much ground it covers", async () => {
     get: async () => ({ status: 404, body: "", fromCache: false }),
     key: () => undefined,
   } as never;
-  const r = await allmaps({ center: [PALACE.lon, PALACE.lat], limit: Infinity, args: {} } as never, ctx);
-  // Every one, most detailed first.
+  const r = await allmaps({ center: [PALACE.lon, PALACE.lat], limit: Infinity, args: { max_area: 1e9 } } as never, ctx);
+  // Every one asked for, most detailed first.
   expect(r.items.map((it) => [String(it.data?.annotation).split("/").pop(), it.data?.scale])).toEqual([
     ["neighbourhood", "town"],
     ["county", "region"],
@@ -86,7 +86,7 @@ test("your maps head the readback, all of them, even added after thousands of ot
   expect(md.indexOf("## Your maps")).toBeLessThan(md.indexOf("## At the place"));
 });
 
-test("the research checklist splits historic maps by scale", async () => {
+test("research looks at maps of the county or smaller: the map of the world isn't fetched", async () => {
   const web = fakeWeb();
   const PACK = readFileSync(join(import.meta.dir, "../pipelines/research-pack.yaml"), "utf8");
   const { engine } = await setup({ p: PACK }, new NoBackend(), { fetch: web.fetchFn });
@@ -94,5 +94,5 @@ test("the research checklist splits historic maps by scale", async () => {
   await until(engine, run.id, "waiting", "failed", "succeeded");
   const card = engine.store.log(run.id).find((e) => e.data?.research)!.body;
   // The fake Allmaps has a Sanborn sheet of the block and a map of the world.
-  expect(card).toMatch(/Historic maps 2 \(1 of the town or smaller; 1 larger, folded by scale in the Research tab\)/);
+  expect(card).toContain("Historic maps 1 ·");
 });

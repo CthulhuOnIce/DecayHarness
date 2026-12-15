@@ -2094,7 +2094,7 @@ export class Engine {
     const enabled = this.lookups.catalog().filter((x) => x.enabled);
     if (!names.length || names.some((n) => /^(list|help|sources|\?)$/i.test(n)))
       return `The sources \`${TOOL_NAMES.lookup}\` can query (set \`source\` to an id, or to a list of ids to run several at once; leave out q/lat/lon to use the subject's name and place):\n\n${describeSources(enabled)}`;
-    const results = await Promise.all(names.map((n) => this.lookups.run(n, rest, run)));
+    const results = await Promise.all(names.slice(0, 8).map((n) => this.lookups.run(n, rest, run)));
     const out: string[] = [];
     for (const res of results) {
       if (run && res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
@@ -2400,8 +2400,8 @@ export class Engine {
       let error = "";
       let sTitle = sourceTitle(source);
       for (const [n, term] of terms.entries()) {
-        // Everything each source has, not its first page.
-        const a = { limit: "all", ...args(term) };
+        // The source's first page of results, most relevant first (a stage's own limit when it gives one).
+        const a = args(term);
         this.emitActivity(run.id, stageId, null, "prompt", `${subject.name} · ${label}${terms.length > 1 ? ` (${n + 1} of ${terms.length})` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(a)} in ${source}`);
         const res = await this.lookups.run(source, a, run, { subject, subjectIndex: index });
         sTitle = res.title || sTitle;
@@ -2518,18 +2518,18 @@ export class Engine {
     let dirLine: (() => void) | null = null;
     if (!skip.has("directories")) {
       const shape = flow === "person" ? "person" : flow === "organization" ? "business" : "auto";
-      const byName = names.length ? await search("Your directories, by name", "corpus", names, (q) => ({ q, match: shape, limit: "all" })) : null;
-      const byShort = short.length ? await search("Your directories, by shorter names", "corpus", short, (q) => ({ q, match: "business", min_score: 0.9, limit: "all" })) : null;
+      const byName = names.length ? await search("Your directories, by name", "corpus", names.slice(0, 16), (q) => ({ q, match: shape, limit: 100 })) : null;
+      const byShort = short.length ? await search("Your directories, by shorter names", "corpus", short.slice(0, 6), (q) => ({ q, match: "business", min_score: 0.9, limit: 100 })) : null;
       // An organization: the addresses its own listings give.
       if (flow === "organization" && byName) addPlaces([...byName.merged.values()].filter((m) => (m.score ?? 0) >= 0.85).map((m) => String(m.item.data?.address ?? "")));
       let atAddresses: Awaited<ReturnType<typeof search>> | null = null;
       if (place) {
-        // Round again while listings give new numbers (908-12 Bway → 910, 912); it ends when nothing is new.
-        for (;;) {
-          const fresh = applyFilters(places, ["expand"]).filter((h) => !houses.includes(h));
+        // Round again while listings give new numbers (908-12 Bway → 910, 912): three rounds, 60 house numbers at most.
+        for (let round = 0; round < 3; round++) {
+          const fresh = applyFilters(places, ["expand"]).filter((h) => !houses.includes(h)).slice(0, 60 - houses.length);
           if (!fresh.length) break;
           houses.push(...fresh);
-          const r = await search("Your directories, at each address", "corpus", fresh, (q) => ({ q, match: "address", min_score: 0.9, limit: "all" }));
+          const r = await search("Your directories, at each address", "corpus", fresh, (q) => ({ q, match: "address", min_score: 0.9, limit: 200 }));
           atAddresses = atAddresses ? { ...r, items: [...atAddresses.items, ...r.items], merged: new Map([...atAddresses.merged, ...r.merged]) } : r;
           // A listing that gives a range (908-12 Bway): its numbers are searched too.
           const ranges = applyFilters([...r.merged.values()].filter((m) => (m.score ?? 0) >= 0.9).map((m) => String(m.item.data?.address ?? "")).filter(Boolean), ["ranges"]);
@@ -2568,10 +2568,10 @@ export class Engine {
     }
 
     // ---- the newspapers and the archives: the names as printed in a paper, the addresses as given
-    const phrases = searchPhrases(flow, own, names, places, short, city);
+    const phrases = searchPhrases(flow, own, names, places, short, city).slice(0, 12);
     if (phrases.length && !skip.has("newspapers")) {
       const parts: string[] = [];
-      // The two papers' sites at once: each still gets every phrase and every page of results.
+      // The two papers' sites at once.
       const rs = await Promise.all([
         search("Hoosier State Chronicles", "hoosier_chronicles", phrases, (q) => ({ q })),
         search("Chronicling America", "loc_newspapers", phrases, (q) => ({ q, state: stage.state })),
@@ -2582,7 +2582,7 @@ export class Engine {
       lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Newspapers", text: parts.join(" · ") } : { status: n ? "done" : "none", label: "Newspapers", text: `${n ? `${n} (${naming} name it or its address)` : "nothing found"} · ${parts.join(" · ")}` });
     }
     if (phrases.length && !skip.has("archives")) {
-      const r = await search("Internet Archive", "internet_archive", phrases, (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
+      const r = await search("Internet Archive", "internet_archive", phrases.slice(0, 8), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
       line("Internet Archive", r, `${r.items.length}: ${few(r.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`);
     }
 
@@ -2730,7 +2730,7 @@ export class Engine {
         delete cur[k];
         continue;
       }
-      const list = unique(v.map(String));
+      const list = unique(v.map(String)).slice(0, 1000);
       if (list.join("\n") !== (cur[k] ?? []).join("\n")) changes.push(`\`${k}\` (${list.length}): ${list.slice(0, 6).map((x) => JSON.stringify(x)).join(", ")}${list.length > 6 ? "…" : ""}`);
       cur[k] = list;
     }
@@ -2793,7 +2793,7 @@ export class Engine {
     const save = stage.save!;
     const title = stage.title ?? stageId;
     const text = output.trim();
-    const ov: Record<string, string> = { output: text };
+    const ov: Record<string, string> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
     if (save.parse === "lines") text.split(/\r?\n/).forEach((line, n) => (ov[`line.${n + 1}`] = line.trim()));
     if (save.parse === "json") {
       try {
@@ -2953,7 +2953,8 @@ export class Engine {
   private saveValues(runId: string, subject: Subject | undefined, stageId: string, vals: Record<string, string | string[]>) {
     const meta = this.mustRun(runId).meta ?? {};
     const kept: Record<string, string | string[]> = {};
-    for (const [k, v] of Object.entries(vals)) kept[k] = v;
+    const trim = (v: string) => (v.length > 4000 ? v.slice(0, 4000) : v);
+    for (const [k, v] of Object.entries(vals).slice(0, 400)) kept[k] = Array.isArray(v) ? v.slice(0, 200).map(trim) : trim(v);
     const key = subjectKey(subject);
     this.setRun(runId, { meta: { ...meta, values: { ...meta.values, [key]: { ...meta.values?.[key], [stageId]: kept } } } });
   }
@@ -3544,7 +3545,7 @@ export class Engine {
   }
 
   searchSourcesTool(query: string, kind?: string, limit?: number): string {
-    const hits = this.library.search(query, { limit, kind });
+    const hits = this.library.search(query, { limit: limit ?? 15, kind });
     const st = this.library.stats();
     if (!hits.length) return `Nothing in the library (${st.sources} sources) matches "${query}". Search the web, then read pages with decay_fetch: they're kept for the next article.`;
     return (
@@ -4034,7 +4035,7 @@ export function parsePlanSteps(raw: unknown, allowed: string[]): { steps: string
   const steps: string[] = [];
   const stepBriefs: (Record<string, string> | null)[] = [];
   const unknown = new Set<string>();
-  for (const x of list) {
+  for (const x of list.slice(0, 50)) {
     const o = x && typeof x === "object" ? (x as Record<string, unknown>) : null;
     const text = (typeof x === "string" ? x : String(o?.step ?? o?.title ?? o?.description ?? "")).trim();
     if (!text) continue;
@@ -4059,7 +4060,8 @@ export function parseSteps(raw: unknown): string[] {
   return list
     .map((x) => (typeof x === "string" ? x : x && typeof x === "object" ? String((x as Record<string, unknown>).title ?? (x as Record<string, unknown>).step ?? (x as Record<string, unknown>).description ?? "") : ""))
     .map((x) => x.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .slice(0, 50);
 }
 
 function firstLine(s: string): string {
@@ -4089,9 +4091,8 @@ export function stepLimit(p: Pipeline, run: Run): number {
   return p.limits.max_steps + (p.limits.steps_per_subject ?? 0) * Math.max(0, subjectsOf(run).length - 1);
 }
 
-/** How many items a loop takes: no limit unless max_items sets one (then every subject, for items: subjects, plus that many fixes). */
+/** How many items a loop takes: every subject (for items: subjects), plus max_items of fixes. */
 function itemLimit(loop: LoopStage, run: Run): number {
-  if (loop.max_items === undefined) return Infinity;
   return loop.items === "subjects" ? subjectsOf(run).length + loop.max_items : loop.max_items;
 }
 
@@ -4177,9 +4178,9 @@ export { formatFindings };
 /** A command's output as template values: ${output}; with json, ${json.…}; with lines, ${line.N}; with match, ${match.N}. JSON is tried whatever `parse` says, when the output is JSON. */
 function commandOutputVars(output: string, parse: "text" | "json" | "lines", match?: string): Record<string, VarValue> {
   const text = output.trim();
-  const ov: Record<string, VarValue> = { output: text };
+  const ov: Record<string, VarValue> = { output: text.length > 4000 ? text.slice(0, 4000) : text };
   const lines = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  ov.lines = lines;
+  ov.lines = lines.slice(0, 1000);
   lines.forEach((line, n) => (ov[`line.${n + 1}`] = line));
   try {
     const j = JSON.parse(text) as unknown;

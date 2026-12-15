@@ -103,14 +103,16 @@ const label = (v: unknown): string | undefined => {
 };
 
 /**
- * Every Allmaps map over a point. The service sends at most 50 a request and has no paging, but it
- * filters by the map's area (m²): a band that comes back full is split in two until none is.
+ * Allmaps maps over a point, none larger than `maxKm2`. One request unless `every` is asked for:
+ * the service sends at most 50 a request and has no paging, but it filters by the map's area (m²),
+ * so a band that comes back full is split in two until none is.
  */
-async function allmapsAt(ctx: Parameters<SourceImpl>[1], c: [number, number]): Promise<any[]> {
+async function allmapsAt(ctx: Parameters<SourceImpl>[1], c: [number, number], maxKm2: number, every: boolean): Promise<any[]> {
   const PAGE = 50;
+  const top = Number.isFinite(maxKm2) ? maxKm2 * 1e6 : 6e14;
   const at = `${ALLMAPS_ANNOTATIONS}?intersects=${c[1].toFixed(6)},${c[0].toFixed(6)}&limit=${PAGE}`;
-  const first = await ctx.json<{ items?: any[] }>(at);
-  if ((first.items ?? []).length < PAGE) return first.items ?? [];
+  const first = await ctx.json<{ items?: any[] }>(`${at}&maxarea=${Math.ceil(top)}`);
+  if (!every || (first.items ?? []).length < PAGE) return first.items ?? [];
   const seen = new Map<string, any>();
   const band = async (lo: number, hi: number): Promise<void> => {
     const d = await ctx.json<{ items?: any[] }>(`${at}&minarea=${Math.floor(lo)}&maxarea=${Math.ceil(hi)}`);
@@ -125,17 +127,16 @@ async function allmapsAt(ctx: Parameters<SourceImpl>[1], c: [number, number]): P
     }
     for (const it of items) seen.set(String(it.id), it);
   };
-  // From a square metre to the whole Earth (5.1e14 m²).
-  await band(0, 6e14);
+  await band(0, top);
   return [...seen.values()];
 }
 
 export const allmaps: SourceImpl = async (q, ctx) => {
   const c = needPlace(q);
   const radius = Math.min(2000, Math.max(20, q.radius ?? 120));
-  // Every map over the point: no size cut unless asked (max_area, in km²).
-  const maxArea = q.args.max_area ? Number(q.args.max_area) : Infinity;
-  const annotations = await allmapsAt(ctx, c);
+  // Maps of the county or smaller unless asked (max_area, in km²): one of the state or the world says little about a building.
+  const maxArea = q.args.max_area ? Number(q.args.max_area) : 2500;
+  const annotations = await allmapsAt(ctx, c, maxArea, q.limit === Infinity);
   const maps = annotations.map((anno) => {
     const id = String(anno.id ?? "");
     const mapId = id.replace(/\/+$/, "").split("/").pop() ?? "";
@@ -345,7 +346,7 @@ export function parseVeridian(html: string, base = HOOSIER_CHRONICLES): { title:
     const id = new URL(url).searchParams.get("d") ?? "";
     if (out.some((o) => o.id === id)) return;
     const next = found.slice(i + 1).find((x) => (new URL(x.href, base).searchParams.get("d") ?? "") !== id);
-    const snippet = stripHtml(html.slice(f.end, next ? next.start : f.end + 1500));
+    const snippet = clip(stripHtml(html.slice(f.end, next ? next.start : f.end + 1500)), 500);
     out.push({ title: f.title, url, id, snippet });
   });
   return out;

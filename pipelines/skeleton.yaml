@@ -59,7 +59,7 @@ stages:
     type: lookup
     title: Your directories, by name
     source: corpus
-    args: { q: "${subject.name}", limit: all }
+    args: { q: "${subject.name}", limit: 100 }
     report: summary
     on: { found: directory_address, empty: directory_address, error: directory_address }
 
@@ -67,7 +67,7 @@ stages:
     type: lookup
     title: Your directories, by address
     source: corpus
-    args: { q: "${subject.address|page.addresses:first}", match: address, limit: all }
+    args: { q: "${subject.address|page.addresses:first}", match: address, limit: 100 }
     report: summary
     on: { found: photos, empty: photos, error: photos }
 

@@ -1,4 +1,4 @@
-// Nothing gathered is thrown away: not results, search terms, variables or plan steps.
+// Nothing gathered is thrown away from the Research tab; searches, variables and plans keep sensible sizes.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,11 +40,9 @@ test("a result is scored on all its text, against every name", () => {
   expect(relevance(item("Gary Land Company office"), { names, addresses: [] }).score).toBeGreaterThan(0);
 });
 
-test("a long range gives every house number on its side", () => {
-  const n = houseNumbers("900-1010");
-  expect(n).toHaveLength(56);
-  expect(n[0]).toBe(900);
-  expect(n.at(-1)).toBe(1010);
+test("a range gives the house numbers on its side; one too long to be a building's gives its first", () => {
+  expect(houseNumbers("900-14")).toEqual([900, 902, 904, 906, 908, 910, 912, 914]);
+  expect(houseNumbers("900-1010")).toEqual([900]);
 });
 
 test("a source is paged to the end with limit all, one page otherwise", async () => {
@@ -58,18 +56,17 @@ test("a source is paged to the end with limit all, one page otherwise", async ()
   expect(some.pages).toBe(1);
 });
 
-test("variables keep every value, however many and however long", () => {
+test("a variable keeps 1,000 values of 2,000 characters at most (it goes into prompts)", () => {
   const many = Array.from({ length: 1500 }, (_, i) => `value ${i}`);
-  const long = "x".repeat(10_000);
-  const { scope } = applyVars({}, { terms: { set: [...many, long] } }, () => []);
-  expect(scope.terms).toHaveLength(1501);
-  expect(scope.terms!.at(-1)).toHaveLength(10_000);
+  const { scope } = applyVars({}, { terms: { set: ["x".repeat(10_000), ...many] } }, () => []);
+  expect(scope.terms).toHaveLength(1000);
+  expect(scope.terms![0]).toHaveLength(2000);
 });
 
-test("a plan keeps every step, and a loop and a lookup take every item unless told otherwise", () => {
+test("a plan has 50 steps at most; a loop takes 30 fix items and for_each 25 values unless told otherwise", () => {
   const sixty = Array.from({ length: 60 }, (_, i) => `Article ${i + 1}`);
-  expect(parseSteps(JSON.stringify(sixty))).toHaveLength(60);
-  expect(parsePlanSteps(JSON.stringify(sixty), []).steps).toHaveLength(60);
+  expect(parseSteps(JSON.stringify(sixty))).toHaveLength(50);
+  expect(parsePlanSteps(JSON.stringify(sixty), []).steps).toHaveLength(50);
   const p = Pipeline.parse({
     name: "x",
     stages: {
@@ -78,8 +75,8 @@ test("a plan keeps every step, and a loop and a lookup take every item unless to
       look: { type: "lookup", source: "corpus", for_each: "terms", args: { q: "${term}" } },
     },
   });
-  expect((p.stages.each as { max_items?: number }).max_items).toBeUndefined();
-  expect((p.stages.look as { for_each?: { max?: number } }).for_each?.max).toBeUndefined();
+  expect((p.stages.each as { max_items?: number }).max_items).toBe(30);
+  expect((p.stages.look as { for_each?: { max?: number } }).for_each?.max).toBe(25);
 });
 
 test("Look it all up again brings back a run's lost results without touching the article", async () => {
