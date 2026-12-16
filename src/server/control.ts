@@ -174,8 +174,8 @@ export const CONTROL_TOOLS: McpServerDef["tools"] = [
   },
   {
     name: "delete_articles",
-    description: "Delete runs that aren't working (succeeded, failed, cancelled or queued): their conversations and revisions, and with files their article folders. With status (e.g. failed, cancelled, or 'stopped' for both) and no runs, deletes every run with that status, in a batch if given.",
-    inputSchema: obj({ runs: { type: "array", items: { type: "string" } }, status: S("failed | cancelled | stopped (both) | succeeded | queued"), batch: S("With status: only this batch's runs"), files: B("Also delete their article folders") }),
+    description: "Delete runs (succeeded, failed, cancelled or queued; with stop, also those still running or waiting, stopped first): their conversations and revisions, and with files their article folders. With status (e.g. failed, cancelled, or 'stopped' for both) and no runs, deletes every run with that status, in a batch if given.",
+    inputSchema: obj({ runs: { type: "array", items: { type: "string" } }, status: S("failed | cancelled | stopped (both) | succeeded | queued"), batch: S("With status: only this batch's runs"), files: B("Also delete their article folders"), stop: B("Stop runs still running or waiting, then delete them too") }),
     annotations: { destructiveHint: true },
   },
   {
@@ -522,7 +522,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
         }
         if (act === "delete_stopped") {
           if (!engine.store.getBatch(id)) throw new Error("no such batch");
-          return j(engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: a.files === true }));
+          return j(await engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: a.files === true }));
         }
         throw new Error("action is start, cancel, rerun, retry or delete_stopped");
       }
@@ -535,7 +535,7 @@ export function controlCall(engine: Engine): (name: string, args: Record<string,
       case "delete_articles": {
         const ids = list(a.runs).length ? list(a.runs) : byStatus(a);
         if (!ids.length) throw new Error("nothing to delete: give runs, or a status that matches some");
-        return j(engine.deleteRuns(ids, { files: a.files === true }));
+        return j(await engine.deleteRuns(ids, { files: a.files === true, stop: a.stop === true }));
       }
       case "collect_articles": {
         const ids = list(a.runs).length ? list(a.runs) : byStatus(a);

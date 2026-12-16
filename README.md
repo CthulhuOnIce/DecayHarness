@@ -150,10 +150,15 @@ start, on another model (optionally replacing the models stages name for
 themselves too), or as a fresh run of the same article, and switches the
 model without starting anything. A running or paused run can switch model
 too: its agents start fresh sessions on it from the next stage. The
-Articles list's **Failed** tab selects runs to retry, re-run or switch
-together, **collect** them into a new batch, or **delete** them (with their
-article folders, if you like); a batch retries, re-runs or deletes its failed
-runs in one go. With every slot taken, a retry waits for one.
+Articles list's checkboxes (and *Select all*, under any tab) pick runs to
+**delete** in one go, running ones included: those still going are stopped
+first, and with *with folders* ticked their article folders and research go
+too. Failed and cancelled ones can also be retried, re-run or switched
+together, or **collected** into a new batch. A batch's trash button deletes
+the batch alone (its runs stay) or the batch and every run in it; a batch also
+retries, re-runs or deletes its failed runs in one go. With every slot taken,
+a retry waits for one. The new-article and new-batch forms start on the
+pipeline you used last (per batch style).
 
 **Editing details.** *Edit details* on the Article tab (and in the Viewer) edits
 the page's name, kind, summary, lifespan and status and its timelines (names,
@@ -996,7 +1001,7 @@ The UI's API, for scripts: `POST /api/runs` (with `slug`, `seed` or
 `/images.md`, `/place`, `POST /api/batches` (`style`, `subjects` or `bundle`, `groupSize`, `groups`),
 `POST /api/batches/preview` (the articles, and with `groupSize` the groups),
 `POST /api/batches/:id/start|cancel|rerun|retry|delete-stopped`, `POST /api/runs/:id/retry|rerun|model`,
-`POST /api/runs/bulk` (`ids`, `action`: retry, rerun, model, cancel, delete or collect), `POST /api/pipelines/:id/reset`,
+`POST /api/runs/bulk` (`ids`, `action`: retry, rerun, model, cancel, delete or collect; `stop: true` with delete stops running ones first, `files: true` deletes their folders), `DELETE /api/runs/:id?stop=1&files=1`, `DELETE /api/batches/:id?runs=1&files=1` (the batch and every run in it), `POST /api/pipelines/:id/reset`,
 `GET /api/export/bundle.json?batch=…` (or `?runs=a,b`; `&all=1` for unfinished
 ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/vocabulary`, `GET /api/site/bundle?slug=…`, `GET/POST /api/library`,
@@ -1004,7 +1009,7 @@ ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research` (the results and the digest),
 `POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
 `GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET/POST/DELETE /api/corpus/links` (`path`, `collection`), `GET /api/corpus/:id/asset?path=…` (a listing's crop), `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
-`GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `POST /api/maps/link` (JSON: `url` and the same fields), `POST /api/maps/:id/refresh` (download again), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`, `GET /api/maps/county`, `POST /api/maps/county/:key`,
+`GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `POST /api/maps/link` (JSON: `url` and the same fields), `POST /api/maps/:id/refresh` (download again), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
 MCP endpoint `POST /mcp`.
 

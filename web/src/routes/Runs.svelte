@@ -61,11 +61,16 @@
               : r.status === "succeeded",
     ),
   );
-  // Failed and cancelled runs: pick some, then retry, re-run, switch model, collect or delete them together.
+  // Pick any runs (or all shown) to delete together, stopping those still going; failed and cancelled ones
+  // can also be retried, re-run, moved to another model or collected.
   const selected = new SvelteSet<string>();
-  const selecting = $derived(filter === "failed");
+  const selecting = true;
+  /** Delete their article folders (and research) too. */
+  let withFolders = $state(true);
   const picked = $derived(shown.filter((r) => selected.has(r.id)));
   const allPicked = $derived(shown.length > 0 && picked.length === shown.length);
+  /** Retry, re-run, model and collect: only when every one picked has stopped. */
+  const recoverable = $derived(picked.length > 0 && picked.every(bad));
   let recover = $state<RecoverMode | null>(null);
   let busy = $state(false);
 
@@ -111,9 +116,10 @@
 
   async function deletePicked() {
     const n = picked.length;
-    if (!n || !confirm(`Delete ${n} run${n === 1 ? "" : "s"}: ${n === 1 ? "its" : "their"} conversation${n === 1 ? "" : "s"} and revisions?`)) return;
-    const withFolders = picked.some((r) => r.workspace) && confirm(`Also delete ${n === 1 ? "its article folder" : "their article folders"}?\n\nOK deletes the folders too; Cancel keeps them.`);
-    await bulk("delete", { files: withFolders }, "Deleted");
+    const going = picked.filter((r) => active(r)).length;
+    const what = `${n === 1 ? "its" : "their"} conversation${n === 1 ? "" : "s"}, revisions${withFolders ? ", article folder" + (n === 1 ? "" : "s") + " and research" : " (the article folders stay)"}`;
+    if (!n || !confirm(`Delete ${n} run${n === 1 ? "" : "s"}: ${what}?${going ? `\n\n${going} ${going === 1 ? "is" : "are"} still going and will be stopped first.` : ""}`)) return;
+    await bulk("delete", { files: withFolders, stop: true }, "Deleted");
   }
 
   async function collectPicked() {
@@ -165,12 +171,15 @@
       <div class="row wrap bulk-row">
         <label class="check pick-all"><input type="checkbox" checked={allPicked} indeterminate={picked.length > 0 && !allPicked} onchange={toggleAll} /> {picked.length ? `${picked.length} selected` : "Select all"}</label>
         <div class="grow"></div>
-        <button class="btn sm primary" disabled={!picked.length || busy} onclick={() => bulk("retry", {}, "Retrying")} title="Pick each up where it stopped"><Icon name="play" size={14} /> Retry</button>
-        <button class="btn sm" disabled={!picked.length || busy} onclick={() => (recover = recover ? null : "retry")} title="Retry on another model, from the start, as fresh runs, or only switch the model"><Icon name="bot" size={14} /><span class="hide-sm">Model & more…</span></button>
-        <button class="btn sm" disabled={!picked.length || busy} onclick={collectPicked} title="Gather them into a new batch"><Icon name="layout" size={14} /><span class="hide-sm">Collect</span></button>
-        <button class="btn sm ghost danger" disabled={!picked.length || busy} onclick={deletePicked} title="Delete them"><Icon name="trash" size={14} /><span class="hide-sm">Delete</span></button>
+        {#if recoverable}
+          <button class="btn sm primary" disabled={busy} onclick={() => bulk("retry", {}, "Retrying")} title="Pick each up where it stopped"><Icon name="play" size={14} /> Retry</button>
+          <button class="btn sm" disabled={busy} onclick={() => (recover = recover ? null : "retry")} title="Retry on another model, from the start, as fresh runs, or only switch the model"><Icon name="bot" size={14} /><span class="hide-sm">Model & more…</span></button>
+          <button class="btn sm" disabled={busy} onclick={collectPicked} title="Gather them into a new batch"><Icon name="layout" size={14} /><span class="hide-sm">Collect</span></button>
+        {/if}
+        <label class="check small" title="Also delete their article folders, with the research and revisions in them"><input type="checkbox" bind:checked={withFolders} /> with folders</label>
+        <button class="btn sm ghost danger" disabled={!picked.length || busy} onclick={deletePicked} title="Delete them, stopping any still going"><Icon name="trash" size={14} /><span class="hide-sm">Delete{picked.length ? ` ${picked.length}` : ""}</span></button>
       </div>
-      {#if recover && picked.length}
+      {#if recover && recoverable}
         <RecoverPanel count={picked.length} initial={recover} {busy} onsubmit={recoverPicked} oncancel={() => (recover = null)} />
       {/if}
     </div>

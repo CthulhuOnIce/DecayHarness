@@ -656,8 +656,9 @@ export class Engine {
   /**
    * Delete finished, failed, cancelled or queued runs: their conversations,
    * revisions and agents' records; with `files`, their article folders too.
+   * With `stop`, runs still going (running, waiting for you, paused) are cancelled first and deleted too.
    */
-  deleteRuns(ids: string[], opts: { files?: boolean } = {}): { deleted: string[]; skipped: { id: string; title: string; why: string }[]; foldersKept: string[] } {
+  async deleteRuns(ids: string[], opts: { files?: boolean; stop?: boolean } = {}): Promise<{ deleted: string[]; skipped: { id: string; title: string; why: string }[]; foldersKept: string[] }> {
     const deleted: string[] = [];
     const skipped: { id: string; title: string; why: string }[] = [];
     const foldersKept: string[] = [];
@@ -667,7 +668,15 @@ export class Engine {
         skipped.push({ id, title: id, why: "not found" });
         continue;
       }
-      if ((!TERMINAL.includes(run.status) && run.status !== "queued") || this.live.has(id)) {
+      if (opts.stop && ((!TERMINAL.includes(run.status) && run.status !== "queued") || this.live.has(id))) {
+        try {
+          await this.cancel(id);
+        } catch (err) {
+          skipped.push({ id, title: run.title, why: `couldn't stop it: ${(err as Error).message}` });
+          continue;
+        }
+      }
+      if ((!TERMINAL.includes(this.mustRun(id).status) && this.mustRun(id).status !== "queued") || this.live.has(id)) {
         skipped.push({ id, title: run.title, why: `it is ${run.status}; cancel it first` });
         continue;
       }
@@ -675,6 +684,8 @@ export class Engine {
         if (opts.files) rmSync(run.workspace, { recursive: true, force: true });
         else foldersKept.push(run.workspace);
       }
+      // Its Library of Congress searches still queued are dropped.
+      this.background.dropRun(id);
       this.store.deleteRun(id);
       this.bus.emit({ type: "run-deleted", id });
       deleted.push(id);
@@ -2393,13 +2404,14 @@ export class Engine {
     const sourceTitle = (id: string) => (id === "corpus" ? "Your directories" : (sourceInfo(id)?.title ?? id));
 
     /** One source, once or once per term; its results recorded in the Research tab. */
-    const search = async (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>, bg: { progress?: () => void } = {}) => {
+    const search = async (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>, bg: { progress?: () => void; gone?: () => boolean } = {}) => {
       const merged = new Map<string, { item: FormattedItem; terms: string[]; score?: number }>();
       let errors = 0;
       let refused = "";
       let error = "";
       let sTitle = sourceTitle(source);
       for (const [n, term] of terms.entries()) {
+        if (bg.gone?.()) break;
         // The source's first page of results, most relevant first (a stage's own limit when it gives one).
         const a = args(term);
         this.emitActivity(run.id, stageId, null, "prompt", `${subject.name} · ${label}${terms.length > 1 ? ` (${n + 1} of ${terms.length})` : ""}${term ? ` · ${term}` : ""}`, `Looking up ${JSON.stringify(a)} in ${source}`);
@@ -2431,7 +2443,7 @@ export class Engine {
         if (terms.length && errors === terms.length) failedLookups++;
       }
       const items = [...merged.values()].map((m) => m.item);
-      if (items.length) addResearch(run.workspace, { stage: { id: stageId, title: label }, source, sourceTitle: sTitle, ...(who ? { subject: who } : {}), items: [...merged.values()], about: about(source) });
+      if (items.length && !bg.gone?.()) addResearch(run.workspace, { stage: { id: stageId, title: label }, source, sourceTitle: sTitle, ...(who ? { subject: who } : {}), items: [...merged.values()], about: about(source) });
       const failedAll = !!refused || (terms.length > 0 && errors === terms.length);
       if (failedAll && !/needs a place/i.test(refused)) problems.push(`${sTitle}: ${whyFailed(refused || error)}`);
       else if (errors) problems.push(`${sTitle}: ${errors} of ${terms.length} searches failed (${whyFailed(error)})`);
@@ -2457,7 +2469,9 @@ export class Engine {
      */
     const later = (label: string, source: string, terms: (string | undefined)[], args: (term?: string) => Record<string, unknown>) => {
       this.background.add(run.id, `${label} for ${subject.name}`, terms.length, async (progress) => {
-        const r = await search(label, source, terms, args, { progress });
+        const r = await search(label, source, terms, args, { progress, gone: () => !this.store.getRun(run.id) });
+        // Deleted meanwhile: nothing to write to.
+        if (!this.store.getRun(run.id)) return;
         const naming = this.research(run.id).filter((h) => h.source === source && (h.subject ?? undefined) === who && h.relevanceBy && h.relevanceBy !== "partial").length;
         this.writeDigest(run.id);
         this.log(run.id, {
@@ -3438,12 +3452,12 @@ export class Engine {
   async bulk(
     ids: string[],
     action: BulkAction,
-    opts: { model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; name?: string } = {},
+    opts: { model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; stop?: boolean; name?: string } = {},
   ): Promise<{ done: Run[]; deleted: string[]; errors: { id: string; title: string; error: string }[]; batch?: Batch }> {
     const unique = [...new Set(ids)];
     if (!unique.length) throw new Error("no runs given");
     if (action === "delete") {
-      const res = this.deleteRuns(unique, { files: opts.files });
+      const res = await this.deleteRuns(unique, { files: opts.files, stop: opts.stop });
       return { done: [], deleted: res.deleted, errors: res.skipped.map((s) => ({ id: s.id, title: s.title, error: s.why })) };
     }
     if (action === "collect") {

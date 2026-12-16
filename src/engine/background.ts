@@ -31,6 +31,13 @@ export class BackgroundQueue {
     return job;
   }
 
+  /** A run deleted: its queued jobs go (one already running finishes, and writes nothing for a run that's gone). */
+  dropRun(runId: string): void {
+    const before = this.queue.length;
+    this.queue = this.queue.filter((q) => q.job.runId !== runId);
+    if (this.queue.length !== before) this.changed(runId);
+  }
+
   /** What's queued or running for a run, the running one first. */
   forRun(runId: string): BackgroundJob[] {
     return [...(this.current?.runId === runId ? [this.current] : []), ...this.queue.filter((q) => q.job.runId === runId).map((q) => q.job)];

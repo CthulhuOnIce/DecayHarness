@@ -260,17 +260,17 @@ export function createApp(engine: Engine, opts: AppOptions) {
   api.delete("/runs/:id", async (c) => {
     const id = c.req.param("id");
     if (!engine.store.getRun(id)) return c.json({ error: "run not found" }, 404);
-    const res = engine.deleteRuns([id], { files: c.req.query("files") === "1" });
+    const res = await engine.deleteRuns([id], { files: c.req.query("files") === "1", stop: c.req.query("stop") === "1" });
     if (res.skipped.length) throw new Error(res.skipped[0]!.why);
     return c.json({ ok: true, folderKept: res.foldersKept[0] ?? null });
   });
 
   // Many runs at once: retry, rerun, model, cancel, delete (files: also their folders) or collect (into a new batch).
   api.post("/runs/bulk", async (c) => {
-    const b = await c.req.json<{ ids?: string[]; action?: string; model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; name?: string }>();
+    const b = await c.req.json<{ ids?: string[]; action?: string; model?: string | null; variant?: string | null; allStages?: boolean; fromStart?: boolean; files?: boolean; stop?: boolean; name?: string }>();
     if (!Array.isArray(b.ids) || !b.ids.length) throw new Error("ids is required");
     if (!BULK_ACTIONS.includes(b.action as BulkAction)) throw new Error(`action is one of ${BULK_ACTIONS.join(", ")}`);
-    const res = await engine.bulk(b.ids.map(String), b.action as BulkAction, { model: b.model, variant: b.variant, allStages: !!b.allStages, fromStart: !!b.fromStart, files: !!b.files, name: b.name });
+    const res = await engine.bulk(b.ids.map(String), b.action as BulkAction, { model: b.model, variant: b.variant, allStages: !!b.allStages, fromStart: !!b.fromStart, files: !!b.files, stop: !!b.stop, name: b.name });
     return c.json({ ...res, done: res.done.map(listItem).map(light) });
   });
 
@@ -525,12 +525,13 @@ export function createApp(engine: Engine, opts: AppOptions) {
     engine.bus.emit({ type: "batch", batch });
     return c.json(batch);
   });
-  // The runs stay (they leave the batch); ?runs=1 deletes the finished and queued ones too.
+  // The runs stay (they leave the batch); ?runs=1 deletes every one of them too, stopping those still going
+  // (&files=1: their article folders as well).
   api.delete("/batches/:id", async (c) => {
     const id = c.req.param("id");
     if (!engine.store.getBatch(id)) return c.json({ error: "batch not found" }, 404);
     if (c.req.query("runs") === "1") {
-      engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => TERMINAL.includes(r.status) || r.status === "queued").map((r) => r.id));
+      await engine.deleteRuns(engine.store.runsInBatch(id).map((r) => r.id), { stop: true, files: c.req.query("files") === "1" });
     }
     engine.store.deleteBatch(id);
     engine.bus.emit({ type: "batch-deleted", id });
@@ -553,7 +554,7 @@ export function createApp(engine: Engine, opts: AppOptions) {
     const id = c.req.param("id");
     if (!engine.store.getBatch(id)) return c.json({ error: "batch not found" }, 404);
     const b = await c.req.json<{ files?: boolean }>().catch(() => ({}) as { files?: boolean });
-    return c.json(engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: !!b.files }));
+    return c.json(await engine.deleteRuns(engine.store.runsInBatch(id).filter((r) => STOPPED.includes(r.status)).map((r) => r.id), { files: !!b.files }));
   });
 
   // exports: finished articles as one Decaynet import file --------------------

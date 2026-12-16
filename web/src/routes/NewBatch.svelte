@@ -54,8 +54,14 @@
       toasts.error(err);
     }
   });
+  /** The pipeline last used for a batch of this style. */
+  const lastKey = (s: BatchStyle) => `decayharness.pipeline.batch.${s}`;
   function pick() {
-    const want = initial && pipelines.some((p) => p.id === initial) ? initial : DEFAULT_PIPELINE[style];
+    let last = "";
+    try {
+      last = localStorage.getItem(lastKey(style)) ?? "";
+    } catch {}
+    const want = initial && pipelines.some((p) => p.id === initial) ? initial : last && pipelines.some((p) => p.id === last && p.valid) ? last : DEFAULT_PIPELINE[style];
     pipelineId = pipelines.some((p) => p.id === want && p.valid) ? want : (pipelines.find((p) => p.valid)?.id ?? "");
   }
   let lastStyle = untrack(() => style);
@@ -102,6 +108,9 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
+    try {
+      localStorage.setItem(lastKey(style), pipelineId);
+    } catch {}
     try {
       const res = await api.createBatch({
         name: name.trim(),

@@ -209,7 +209,7 @@ stages:
     expect(events.filter((e) => e.type === "run-deleted").map((e) => (e as { id: string }).id)).toEqual([a.id, b.id]);
     release();
     await until(engine, slow.id, "failed");
-    const kept = engine.deleteRuns([slow.id]);
+    const kept = await engine.deleteRuns([slow.id]);
     expect(kept.foldersKept).toHaveLength(1);
     expect(existsSync(kept.foldersKept[0]!)).toBe(true);
   });

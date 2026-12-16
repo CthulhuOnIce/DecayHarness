@@ -83,9 +83,17 @@
     await attempt(() => api.deleteStopped(id, files), "Deleted.");
   }
 
-  async function remove() {
-    if (!confirm("Delete this batch? Its runs stay, outside any batch.")) return;
-    if (await attempt(() => api.deleteBatch(id), "Batch deleted.")) router.go("/batches");
+  let removing = $state(false);
+  let removeFolders = $state(true);
+  /** Delete the batch only (its runs stay, outside any batch), or with every run in it, stopping those still going. */
+  async function remove(withRuns: boolean) {
+    const n = runs.length;
+    const going = runs.filter((r) => r.status === "running" || r.status === "waiting" || r.status === "paused").length;
+    const ask = withRuns
+      ? `Delete this batch and its ${n} run${n === 1 ? "" : "s"}${removeFolders ? ", with their article folders and research" : " (their article folders stay)"}?${going ? `\n\n${going} ${going === 1 ? "is" : "are"} still going and will be stopped first.` : ""}`
+      : "Delete this batch? Its runs stay, outside any batch.";
+    if (!confirm(ask)) return;
+    if (await attempt(() => api.deleteBatch(id, withRuns, withRuns && removeFolders), withRuns ? `Deleted the batch and ${n} run${n === 1 ? "" : "s"}.` : "Batch deleted.")) router.go("/batches");
   }
 </script>
 
@@ -99,8 +107,17 @@
     <div class="head row wrap">
       <h1 class="grow">{d.batch.name}</h1>
       <button class="btn sm ghost" onclick={rename} title="Rename"><Icon name="edit" size={14} /></button>
-      <button class="btn sm ghost danger" onclick={remove} title="Delete the batch (its runs stay)"><Icon name="trash" size={14} /></button>
+      <button class="btn sm ghost danger" onclick={() => (removing = !removing)} title="Delete the batch, with or without its runs"><Icon name="trash" size={14} /></button>
     </div>
+    {#if removing}
+      <div class="card card-pad row wrap remove">
+        <button class="btn sm danger" onclick={() => remove(true)}><Icon name="trash" size={14} /> Delete the batch and all its runs</button>
+        <label class="check small"><input type="checkbox" bind:checked={removeFolders} /> with their article folders and research</label>
+        <div class="grow"></div>
+        <button class="btn sm ghost" onclick={() => remove(false)}>Batch only, keep its runs</button>
+        <button class="btn sm ghost" onclick={() => (removing = false)}>Cancel</button>
+      </div>
+    {/if}
     <p class="small muted meta">
       {STYLE[d.batch.style] ?? d.batch.style} · {d.batch.pipelineId}{#if articles !== runs.length} · {articles} articles{/if} · {runs.length} {d.batch.style === "parallel" ? "run" : "writer"}{runs.length === 1 ? "" : "s"} · {count("succeeded")} done · {count("running")} running
       {#if count("waiting")}· {count("waiting")} waiting{/if}{#if failed} · {failed} failed{/if}{#if cost} · {usd(cost)}{/if} · {ago(d.batch.created)}
@@ -190,6 +207,11 @@
   }
   .head h1 {
     overflow-wrap: anywhere;
+  }
+  .remove {
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 0.75rem;
   }
   .meta {
     margin: 4px 0 10px;

@@ -339,7 +339,8 @@ export const api = {
   }) =>
     call<{ batch: Batch; runs: RunListItem[]; errors: string[] }>("/batches", { method: "POST", json: b }),
   updateBatch: (id: string, b: { name?: string; notes?: string }) => call<Batch>(`/batches/${id}`, { method: "PATCH", json: b }),
-  deleteBatch: (id: string, runs = false) => call(`/batches/${id}${runs ? "?runs=1" : ""}`, { method: "DELETE" }),
+  /** runs: delete every run in it too, stopping those still going; files: and their article folders. */
+  deleteBatch: (id: string, runs = false, files = false) => call(`/batches/${id}${runs ? `?runs=1${files ? "&files=1" : ""}` : ""}`, { method: "DELETE" }),
   batchAction: (id: string, action: "start" | "cancel" | "rerun" | "retry", opts: RecoverOptions = {}) => call<unknown>(`/batches/${id}/${action}`, { method: "POST", json: opts }),
   /** Delete a batch's failed and cancelled runs (files: their folders too). */
   deleteStopped: (id: string, files = false) => call<{ deleted: string[]; skipped: { id: string; title: string; why: string }[]; foldersKept: string[] }>(`/batches/${id}/delete-stopped`, { method: "POST", json: { files } }),
@@ -424,7 +425,7 @@ export const api = {
   /** A fresh run of the same article. */
   rerun: (id: string, opts: RecoverOptions & { start?: boolean } = {}) => call<Run>(`/runs/${id}/rerun`, { method: "POST", json: opts }),
   switchModel: (id: string, m: { model: string | null; variant?: string | null; allStages?: boolean }) => call<Run>(`/runs/${id}/model`, { method: "POST", json: m }),
-  bulk: (ids: string[], action: BulkAction, opts: RecoverOptions & { files?: boolean; name?: string } = {}) =>
+  bulk: (ids: string[], action: BulkAction, opts: RecoverOptions & { files?: boolean; stop?: boolean; name?: string } = {}) =>
     call<BulkResult>("/runs/bulk", { method: "POST", json: { ids, action, ...opts } }),
   comment: (id: string, body: string) => call(`/runs/${id}/comment`, { method: "POST", json: { body } }),
   force: (id: string, outcome: string, comment: string) => call(`/runs/${id}/force`, { method: "POST", json: { outcome, comment } }),

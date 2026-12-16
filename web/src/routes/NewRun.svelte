@@ -37,6 +37,7 @@
   let site = $state("");
   let sources = $state("");
 
+  const LAST_PIPELINE = "decayharness.pipeline.run";
   onMount(async () => {
     models.ensure();
     api.batches().then((l) => {
@@ -47,7 +48,13 @@
     api.settings().then((s) => (site = s.decaynetUrl ?? ""), () => {});
     try {
       pipelines = await api.pipelines();
-      pipelineId = initial && pipelines.some((p) => p.id === initial) ? initial : (pipelines.find((p) => p.id === "article")?.id ?? pipelines.find((p) => p.valid)?.id ?? "");
+      // The URL's pipeline, else the one used last, else the article pipeline.
+      let last = "";
+      try {
+        last = localStorage.getItem(LAST_PIPELINE) ?? "";
+      } catch {}
+      const usable = (id: string) => !!id && pipelines.some((p) => p.id === id && p.valid);
+      pipelineId = initial && pipelines.some((p) => p.id === initial) ? initial : usable(last) ? last : (pipelines.find((p) => p.id === "article")?.id ?? pipelines.find((p) => p.valid)?.id ?? "");
     } catch (err) {
       toasts.error(err);
     }
@@ -127,6 +134,9 @@
     e.preventDefault();
     if (!pipelineId || !title.trim()) return;
     busy = true;
+    try {
+      localStorage.setItem(LAST_PIPELINE, pipelineId);
+    } catch {}
     try {
       const run = await api.createRun({
         pipelineId,
