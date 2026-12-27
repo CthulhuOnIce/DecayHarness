@@ -50,7 +50,7 @@ import type { Ask, AskForm, AskResponse, Batch, BatchStyle, Finding, LogEntry, L
 import { loopBody, loopBriefStages, loopOf } from "../core/graph";
 import { STOPPED, TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
-import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings } from "../core/types";
+import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings, TokenUsage } from "../core/types";
 import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
@@ -3311,7 +3311,7 @@ export class Engine {
       this.bus.emit({ type: "session", session: sess });
       return;
     }
-    this.updateSession(s.sessionId, { state: s.state, costUsd: s.costUsd, tokens: s.tokens, title: s.title });
+    this.updateSession(s.sessionId, { state: s.state, costUsd: s.costUsd, tokens: s.tokens, usage: s.usage, title: s.title });
     if (s.costUsd !== undefined) {
       const total = this.store.sessions(known.runId).reduce((n, x) => n + x.costUsd, 0);
       this.setRun(known.runId, { costUsd: total });
@@ -3944,7 +3944,7 @@ export class Engine {
     return this.sessionRun.get(sessionId);
   }
 
-  private updateSession(sessionId: string, patch: Partial<{ state: any; seenLogId: number; costUsd: number; tokens: number; title: string }>) {
+  private updateSession(sessionId: string, patch: Partial<{ state: any; seenLogId: number; costUsd: number; tokens: number; usage: TokenUsage; title: string }>) {
     const s = this.store.getSession(sessionId);
     if (!s) return;
     const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));

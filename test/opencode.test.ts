@@ -128,6 +128,10 @@ describe("opencode backend (fake service, real client + MCP over HTTP)", () => {
     const sessions = store.sessions(run.id);
     expect(sessions.find((s) => s.parentId)?.stage).toBe("dev");
     expect(store.getRun(run.id)!.costUsd).toBeCloseTo(0.5, 5);
+    // Each usage update is a model request; the session keeps OpenCode's running totals.
+    const devUsage = sessions.find((s) => s.stage === "dev" && !s.parentId)!.usage!;
+    expect(devUsage).toEqual({ requests: 2, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 });
+    expect(store.usageOf([run.id]).requests).toBe(2);
     const tools = store.activity(run.id).filter((a) => a.kind === "tool").map((a) => a.title);
     expect(tools).toContain("decay_submit");
     expect(tools).toContain("grep");

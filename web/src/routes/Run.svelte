@@ -3,6 +3,7 @@
   import { loadPipeline } from "$core/yamlio";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import AgentsPanel from "../components/AgentsPanel.svelte";
+  import UsageTable from "../components/UsageTable.svelte";
   import AskCard from "../components/AskCard.svelte";
   import ArticleView from "../components/ArticleView.svelte";
   import BundleTab from "../components/BundleTab.svelte";
@@ -526,6 +527,7 @@
           </form>
         </div>
       {:else if tab === "agents"}
+        <UsageTable sessions={d.sessions} titles={Object.fromEntries(graph.stages.map((s) => [s.id, s.title ?? s.id]))} />
         <AgentsPanel runId={id} {graph} sessions={d.sessions} visits={d.visits} {currentStage} bind:focus />
       {:else if tab === "graph"}
         <div class="graph-box">

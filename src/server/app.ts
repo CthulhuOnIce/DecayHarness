@@ -516,7 +516,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
   api.get("/batches/:id", (c) => {
     const batch = engine.store.getBatch(c.req.param("id"));
     if (!batch) return c.json({ error: "batch not found" }, 404);
-    return c.json({ batch, runs: batchRuns(batch.id) });
+    const runs = batchRuns(batch.id);
+    return c.json({ batch, runs, usage: engine.store.usageOf(runs.map((r) => r.id)) });
   });
   api.patch("/batches/:id", async (c) => {
     const b = await c.req.json<{ name?: string; notes?: string }>();

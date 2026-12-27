@@ -246,8 +246,19 @@ export interface AgentSession {
   seenLogId: number;
   costUsd: number;
   tokens: number;
+  /** What the session's model requests used, in total so far. */
+  usage?: TokenUsage | null;
   created: number;
   updated: number;
+}
+
+/** Tokens a session's model requests used. `input` counts only uncached input; cached input is in cacheRead. */
+export interface TokenUsage {
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
 }
 
 export type ActivityKind = "prompt" | "text" | "reasoning" | "tool" | "output" | "status" | "error";
@@ -351,6 +362,8 @@ export interface Batch {
 export interface BatchDetail {
   batch: Batch;
   runs: RunListItem[];
+  /** Every agent session's usage in the batch, added up. */
+  usage?: TokenUsage;
 }
 
 export interface PipelineSummary {

@@ -1,6 +1,6 @@
 /** SQLite persistence for runs and everything that happens in them. */
 import { Database } from "bun:sqlite";
-import type { Activity, AgentSession, Ask, Batch, LogEntry, Revision, RevisionSummary, Run, RunDetail, RunStatus, Visit } from "../core/types";
+import type { Activity, AgentSession, Ask, Batch, LogEntry, Revision, RevisionSummary, Run, RunDetail, RunStatus, TokenUsage, Visit } from "../core/types";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -233,6 +233,7 @@ const toSession = (r: Row): AgentSession => ({
   seenLogId: r.seen_log_id,
   costUsd: r.cost_usd,
   tokens: r.tokens,
+  usage: r.usage ? JSON.parse(r.usage) : null,
   created: r.created,
   updated: r.updated,
 });
@@ -273,6 +274,7 @@ export class Store {
   private migrate() {
     const columns = (table: string) => (this.db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
     if (!columns("sessions").includes("model")) this.db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
+    if (!columns("sessions").includes("usage")) this.db.exec("ALTER TABLE sessions ADD COLUMN usage TEXT");
   }
 
   close() {
@@ -474,18 +476,26 @@ export class Store {
   upsertSession(s: AgentSession): AgentSession {
     this.db
       .query(
-        `INSERT INTO sessions (session_id, run_id, stage, parent_id, model, title, state, seen_log_id, cost_usd, tokens, created, updated)
-         VALUES ($sessionId, $runId, $stage, $parentId, $model, $title, $state, $seenLogId, $costUsd, $tokens, $created, $updated)
+        `INSERT INTO sessions (session_id, run_id, stage, parent_id, model, title, state, seen_log_id, cost_usd, tokens, usage, created, updated)
+         VALUES ($sessionId, $runId, $stage, $parentId, $model, $title, $state, $seenLogId, $costUsd, $tokens, $usage, $created, $updated)
          ON CONFLICT(session_id) DO UPDATE SET state = excluded.state, seen_log_id = excluded.seen_log_id,
-           cost_usd = excluded.cost_usd, tokens = excluded.tokens, title = excluded.title, updated = excluded.updated`,
+           cost_usd = excluded.cost_usd, tokens = excluded.tokens, usage = excluded.usage, title = excluded.title, updated = excluded.updated`,
       )
-      .run(prefix(s));
+      .run(prefix({ ...s, usage: s.usage ? JSON.stringify(s.usage) : null }));
     return s;
   }
 
   getSession(sessionId: string): AgentSession | undefined {
     const r = this.db.query("SELECT * FROM sessions WHERE session_id = ?").get(sessionId) as Row | null;
     return r ? toSession(r) : undefined;
+  }
+
+  /** The usage of every agent session in these runs, added up. */
+  usageOf(runIds: string[]): TokenUsage {
+    const sum: TokenUsage = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    for (const id of runIds)
+      for (const s of this.sessions(id)) for (const k of Object.keys(sum) as (keyof TokenUsage)[]) sum[k] += s.usage?.[k] ?? 0;
+    return sum;
   }
 
   sessions(runId: string): AgentSession[] {

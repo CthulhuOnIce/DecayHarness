@@ -4,7 +4,7 @@
   import Icon from "../components/Icon.svelte";
   import RecoverPanel from "../components/RecoverPanel.svelte";
   import { type RecoverOptions, api } from "../lib/api";
-  import { ago, usd } from "../lib/format";
+  import { ago, tokens, usd } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { router } from "../lib/router.svelte";
   import { attempt, toasts } from "../lib/toast.svelte";
@@ -120,7 +120,7 @@
     {/if}
     <p class="small muted meta">
       {STYLE[d.batch.style] ?? d.batch.style} · {d.batch.pipelineId}{#if articles !== runs.length} · {articles} articles{/if} · {runs.length} {d.batch.style === "parallel" ? "run" : "writer"}{runs.length === 1 ? "" : "s"} · {count("succeeded")} done · {count("running")} running
-      {#if count("waiting")}· {count("waiting")} waiting{/if}{#if failed} · {failed} failed{/if}{#if cost} · {usd(cost)}{/if} · {ago(d.batch.created)}
+      {#if count("waiting")}· {count("waiting")} waiting{/if}{#if failed} · {failed} failed{/if}{#if cost} · {usd(cost)}{/if}{#if d.usage?.requests} · {tokens(d.usage.input + d.usage.cacheWrite + d.usage.cacheRead)} tokens in ({Math.round((d.usage.cacheRead / Math.max(1, d.usage.input + d.usage.cacheWrite + d.usage.cacheRead)) * 100)}% cached), {tokens(d.usage.output)} out{/if} · {ago(d.batch.created)}
     </p>
     {#if d.batch.notes}<p class="notes card card-pad small">{d.batch.notes}</p>{/if}
 

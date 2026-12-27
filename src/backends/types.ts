@@ -1,5 +1,5 @@
 import type { PermissionRule } from "../core/schema";
-import type { ActivityKind, ModelOption, SessionState } from "../core/types";
+import type { ActivityKind, ModelOption, SessionState, TokenUsage } from "../core/types";
 import type { ToolCheck } from "./tools";
 
 export type { ToolCheck };
@@ -47,6 +47,8 @@ export interface BackendHooks {
     state?: SessionState;
     costUsd?: number;
     tokens?: number;
+    /** The session's usage so far (totals, not a delta). */
+    usage?: TokenUsage;
   }): void;
   /** An agent wants permission for something its rules leave as "ask". */
   permission(p: { runId: string; stage: string; sessionId: string; requestId: string; action: string; resources: string[] }): void;

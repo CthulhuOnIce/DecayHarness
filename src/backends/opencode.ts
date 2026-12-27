@@ -44,6 +44,8 @@ export class OpencodeBackend implements AgentBackend {
   private abort = new AbortController();
   private waiters = new Map<string, Waiter>();
   private tools = new Map<string, { name: string; input?: unknown }>();
+  /** Usage updates seen per session (one per model request). */
+  private requests = new Map<string, number>();
   private owners = new Map<string, { runId: string; stage: string }>();
   private tooling = new ToolAttachments(this.mcpControl());
   baseUrl = "";
@@ -307,7 +309,11 @@ export class OpencodeBackend implements AgentBackend {
       }
       case "session.usage.updated": {
         const tk = data.tokens ?? {};
-        this.hooks.session({ ...base, costUsd: Number(data.cost) || 0, tokens: (tk.input ?? 0) + (tk.output ?? 0) + (tk.reasoning ?? 0) });
+        // OpenCode reports the session's running totals; each update follows a model request.
+        const requests = (this.requests.get(sid) ?? 0) + 1;
+        this.requests.set(sid, requests);
+        const usage = { requests, input: tk.input ?? 0, output: (tk.output ?? 0) + (tk.reasoning ?? 0), cacheRead: tk.cache?.read ?? 0, cacheWrite: tk.cache?.write ?? 0 };
+        this.hooks.session({ ...base, costUsd: Number(data.cost) || 0, tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite, usage });
         break;
       }
       case "session.status": {
