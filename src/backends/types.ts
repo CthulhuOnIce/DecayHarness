@@ -14,6 +14,8 @@ export interface SessionSpec {
   /** provider/model */
   model?: string;
   variant?: string;
+  /** The stage's role (its finish tool), or "briefing" for a loop's briefing agent. */
+  role?: "worker" | "reviewer" | "planner" | "researcher" | "briefing";
 }
 
 export interface TurnResult {
@@ -56,6 +58,8 @@ export interface BackendHooks {
   owner?(sessionId: string): { runId: string; stage: string } | undefined;
   /** DecayHarness tool call (used by backends that don't go through MCP, e.g. the mock). */
   tool(runId: string, name: string, args: Record<string, unknown>): Promise<string>;
+  /** The stage has recorded its outcome or is waiting on the human: the agent's turn can end now. */
+  turnOver?(runId: string, stage: string): boolean;
   /** A run's DecayHarness tools may have dropped (by folder, or by run when only the session is known). */
   toolsDropped?(where: { directory?: string; runId?: string }, why: string): void;
 }
@@ -74,6 +78,8 @@ export interface AgentBackend {
   /** Check the tools are still there and connected, and put them back if not. */
   ensureTools?(directory: string, mcpUrl: string): Promise<ToolCheck>;
   replyPermission(sessionId: string, requestId: string, reply: "allow" | "deny"): Promise<void>;
+  /** Drop what's kept for a session (its run was deleted). */
+  forgetSession?(sessionId: string): void;
   /** Models the backend can run, and its own default. */
   listModels?(): Promise<{ models: ModelOption[]; opencodeDefault: string | null }>;
 }

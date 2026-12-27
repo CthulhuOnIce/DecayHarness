@@ -7,6 +7,8 @@ import { parseArgs } from "node:util";
 import { MockBackend } from "./backends/mock";
 import { NoBackend } from "./backends/none";
 import { OpencodeBackend } from "./backends/opencode";
+import { NativeBackend } from "./backends/native";
+import { RouterBackend } from "./backends/router";
 import type { AgentBackend } from "./backends/types";
 import { loadPipeline } from "./core/yamlio";
 import { Engine } from "./engine/engine";
@@ -58,8 +60,10 @@ Serve options:
   --data DIR               Data directory (default ${defaultDataDir()})
   --pipelines DIR          Pipeline YAML directory (default <data>/pipelines)
   --articles DIR           Where article folders go (default <data>/articles)
-  --backend B              opencode | mock | none (default opencode; none runs
-                           pipelines without agents: lookups, fills, compose, checks)
+  --backend B              native | opencode | mock | none (default native:
+                           DecayHarness runs agents itself on the providers in
+                           Settings › Models, and on OpenCode's models when OpenCode
+                           is running; opencode: OpenCode only; none: no agents)
   --opencode-url URL       OpenCode service URL (default: discover the local service)
   --opencode-password PW   OpenCode service password (or OPENCODE_SERVER_PASSWORD)
   --ensure-opencode        Start the OpenCode service if it is not running
@@ -86,7 +90,7 @@ async function serve(argv: string[]) {
       data: { type: "string" },
       pipelines: { type: "string" },
       articles: { type: "string" },
-      backend: { type: "string", default: process.env.DECAYHARNESS_BACKEND ?? "opencode" },
+      backend: { type: "string", default: process.env.DECAYHARNESS_BACKEND ?? "native" },
       "opencode-url": { type: "string", default: process.env.OPENCODE_URL },
       "opencode-password": { type: "string", default: process.env.OPENCODE_SERVER_PASSWORD },
       "ensure-opencode": { type: "boolean", default: false },
@@ -105,11 +109,17 @@ async function serve(argv: string[]) {
   if (synced.removed.length) console.log(`  removed retired pipelines: ${synced.removed.join(", ")}`);
   if (synced.edited.length) console.log(`  kept your edited pipelines: ${synced.edited.join(", ")} (Pipelines › Reset to bundled for the new version)`);
 
+  const settings = new SettingsStore(join(dataDir, "settings.json"));
   let backend: AgentBackend;
   if (v.backend === "mock") backend = new MockBackend({ delayMs: Number(v["mock-delay"]) });
   else if (v.backend === "none") backend = new NoBackend();
   else if (v.backend === "opencode")
     backend = new OpencodeBackend({ url: v["opencode-url"], password: v["opencode-password"], ensure: v["ensure-opencode"] });
+  else if (v.backend === "native")
+    backend = new RouterBackend(
+      new NativeBackend({ dataDir, providers: () => settings.get().providers ?? [] }),
+      new OpencodeBackend({ url: v["opencode-url"], password: v["opencode-password"], ensure: v["ensure-opencode"] }),
+    );
   else throw new Error(`unknown backend ${v.backend}`);
 
   const store = new Store(join(dataDir, "decayharness.db"));
@@ -123,7 +133,7 @@ async function serve(argv: string[]) {
     articlesDir,
     guidesDir: join(ROOT, "guides"),
     mcpBaseUrl: () => `http://127.0.0.1:${port}`,
-    settings: new SettingsStore(join(dataDir, "settings.json")),
+    settings,
   });
   try {
     await engine.start();
@@ -146,12 +156,12 @@ async function serve(argv: string[]) {
     }),
   );
 
-  console.log(`decayharness ${VERSION} · bun ${Bun.version} · ${process.platform} · backend: ${backend.name}${backend instanceof OpencodeBackend ? ` (${backend.baseUrl})` : ""}`);
+  console.log(`decayharness ${VERSION} · bun ${Bun.version} · ${process.platform} · backend: ${backend.name}${backend instanceof OpencodeBackend ? ` (${backend.baseUrl})` : ""}${backend instanceof RouterBackend ? ` (providers: ${(settings.get().providers ?? []).map((x) => x.name).join(", ") || "none yet, add one in Settings › Models"})` : ""}`);
   for (const h of hosts) console.log(`  http://${h.includes(":") ? `[${h}]` : h}:${port}/`);
   if (!hosts.some((h) => h !== "127.0.0.1")) console.log("  (no Tailscale address found; reachable from this machine only)");
   console.log(`  data: ${dataDir}\n  pipelines: ${pipelines.dir}\n  articles: ${articlesDir}`);
   const st = engine.settings.get();
-  console.log(`  default model: ${st.defaultModel ?? "none set (OpenCode's own default) — set one in Settings"}${st.maxCostUsd ? ` · cost cap $${st.maxCostUsd}/run` : ""} · ${engine.maxConcurrent()} runs at once`);
+  console.log(`  default model: ${st.defaultModel ?? "none set: set one in Settings"}${st.maxCostUsd ? ` · cost cap $${st.maxCostUsd}/run` : ""} · ${engine.maxConcurrent()} runs at once`);
   console.log(`  vocabulary: ${st.decaynetUrl ? `from ${st.decaynetUrl}` : "built-in (set a Decaynet site in Settings to use its own)"}`);
 
   const shutdown = async () => {

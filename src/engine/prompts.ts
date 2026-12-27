@@ -23,6 +23,9 @@ export const TOOL_NAMES = {
   source: "decay_source",
   fetch: "decay_fetch",
   lookup: "decay_lookup",
+  read: "decay_read",
+  edit: "decay_edit",
+  write: "decay_write",
 } as const;
 
 /** The tool that ends a stage for this role. */

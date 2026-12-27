@@ -55,6 +55,7 @@ import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
 import { IMAGES_FILE, BUNDLE_FILE, DOSSIER_FILE, PLACE_FILE, PLACE_JSON, prepareArticle, readArticle, stripTemplate, truncateMiddle } from "./article";
+import { editFileTool, readFileTool, writeFileTool } from "./files-tools";
 import { type Place, buildPlace, formatPlace } from "../core/place";
 import { SettingsStore } from "./settings";
 import { HttpCache } from "./cache";
@@ -300,6 +301,10 @@ export class Engine {
       tool: (runId, name, args) => this.handleTool(runId, name, args),
       owner: (sessionId) => this.sessionRun.get(sessionId),
       toolsDropped: (where, why) => this.onToolsDropped(where, why),
+      turnOver: (runId, stage) => {
+        const l = this.live.get(runId);
+        return !!l?.signal || this.store.openAsks(runId, "question").some((q) => q.stage === stage);
+      },
     });
     // Anything that was mid-flight when DecayHarness stopped is paused, not lost.
     for (const run of this.store.runsWithStatus("running", "waiting")) {
@@ -684,8 +689,9 @@ export class Engine {
         if (opts.files) rmSync(run.workspace, { recursive: true, force: true });
         else foldersKept.push(run.workspace);
       }
-      // Its Library of Congress searches still queued are dropped.
+      // Its Library of Congress searches still queued are dropped, and its agents' saved conversations.
       this.background.dropRun(id);
+      for (const s of this.store.sessions(id)) this.backend.forgetSession?.(s.sessionId);
       this.store.deleteRun(id);
       this.bus.emit({ type: "run-deleted", id });
       deleted.push(id);
@@ -944,6 +950,16 @@ export class Engine {
     if (name === "source") return this.readSourceTool(String(args.id ?? ""), Number(args.offset ?? 0));
     if (name === "fetch") return this.fetchTool(run, String(args.url ?? ""), Number(args.offset ?? 0), args.refresh === true);
     if (name === "lookup") return this.lookupTool(run, args);
+    if (name === "read") return readFileTool(run.workspace, args);
+    if (name === "edit" || name === "write") {
+      const live = this.live.get(runId);
+      const st = live?.activeStage ? this.pipelineOf(run).stages[live.activeStage] : undefined;
+      const perm = st?.type === "agent" ? stagePermissions(st) : "read_only";
+      const denied = perm === "read_only" || perm === "no_edit" || (Array.isArray(perm) && perm.some((r) => r.action === "edit" && r.effect === "deny"));
+      if (denied) return "This stage can't change the article: it reads and reports. Say what should change in your finish tool's summary or findings.";
+      const out = name === "edit" ? editFileTool(run.workspace, args) : writeFileTool(run.workspace, args);
+      return out;
+    }
 
     const l = this.live.get(runId);
     if (!l?.activeStage) return "No DecayHarness stage is waiting on this tool right now.";
@@ -1287,6 +1303,7 @@ export class Engine {
         title: `${run.title} · ${title}${persistent ? "" : ` #${visit.n}`}`,
         directory: run.workspace,
         permissions: permissionRules(stagePermissions(stage)),
+        role: stage.role,
         agent: stage.agent ?? p.opencode.agent,
         ...this.modelFor(p, stage),
       });
@@ -1843,6 +1860,7 @@ export class Engine {
         title: `${run.title} · ${name}`,
         directory: run.workspace,
         permissions: permissionRules("read_only"),
+        role: "briefing",
         agent: p.opencode.agent,
         ...this.modelFor(p, loop as unknown as AgentStage),
       });
@@ -3890,7 +3908,7 @@ export class Engine {
     return p.limits.max_cost_usd ?? this.settings.get().maxCostUsd;
   }
 
-  /** Refuse to start a run whose models OpenCode doesn't have (instead of failing mid-run). */
+  /** Refuse to start a run whose models no backend has (instead of failing mid-run). */
   private async checkModels(p: Pipeline) {
     if (!this.backend.listModels) return;
     const cat = await this.models();
@@ -3903,7 +3921,7 @@ export class Engine {
       const m = findModel(cat.models, model);
       if (!m) {
         const near = suggestModels(cat.models, model).map((x) => x.ref);
-        problems.push(`${id}: model "${model}" isn't available in OpenCode${near.length ? ` (did you mean ${near.join(", ")}?)` : ""}`);
+        problems.push(`${id}: model "${model}" isn't available (add its provider in Settings › Models${this.backend.name === "native" ? ", or start OpenCode for its models" : ""})${near.length ? ` (did you mean ${near.join(", ")}?)` : ""}`);
       } else if (variant && !m.variants.includes(variant)) {
         problems.push(`${id}: ${model} has no variant "${variant}"${m.variants.length ? ` (it has: ${m.variants.join(", ")})` : ""}`);
       }

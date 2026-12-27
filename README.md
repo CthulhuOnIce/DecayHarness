@@ -99,8 +99,11 @@ writes **wiki articles**: each run produces one Decaynet page bundle
 
 ## Quick start
 
-Requirements: [Bun](https://bun.sh) 1.4+, and OpenCode 2.x running on the same
-machine (the desktop app, the TUI, or `opencode serve --service`).
+Requirements: [Bun](https://bun.sh) 1.4+. Agents run on DecayHarness's own
+harness with a model provider you add in Settings (an API key for the Claude
+API, DeepSeek, OpenAI or OpenRouter, or a local model in Ollama or LM Studio).
+OpenCode 2.x is optional: when it's running on the same machine, its models
+(including ones you sign in to with a subscription) can be used too.
 
 ```sh
 git clone https://github.com/CthulhuOnIce/DecayHarness.git
@@ -110,10 +113,24 @@ bun run build                  # the web UI (run it again after every pull)
 bun start                      # decayharness serve, on http://127.0.0.1:7319
 ```
 
-Then, in **Settings**: a default model and a cost cap (otherwise agents run
-on OpenCode's own default, which may be premium), how many runs may work at
-once, and your **Decaynet site** (e.g. `https://history.example.org`) with the
-name it goes by in exported bundles (`Decaynet NWI`).
+Then, in **Settings**: a **model provider** (Claude API, DeepSeek, OpenAI,
+OpenRouter, Ollama, LM Studio or any OpenAI-style address, with its key), a
+default model and a cost cap, how many runs may work at once, and your
+**Decaynet site** (e.g. `https://history.example.org`) with the name it goes by
+in exported bundles (`Decaynet NWI`).
+
+**DecayHarness's own harness** (the default, `--backend native`) runs each
+agent stage as a conversation with the provider, with only DecayHarness's
+tools: no shell, no coding-agent prompt, nothing to reconnect. Writers change
+the article by path (`decay_edit`: set, insert, remove or move one part of
+`bundle.json`) instead of rewriting it, and every stage reads parts of it with
+`decay_read`. A stage's turn ends the moment it calls its finish tool. On the
+Claude API the stable part of every request is cached, old tool results are
+cleared server-side, agents think at the effort you pick (the model's variant)
+and can use the API's web search; on OpenAI-style APIs old tool results are
+sent shortened. The Agents tab shows each step's requests, input (and how much
+came from the cache), output and cost; a batch adds them up. With
+`--backend opencode` everything runs on OpenCode, as before.
 
 To try everything without spending tokens, use the mock backend (its writer
 writes a plausible cited bundle, its reviewers fail once), optionally with the
@@ -129,9 +146,8 @@ no agent stages (the bundled *Skeleton*, or your own lookups, fills, composes,
 commands and checks). An agent stage fails its run saying why; retry it once
 a backend is there.
 
-Reaching it from a phone, tokens and the network policy work as in Gauntlet:
-it answers on localhost and Tailscale addresses only (`--host`, `--token`,
-`--allow`).
+Reaching it from a phone: it answers on localhost and Tailscale addresses only
+(`--host`, `--token`, `--allow`).
 
 ## A tour
 
@@ -969,7 +985,11 @@ The exact wording is in `src/engine/prompts.ts`.
 |---|---|
 | `decay_submit` | writers: the bundle becomes a revision (refused if it isn't valid JSON) |
 | `decay_verdict` | reviewers: a verdict with findings (`path` in the bundle) and optional `todos` |
-| `decay_plan`, `decay_answer`, `decay_brief`, `decay_ask`, `decay_log` | as in Gauntlet |
+| `decay_plan`, `decay_answer`, `decay_brief` | planners, researchers and loop briefings finish with these |
+| `decay_ask`, `decay_log` | pause for a human decision; read the whole conversation |
+| `decay_read` | a file in the article folder, or one part of `bundle.json` by path (`pages[0].conditions`), or its outline |
+| `decay_edit` | writers: change `bundle.json` by path (set, insert, remove, move; all or nothing, always valid JSON), or one passage of `images.md` |
+| `decay_write` | writers: `bundle.json` or `images.md` whole (a first draft) |
 | `decay_check` | the pipeline's checks on the files as they are |
 | `decay_sources`, `decay_source`, `decay_fetch` | the source library and the cache |
 | `decay_lookup` | DecayHarness's own sources: aerial photos, Street View, photographs, newspapers, historic maps, Wikipedia, Wikidata, surveys, parcels and their history, your files |

@@ -398,6 +398,8 @@ export interface ModelOption {
   status: string;
   released?: number;
   tools: boolean;
+  /** Who runs it: DecayHarness's own harness (Settings › Models) or OpenCode. */
+  backend?: "native" | "opencode";
 }
 
 export interface ModelCatalog {
@@ -432,6 +434,31 @@ export interface Settings {
   disabledSources?: string[];
   /** Where the subjects are, e.g. "Gary, Indiana": added to addresses that don't say, and offered to lookups as ${region}. */
   region?: string;
+  /**
+   * Model providers DecayHarness calls itself (its own harness, no OpenCode):
+   * their models show as `<id>/<model>`. Keys stay on the server; the API shows `true`.
+   */
+  providers?: ProviderConfig[];
+}
+
+/** A model provider for DecayHarness's own harness. */
+export interface ProviderConfig {
+  /** The first part of its model refs, e.g. "claude" in claude/claude-opus-5-6. */
+  id: string;
+  name: string;
+  /** anthropic: the Claude API. openai: the OpenAI-style chat API (DeepSeek, OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp…). */
+  kind: "anthropic" | "openai";
+  /** Leave out for the Claude API; e.g. https://api.deepseek.com, http://localhost:11434/v1. */
+  baseUrl?: string;
+  key?: string | true;
+  /** Models to offer when the provider can't list them (or to add to its list). */
+  models?: string[];
+  /** USD per million tokens, by model id (in, out, cached input read). */
+  prices?: Record<string, { in: number; out: number; cacheRead?: number }>;
+  /** Most output tokens per request (OpenAI-style providers; default 16384). */
+  maxOutput?: number;
+  /** Claude: offer the API's own web search tool (default on). */
+  webSearch?: boolean;
 }
 
 /** Server -> browser live events (SSE). */

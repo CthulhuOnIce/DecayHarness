@@ -202,6 +202,61 @@ export const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "read",
+    title: "Read an article file",
+    description: `Read a file in the article folder (bundle.json, images.md, DOSSIER.md, PLACE.md, RESEARCH.md, FORMAT.md, VOCABULARY.md), 12,000 characters at a time. For bundle.json, give a path to read just that part (pages[0].conditions), or outline: true for what's where. Any agent, any time. (${TOOL_NAMES.read})`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        file: { type: "string", description: "The file's name (default bundle.json)" },
+        path: { type: "string", description: "bundle.json only: the part to read, e.g. pages[0].article.body or sources" },
+        outline: { type: "boolean", description: "bundle.json only: list what's where instead of the text" },
+        offset: { type: "integer", description: "Where to start, for long text" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "edit",
+    title: "Edit the article",
+    description:
+      `Change bundle.json in place, by path, without rewriting it: ops is a list of { op: "set", path, value } | { op: "insert", path, value } (into a list: conditions[2], or conditions[-] for the end) | { op: "remove", path } | { op: "move", path, to }. ` +
+      `All the ops apply together or not at all, and the bundle stays valid JSON. For images.md: file "images.md" with find + replace (one exact passage) or append. Writers only. (${TOOL_NAMES.edit})`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        file: { type: "string", description: "bundle.json (default) or images.md" },
+        ops: {
+          type: "array",
+          description: "bundle.json: the edits, applied in order",
+          items: {
+            type: "object",
+            properties: {
+              op: { type: "string", enum: ["set", "insert", "remove", "move"] },
+              path: { type: "string", description: "e.g. pages[0].summary, pages[0].conditions[3], sources[-]" },
+              value: { description: "The new value (set, insert): any JSON" },
+              to: { type: "string", description: "move: where it goes" },
+            },
+            required: ["op", "path"],
+          },
+        },
+        find: { type: "string", description: "images.md: the exact passage to replace" },
+        replace: { type: "string", description: "images.md: what replaces it" },
+        append: { type: "string", description: "images.md: an entry to add at the end" },
+      },
+    },
+  },
+  {
+    name: "write",
+    title: "Write an article file whole",
+    description: `Write bundle.json or images.md whole (the first draft, or a rewrite). bundle.json must be valid JSON or nothing is saved. For changes to part of it, use edit instead: it's cheaper. Writers only. (${TOOL_NAMES.write})`,
+    inputSchema: {
+      type: "object",
+      properties: { file: { type: "string", enum: ["bundle.json", "images.md"] }, content: { type: "string", description: "The whole new text" } },
+      required: ["file", "content"],
+    },
+  },
+  {
     name: "check",
     title: "Check the bundle",
     description: `Run the built-in checks on bundle.json and images.md as they are now: the site's vocabulary, citations, dates, the condition timeline, the source mix and the pipeline's own rules. Lists what to fix. Any agent, any time. (${TOOL_NAMES.check})`,

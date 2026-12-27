@@ -102,7 +102,7 @@ describe("models in runs", () => {
   test("unknown models and variants are refused before anything runs", async () => {
     const { engine, specs } = await setup(TWO.replace("model: mock/smart-2", "model: mock/flash"));
     await expect(engine.createRun({ pipelineId: "p", title: "t", issue: "i" })).rejects.toThrow(
-      /b: model "mock\/flash" isn't available in OpenCode \(did you mean mock-cloud\/flash-1017/,
+      /b: model "mock\/flash" isn't available \(add its provider in Settings › Models\) \(did you mean mock-cloud\/flash-1017/,
     );
     const { engine: e2 } = await setup(TWO.replace("variant: high", "variant: max"));
     await expect(e2.createRun({ pipelineId: "p", title: "t", issue: "i" })).rejects.toThrow(/has no variant "max" \(it has: low, high\)/);

@@ -5,6 +5,7 @@
   import Icon from "../components/Icon.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
   import SourcesSettings from "../components/SourcesSettings.svelte";
+  import ProvidersSettings from "../components/ProvidersSettings.svelte";
   import { api } from "../lib/api";
   import { models } from "../lib/models.svelte";
   import { copyText } from "../lib/clipboard";
@@ -106,11 +107,19 @@
     </form>
   </section>
 
+  <ProvidersSettings
+    settings={models.settings}
+    onsave={async (providers) => {
+      await save({ providers });
+      await models.load(true);
+    }}
+  />
+
   <section class="card card-pad block">
     <h2>Default model</h2>
     <p class="muted small">
-      Used by every agent stage whose stage and pipeline don't name a model. Without one, OpenCode picks
-      {#if opencodeDefault}its own default, currently <b>{opencodeDefault.name}</b> at {priceLabel(opencodeDefault)} per 1M tokens{:else}its own default{/if}.
+      Used by every agent stage whose stage and pipeline don't name a model.{#if opencodeDefault}
+        Without one, OpenCode picks its own default, currently <b>{opencodeDefault.name}</b> at {priceLabel(opencodeDefault)} per 1M tokens.{/if}
     </p>
     {#if !models.settings.defaultModel && opencodeDefault && (opencodeDefault.costOut ?? 0) >= 5}
       <div class="warnbox small"><Icon name="warn" size={14} /> OpenCode's default is a premium model. Pick a cheaper default unless you mean to use it for every agent.</div>
@@ -144,8 +153,8 @@
 
   <section class="card block">
     <div class="card-pad head">
-      <h2>Models in OpenCode</h2>
-      <p class="muted small">Everything OpenCode can run, with prices per 1M tokens. Copy a model's id into YAML, or pick it in the editor.</p>
+      <h2>Models</h2>
+      <p class="muted small">Everything the providers above and OpenCode can run, with prices per 1M tokens. Copy a model's id into YAML, or pick it in the editor.</p>
       <div class="row wrap tools">
         <input type="search" bind:value={query} placeholder="Search, e.g. flash 1017" class="grow" />
         <select bind:value={sort} style="width:auto"><option value="price">Cheapest first</option><option value="provider">By provider</option></select>
@@ -162,6 +171,7 @@
               <b>{m.name}</b>
               {#if m.ref === models.catalog?.opencodeDefault}<span class="badge running">OpenCode default</span>{/if}
               {#if m.ref === models.settings.defaultModel}<span class="badge pass">default</span>{/if}
+              {#if m.backend}<span class="badge">{m.backend === "native" ? "DecayHarness" : "OpenCode"}</span>{/if}
             </div>
             <button class="ref mono small" title="Copy" onclick={async () => toasts.show((await copyText(m.ref)) ? `Copied ${m.ref}` : "Couldn't copy")}>{m.ref}</button>
           </div>
