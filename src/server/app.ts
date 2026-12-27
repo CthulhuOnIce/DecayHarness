@@ -11,7 +11,7 @@ import { groupItems } from "../core/grouping";
 import { parseBundleText } from "../core/bundle";
 import { SEVERITIES, type Severity, checkBundle } from "../core/checks";
 import { CheckRulesSchema } from "../core/schema";
-import { type AskResponse, type RunListItem, STOPPED, TERMINAL } from "../core/types";
+import { type AskResponse, type RunListItem, STOPPED, TERMINAL, type SubjectMark } from "../core/types";
 import { loadPipeline } from "../core/yamlio";
 import { BULK_ACTIONS, type BatchItem, type BulkAction, type Engine } from "../engine/engine";
 import { slugify } from "../engine/article";
@@ -253,7 +253,8 @@ export function createApp(engine: Engine, opts: AppOptions) {
   api.get("/runs/:id", (c) => {
     const d = engine.detail(c.req.param("id"));
     if (!d) return c.json({ error: "run not found" }, 404);
-    return c.json({ ...d, ...(d.run.status === "queued" ? { pipelineStatus: engine.pipelineStatus(d.run) } : {}) });
+    const subjects = engine.store.runSubjects(d.run.id).map((s) => ({ id: s.subjectId, label: s.label }));
+    return c.json({ ...d, subjects, ...(d.run.status === "queued" ? { pipelineStatus: engine.pipelineStatus(d.run) } : {}) });
   });
 
   // ?files=1 also deletes the article folder.
@@ -359,6 +360,45 @@ export function createApp(engine: Engine, opts: AppOptions) {
       return c.json({ error: (err as Error).message }, 400);
     }
   });
+  // Mark a result for its subject: relevant, wrong (a wrong match, hidden in every run about it), used, or null to clear.
+  api.post("/runs/:id/research/:hit/mark", async (c) => {
+    const b = await c.req.json<{ mark: SubjectMark | null }>();
+    if (b.mark !== null && !["relevant", "wrong", "used"].includes(String(b.mark))) throw new Error("mark is relevant, wrong, used or null");
+    return c.json(engine.markResearch(c.req.param("id"), c.req.param("hit"), b.mark));
+  });
+
+  // subjects: everything known about a building, a person or an organization, across runs ----
+  api.get("/subjects", (c) => c.json(engine.store.listSubjects(c.req.query("q") ?? "")));
+  api.get("/subjects/:id", (c) => {
+    const d = engine.subjectDetail(c.req.param("id"));
+    return c.json({ ...d, runs: d.runs.map(listItem).map(light) });
+  });
+  api.patch("/subjects/:id", async (c) => {
+    const b = await c.req.json<{ name?: string; kind?: string | null; address?: string | null; names?: string[]; notes?: string | null }>();
+    return c.json(engine.store.updateSubject(c.req.param("id"), b));
+  });
+  api.post("/subjects/:id/marks", async (c) => {
+    const b = await c.req.json<{ key: string; mark: SubjectMark | null }>();
+    if (b.mark !== null && !["relevant", "wrong", "used"].includes(String(b.mark))) throw new Error("mark is relevant, wrong, used or null");
+    engine.markSubjectHit(c.req.param("id"), String(b.key ?? ""), b.mark);
+    return c.json({ ok: true });
+  });
+  // Write an article on the subject, or research it again, with a pipeline: a new run about it.
+  api.post("/subjects/:id/runs", async (c) => {
+    const subject = engine.store.subject(c.req.param("id"));
+    if (!subject) return c.json({ error: "subject not found" }, 404);
+    const b = await c.req.json<{ pipelineId: string; model?: string; variant?: string; brief?: string }>();
+    if (!b.pipelineId) throw new Error("pipelineId is required");
+    const run = await engine.createRun({
+      pipelineId: b.pipelineId,
+      title: subject.name,
+      issue: b.brief ?? [subject.address, subject.notes].filter(Boolean).join("\n\n"),
+      subjects: [{ name: subject.name, ...(subject.kind ? { kind: subject.kind } : {}), ...(subject.address ? { address: subject.address } : {}), ...(subject.notes ? { notes: subject.notes } : {}) }],
+      ...(b.model ? { model: b.model, ...(b.variant ? { variant: b.variant } : {}) } : {}),
+    });
+    return c.json(run, 201);
+  });
+
   api.post("/runs/:id/research/:hit", async (c) => {
     const b = await c.req.json<{ action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }>();
     if (!["cite", "name", "address", "fact", "dismiss", "restore"].includes(b.action)) return c.json({ error: "action is cite, name, address, fact, dismiss or restore" }, 400);

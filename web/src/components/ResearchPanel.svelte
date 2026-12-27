@@ -147,6 +147,13 @@
     }
     void load();
   }
+  /** Mark it for its subject: every run about the subject sees it (wrong: hidden there too). */
+  async function mark(h: ResearchHit, m: "relevant" | "wrong" | "used" | null) {
+    busy = h.id;
+    const r = await attempt(() => api.markResearch(runId, h.id, m));
+    busy = null;
+    if (r) void load();
+  }
   function startAdding(h: ResearchHit, action: "name" | "address" | "fact") {
     const d = h.item.data ?? {};
     const value = action === "name" ? String(d.name ?? h.item.title) : action === "address" ? String(d.address ?? "") : "";
@@ -207,47 +214,6 @@
 </script>
 
 <div class="research">
-  <details class="card vars" open={varCount > 0 && varCount <= 8}>
-    <summary class="row"><b class="grow">Variables</b><span class="small muted">{varCount ? `${varCount} set` : "none yet"}</span></summary>
-    <div class="vars-body">
-      <p class="small muted">
-        What this run's stages built up (<code>vars</code> stages, a stage's <code>vars</code>): later stages read them as <code>${"{name}"}</code>, or run once per value with
-        <code>for_each</code>. Change them here and retry or re-run a stage to use them. They're never written into the article.
-      </p>
-      {#each Object.entries(vars) as [scope, list], i (`${i}:${scope}`)}
-        {#if scope}<h4 class="small">For {scope}</h4>{/if}
-        <ul class="var-list">
-          {#each Object.entries(list) as [name, values], i (`${i}:${name}`)}
-            <li>
-              <div class="row wrap">
-                <code class="grow">{name}</code>
-                <span class="small muted">{values.length} value{values.length === 1 ? "" : "s"}</span>
-                {#if drafts[scope]?.[name] === undefined}
-                  <button class="btn sm ghost" onclick={() => editVar(scope, name)} title="Edit"><Icon name="edit" size={13} /></button>
-                {/if}
-              </div>
-              {#if drafts[scope]?.[name] !== undefined}
-                <textarea rows={Math.min(10, Math.max(3, values.length + 1))} bind:value={drafts[scope]![name]} placeholder="One value a line"></textarea>
-                <div class="row gap">
-                  <button class="btn sm primary" onclick={() => saveVar(scope, name)}>Save</button>
-                  <button class="btn sm" onclick={() => (drafts = { ...drafts, [scope]: Object.fromEntries(Object.entries(drafts[scope] ?? {}).filter(([k]) => k !== name)) })}>Cancel</button>
-                  <span class="grow"></span>
-                  <button class="btn sm ghost danger" onclick={() => saveVar(scope, name, true)}><Icon name="trash" size={13} /> Remove</button>
-                </div>
-              {:else}
-                <div class="values small">{#each openVals.has(`${scope}|${name}`) ? values : values.slice(0, 30) as v, i (i)}<span class="chip-v">{v}</span>{/each}{#if values.length > 30 && !openVals.has(`${scope}|${name}`)}<button class="linklike muted" onclick={() => (openVals = new Set([...openVals, `${scope}|${name}`]))}>… {values.length - 30} more: show all</button>{/if}</div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/each}
-      <form class="new-var" onsubmit={addVar}>
-        <input type="text" bind:value={newVar.name} placeholder="New variable: extra_names" />
-        <textarea rows="2" bind:value={newVar.values} placeholder="Its values, one a line"></textarea>
-        <button class="btn sm" disabled={!newVar.name.trim()}><Icon name="plus" size={13} /> Add</button>
-      </form>
-    </div>
-  </details>
 
   {#if background.length}
     {@const now = background.find((b) => b.state === "working") ?? background[0]!}
@@ -366,7 +332,7 @@
                 <td class="acts">
                   {#if h && !h.dismissed}
                     <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="It is this subject: add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
-                    <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
+                    <button class="btn sm ghost" disabled={busy === h.id} onclick={() => mark(h, "wrong")} title="Wrong match: hidden for this subject"><Icon name="x" size={13} /></button>
                   {/if}
                 </td>
               </tr>
@@ -416,7 +382,7 @@
       {#if yoursCount}<option value={YOURS}>Your maps ({yoursCount})</option>{/if}
       {#each sources as [id, title], i (`${i}:${id}`)}<option value={id}>{title}</option>{/each}
     </select>
-    {#if dismissedCount}<label class="small"><input type="checkbox" bind:checked={showDismissed} /> Dismissed ({dismissedCount})</label>{/if}
+    {#if dismissedCount}<label class="small"><input type="checkbox" bind:checked={showDismissed} /> Hidden: wrong matches ({dismissedCount})</label>{/if}
   </div>
 
   {#if hits === null}
@@ -454,6 +420,47 @@
     {/each}
   {/if}
 {/if}
+  <details class="card vars">
+    <summary class="row"><b class="grow">Variables</b><span class="small muted">{varCount ? `${varCount} set` : "none yet"}</span></summary>
+    <div class="vars-body">
+      <p class="small muted">
+        What this run's stages built up (<code>vars</code> stages, a stage's <code>vars</code>): later stages read them as <code>${"{name}"}</code>, or run once per value with
+        <code>for_each</code>. Change them here and retry or re-run a stage to use them. They're never written into the article.
+      </p>
+      {#each Object.entries(vars) as [scope, list], i (`${i}:${scope}`)}
+        {#if scope}<h4 class="small">For {scope}</h4>{/if}
+        <ul class="var-list">
+          {#each Object.entries(list) as [name, values], i (`${i}:${name}`)}
+            <li>
+              <div class="row wrap">
+                <code class="grow">{name}</code>
+                <span class="small muted">{values.length} value{values.length === 1 ? "" : "s"}</span>
+                {#if drafts[scope]?.[name] === undefined}
+                  <button class="btn sm ghost" onclick={() => editVar(scope, name)} title="Edit"><Icon name="edit" size={13} /></button>
+                {/if}
+              </div>
+              {#if drafts[scope]?.[name] !== undefined}
+                <textarea rows={Math.min(10, Math.max(3, values.length + 1))} bind:value={drafts[scope]![name]} placeholder="One value a line"></textarea>
+                <div class="row gap">
+                  <button class="btn sm primary" onclick={() => saveVar(scope, name)}>Save</button>
+                  <button class="btn sm" onclick={() => (drafts = { ...drafts, [scope]: Object.fromEntries(Object.entries(drafts[scope] ?? {}).filter(([k]) => k !== name)) })}>Cancel</button>
+                  <span class="grow"></span>
+                  <button class="btn sm ghost danger" onclick={() => saveVar(scope, name, true)}><Icon name="trash" size={13} /> Remove</button>
+                </div>
+              {:else}
+                <div class="values small">{#each openVals.has(`${scope}|${name}`) ? values : values.slice(0, 30) as v, i (i)}<span class="chip-v">{v}</span>{/each}{#if values.length > 30 && !openVals.has(`${scope}|${name}`)}<button class="linklike muted" onclick={() => (openVals = new Set([...openVals, `${scope}|${name}`]))}>… {values.length - 30} more: show all</button>{/if}</div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/each}
+      <form class="new-var" onsubmit={addVar}>
+        <input type="text" bind:value={newVar.name} placeholder="New variable: extra_names" />
+        <textarea rows="2" bind:value={newVar.values} placeholder="Its values, one a line"></textarea>
+        <button class="btn sm" disabled={!newVar.name.trim()}><Icon name="plus" size={13} /> Add</button>
+      </form>
+    </div>
+  </details>
 </div>
 
 {#snippet timelineTable(rows: TimelineRow[])}
@@ -478,7 +485,7 @@
           <td class="acts">
             {#if h && !h.dismissed}
               <button class="btn sm" disabled={busy === h.id} onclick={() => act(h, "cite")} title="Add the directory to the sources and copy the [cite:…]"><Icon name="copy" size={13} /> Cite</button>
-              <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not this subject"><Icon name="x" size={13} /></button>
+              <button class="btn sm ghost" disabled={busy === h.id} onclick={() => mark(h, "wrong")} title="Wrong match: hidden for this subject"><Icon name="x" size={13} /></button>
             {/if}
           </td>
         </tr>
@@ -502,6 +509,8 @@
     {#if h.relevanceBy}<span class="badge succeeded" title={`It ${h.relevanceBy === "both" ? "names the subject, at its address" : h.relevanceBy === "name" ? "names the subject" : "is at the subject's address"}: ${h.relevanceWhy ?? ""}`}>{h.relevanceBy === "both" ? "name + address" : h.relevanceBy}</span>{/if}
     {#if h.score !== undefined}<span class="badge" title="How well it matches what was searched for">{Math.round(h.score * 100)}%</span>{/if}
     {#if h.cited}<span class="badge succeeded" title="In the bundle's sources">cited</span>{/if}
+    {#if h.mark === "relevant"}<span class="badge running" title="Marked relevant: read first, in every run about this subject">relevant</span>{/if}
+    {#if h.mark === "used"}<span class="badge succeeded">used</span>{/if}
   </div>
   {#if h.item.image}<a href={markedImage(h.item.image, h.terms)} target="_blank" rel="noopener"><img class={isDirectory(h) ? "crop" : "thumb"} src={markedImage(h.item.image, h.terms)} alt="" loading="lazy" /></a>{/if}
   {#if h.item.text}
@@ -532,10 +541,11 @@
         <button class="btn sm ghost" onclick={() => startAdding(h, "address")}>+ Address</button>
         <button class="btn sm ghost" onclick={() => startAdding(h, "fact")}>+ Fact</button>
         <span class="grow"></span>
-        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "dismiss")} title="Not about this subject"><Icon name="x" size={13} /> Dismiss</button>
+        <button class="btn sm ghost" class:on={h.mark === "relevant"} disabled={busy === h.id} onclick={() => mark(h, h.mark === "relevant" ? null : "relevant")} title="Read it first, in every run about this subject"><Icon name="flag" size={13} /> Relevant</button>
+        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => mark(h, "wrong")} title="Not about this subject: hidden here and in every other run about it"><Icon name="x" size={13} /> Wrong match</button>
       {:else}
-        <span class="grow small muted">Dismissed</span>
-        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => act(h, "restore")}>Restore</button>
+        <span class="grow small muted">Wrong match: hidden for this subject</span>
+        <button class="btn sm ghost" disabled={busy === h.id} onclick={() => mark(h, null)}>Restore</button>
       {/if}
     </div>
   {/if}
@@ -613,6 +623,10 @@
     padding: 10px 14px;
     display: grid;
     gap: 6px;
+  }
+  .actions .on {
+    color: var(--accent-text);
+    background: var(--accent-soft);
   }
   .hit.dismissed {
     opacity: 0.55;

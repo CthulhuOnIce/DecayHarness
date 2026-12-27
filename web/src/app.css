@@ -31,6 +31,27 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --header-h: 52px;
+  /* The desktop rail, the phone's bottom bar, and the sticky header above content (none on desktop). */
+  --rail-w: 216px;
+  --bar-h: 58px;
+  --top-h: 0px;
+}
+
+main {
+  margin-left: var(--rail-w);
+}
+@media (max-width: 899px) {
+  :root {
+    --top-h: calc(var(--header-h) + env(safe-area-inset-top));
+  }
+  .toast-host {
+    margin-left: 0;
+    bottom: calc(var(--bar-h) + 12px + env(safe-area-inset-bottom));
+  }
+  main {
+    margin-left: 0;
+    padding-bottom: calc(var(--bar-h) + env(safe-area-inset-bottom));
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -556,6 +577,7 @@ label.check {
   left: 50%;
   bottom: calc(16px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
+  margin-left: calc(var(--rail-w) / 2);
   display: grid;
   gap: 8px;
   z-index: 100;

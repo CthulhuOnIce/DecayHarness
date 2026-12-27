@@ -1,17 +1,23 @@
 # DecayHarness
 
-Agent pipelines that research and write **Decaynet** articles, many at once,
-about any subject (a building, a street, a business, a person, an event, a
-photograph), and a viewer for any Decaynet page bundle.
+Research and writing for **Decaynet**, a regional history wiki and time-machine
+map. It has two halves:
 
-DecayHarness is built on [Gauntlet](https://code.cthulhub.net/7S/Gauntlet)'s
-engine: pipelines are graphs of planner, writer, reviewer and researcher
-agents, checks and human gates; agents finish by calling tools, so outcomes
-are never scraped from text; every step lands in a conversation you can follow
-and answer from a phone. But where Gauntlet edits a repository, DecayHarness
-writes **wiki articles**: each run produces one Decaynet page bundle
-(`bundle.json`) and its images (`images.md`), ready for Decaynet's
-**Import › Pages**.
+- **Research.** Buildings, people and organizations are kept as **subjects**.
+  DecayHarness searches your city directories, the newspapers, archives,
+  surveys, parcel records, historic maps and aerials for every form of a
+  subject's name and address, with no AI. Everything it finds stays with the
+  subject, across runs. You mark results **relevant** (read first), **wrong
+  match** (hidden for that subject from then on) or **used**.
+- **Writing.** Pipelines turn a subject into a Decaynet page bundle
+  (`bundle.json`) and its images (`images.md`), ready for Decaynet's
+  **Import › Pages**. A pipeline can be a plain cited skeleton with no AI, or
+  agents that plan, write and fact-check, on DecayHarness's own harness with
+  your model provider. Agents start from what the research found.
+
+Pipelines are graphs of steps (lookups, research, fills, agents, checks and
+questions for you). Agents finish by calling tools, so outcomes are never
+scraped from text, and every step can be followed and answered from a phone.
 
 <p align="center">
   <img src="docs/screenshots/article.png" alt="A finished article, as Decaynet would show it" width="68%">
@@ -96,6 +102,33 @@ writes **wiki articles**: each run produces one Decaynet page bundle
 - **A viewer for any bundle.** Open an export, an agent's output or a work
   queue (or a page of the site by slug): read it as articles, check it, see it
   on the map, and turn its pages into a rewrite batch.
+
+## Research: subjects
+
+**Research › Subjects** lists every building, person and organization that has
+been researched or written about. A subject is its name and address. Each run
+about it (a *Research (no AI)* run, a *Search*, an article) adds what it found
+to the subject, and the subject keeps it even when the run is deleted.
+
+A subject's page has its results in groups (*Read first*, *Directories*,
+*Newspapers*, *Maps & aerials*, *Everything*), its runs, and **Write an
+article** or **Research again**, which start a new run about it from
+everything known. Mark each result, here or in a run's Research tab:
+
+- **Relevant**: read first, ahead of everything else, in every run about the subject.
+- **Wrong match**: hidden for the subject in every run, digest and agent briefing from then on. *Wrong matches* brings them back.
+- **Used**: set when you cite it or add from it; you can mark it yourself too.
+
+Runs from before subjects were kept join theirs the first time the new
+version starts. A result dismissed in one of those runs becomes a wrong match.
+
+The app is in two halves to match. On a desktop, a rail on the left has
+*Research* (Subjects, Search, Your files, Your maps, Sources) and *Writing*
+(Articles, Batches, Pipelines, Viewer). On a phone, a bar along the bottom has
+Research, Writing, New, Files and More. A run's page has three tabs:
+**Article** (the preview, or the bundle and its revisions), **Activity** (the
+conversation, the steps with each agent's work and token use, or the graph)
+and **Research**.
 
 ## Quick start
 
@@ -236,8 +269,7 @@ it as a bundle source; preload more; see and clear the cache.
 
 <img src="docs/screenshots/library.png" alt="Searching the source library">
 
-**Pipelines.** The graph and YAML editors from Gauntlet, with the new stage
-type and roles.
+**Pipelines.** A graph editor and a YAML editor for the steps of a pipeline.
 
 <img src="docs/screenshots/editor.png" alt="The group pipeline in the graph editor">
 
@@ -284,9 +316,9 @@ released version, from `bun scripts/pipeline-history.ts`.)
 
 ## Pipelines
 
-Everything from Gauntlet's pipelines still applies (routes, `max_visits`,
-`reset_on_exhausted`, loops with per-item briefs, gates, commands, model and
-permission settings). What's new:
+Pipelines route between steps by outcome, with `max_visits`,
+`reset_on_exhausted`, loops with per-item briefs, gates, commands, and model
+and permission settings. The steps for articles:
 
 ```yaml
 name: Article
@@ -1035,6 +1067,7 @@ ones too), `GET /api/export/images.md`, `POST /api/check`, `POST /api/place`,
 `GET /api/library/:id`, `PATCH /api/runs/:id/page`, `GET /api/cache`, `POST /api/cache/clear`,
 `GET/PUT /api/runs/:id/vars` (`scope`, `vars`: a list, a value a line, or null to remove), `GET /api/runs/:id/research` (the results and the digest),
 `POST /api/runs/:id/research/:hit` (`action`: cite, name, address, fact, dismiss, restore; `value`, `key`, `from`, `until`),
+`GET /api/subjects?q=…`, `GET/PATCH /api/subjects/:id`, `POST /api/subjects/:id/marks` (`key`, `mark`: relevant, wrong, used or null), `POST /api/subjects/:id/runs` (`pipelineId`), `POST /api/runs/:id/research/:hit/mark` (`mark`),
 `GET/POST /api/corpus`, `PUT/DELETE /api/corpus/:id`, `GET/POST/DELETE /api/corpus/links` (`path`, `collection`), `GET /api/corpus/:id/asset?path=…` (a listing's crop), `GET /api/corpus/search?q=…&match=person|business|address|text&collection=…`,
 `GET/POST /api/maps` (the zip as the body, `content-type: application/zip`; `title`, `kind`, `year`, `citation`, `description`, `license`, `name` in the query), `POST /api/maps/link` (JSON: `url` and the same fields), `POST /api/maps/:id/refresh` (download again), `PATCH/DELETE /api/maps/:id`, `GET /api/maps/crops/:file`,
 `GET /api/sources`, `POST /api/lookup` (`source`, `runId` or `q`/`lat`/`lon`/`address`, `save` for the run's dossier), and the
@@ -1066,6 +1099,6 @@ node scripts/screenshots.mjs   # regenerate docs/screenshots (Playwright + Chrom
 ```
 
 The built-in vocabulary is the Decaynet NWI export of 2026-11-28; the
-research guides come from the AutoResearch project's rules. Like Gauntlet,
-this has been tested against a scripted OpenCode stand-in, not yet against a
-live OpenCode install with real models.
+research guides come from the AutoResearch project's rules. The harness is
+tested against scripted stand-ins for the Claude API, an OpenAI-style API and
+OpenCode.

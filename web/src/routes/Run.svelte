@@ -34,7 +34,8 @@
   /** RESEARCH.md, shown if the Research tab fails to render. */
   let researchFallback = $state<string | null>(null);
   let notFound = $state(false);
-  const startTab = untrack(() => initialTab);
+  // "activity" opens the conversation; the old tab names still work in links.
+  const startTab = untrack(() => (initialTab === "activity" ? "conversation" : initialTab));
   let tab = $state<Tab>((TABS.includes(startTab as Tab) ? startTab : "conversation") as Tab);
   let focus = $state<string | null>(null);
   /** The article (folder now, or a revision) and where it is. */
@@ -226,6 +227,18 @@
     await tick();
     document.getElementById(`ask-${openAsks[0]?.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
+  /** The three tabs: what it made, what happened, what was found. Each groups its views. */
+  type Group = "article" | "activity" | "research";
+  const groupOf = (t: Tab): Group => (t === "article" || t === "bundle" || t === "answer" ? "article" : t === "research" ? "research" : "activity");
+  const group = $derived(groupOf(tab));
+  /** The view each tab was last on. */
+  let lastIn = $state<Record<Group, Tab>>({ article: "article", activity: "conversation", research: "research" });
+  $effect(() => {
+    lastIn[groupOf(tab)] = tab;
+  });
+  function setGroup(g: Group) {
+    setTab(g === "article" && question ? (lastIn.article === "bundle" ? "answer" : lastIn.article === "article" ? "answer" : lastIn.article) : lastIn[g]);
+  }
   function setTab(t: Tab) {
     tabChosen = true;
     tab = t;
@@ -375,6 +388,10 @@
       <div class="meta row wrap small">
         <span class="badge {run.status}"><span class="dot {run.status === 'running' ? 'running' : run.status}"></span>{run.status}</span>
         <span class="muted">{run.pipelineName}</span>
+        {#each (d.subjects ?? []).slice(0, 3) as s (s.id)}
+          <a class="chip" href="/subjects/{s.id}" title="Everything known about {s.label}, across runs"><Icon name="flag" size={13} /> {s.label}</a>
+        {/each}
+        {#if (d.subjects?.length ?? 0) > 3}<span class="muted">+{d.subjects!.length - 3} subjects</span>{/if}
         {#if run.meta?.overrides?.model}<span class="muted mono" title="The model this run's agents use{run.meta.overrides.allStages ? ', every stage' : ''}">{run.meta.overrides.model}{run.meta.overrides.variant ? ` · ${run.meta.overrides.variant}` : ""}</span>{/if}
         {#if run.meta?.retries}<span class="muted">retried {run.meta.retries}×</span>{/if}
         {#if run.workspace}
@@ -443,22 +460,27 @@
       {/each}
     </nav>
 
-    <div class="tabs" role="tablist">
-      {#if question}
-        <button role="tab" aria-selected={tab === "answer"} onclick={() => setTab("answer")}>Answer{#if answers.length}<span class="count">{answers.length}</span>{/if}</button>
-      {:else}
-        <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Article</button>
-      {/if}
-      <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision").length}</span></button>
+    <div class="tabs main-tabs" role="tablist">
+      <button role="tab" aria-selected={group === "article"} onclick={() => setGroup("article")}>
+        {question ? "Answer" : "Article"}{#if question && answers.length}<span class="count">{answers.length}</span>{:else if !question && d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}
+      </button>
+      <button role="tab" aria-selected={group === "activity"} onclick={() => setGroup("activity")}>Activity<span class="count">{d.log.filter((e) => e.kind !== "transition" && e.kind !== "revision").length}</span></button>
       {#if !question}
-        <button role="tab" aria-selected={tab === "research"} onclick={() => setTab("research")}>Research</button>
+        <button role="tab" aria-selected={group === "research"} onclick={() => setGroup("research")}>Research</button>
       {/if}
-      {#if !question}
-        <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle{#if d.revisions.length}<span class="count">{d.revisions.length}</span>{/if}</button>
-      {/if}
-      <button role="tab" aria-selected={tab === "agents"} onclick={() => setTab("agents")}>Agents<span class="count">{d.sessions.length}</span></button>
-      <button role="tab" aria-selected={tab === "graph"} onclick={() => setTab("graph")}>Graph</button>
     </div>
+    {#if group === "article" && !question}
+      <div class="views" role="tablist" aria-label="Article views">
+        <button role="tab" aria-selected={tab === "article"} onclick={() => setTab("article")}>Preview</button>
+        <button role="tab" aria-selected={tab === "bundle"} onclick={() => setTab("bundle")}>Bundle & revisions</button>
+      </div>
+    {:else if group === "activity"}
+      <div class="views" role="tablist" aria-label="Activity views">
+        <button role="tab" aria-selected={tab === "conversation"} onclick={() => setTab("conversation")}>Conversation</button>
+        <button role="tab" aria-selected={tab === "agents"} onclick={() => setTab("agents")}>Steps & agents{#if d.sessions.length}<span class="count">{d.sessions.length}</span>{/if}</button>
+        <button role="tab" aria-selected={tab === "graph"} onclick={() => setTab("graph")}>Graph</button>
+      </div>
+    {/if}
 
     <div class="tab-body">
       {#if tab === "conversation"}
@@ -617,6 +639,32 @@
 {/if}
 
 <style>
+  .views {
+    display: flex;
+    gap: 4px;
+    padding: 8px 0 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .views button {
+    flex: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font: 600 0.82rem var(--sans);
+    min-height: 34px;
+  }
+  .views button[aria-selected="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: transparent;
+  }
+  .views .count {
+    margin-left: 4px;
+    opacity: 0.7;
+  }
   .answers {
     display: grid;
     gap: 12px;
@@ -762,6 +810,12 @@
     letter-spacing: 0.05em;
     color: var(--text-3);
     padding: 8px 10px 2px;
+  }
+  @media (max-width: 640px) {
+    /* On a phone the steps are in Activity: the strip only takes room. */
+    nav.strip {
+      display: none;
+    }
   }
   .strip {
     display: flex;

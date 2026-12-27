@@ -215,12 +215,17 @@ export function buildDigest(
     }
     return out;
   };
+  // Marked relevant: read first, all of them, ahead of the rest.
+  const pinned = live.filter((h) => h.mark === "relevant" && h.source !== "corpus" && !atPlace(h));
   // A result that only matches a short form of the name ("Sears") is a lead, not something to read first.
-  const first = pick(
-    live.filter(
-      (h) => h.source !== "corpus" && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
+  const first = [
+    ...pinned,
+    ...pick(
+      live.filter(
+        (h) => h.mark !== "relevant" && h.source !== "corpus" && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
+      ),
     ),
-  );
+  ];
   // Your maps: every one, oldest first, not thinned out by the pick; then the best of the other sources.
   const yours = live.filter((h) => isYours(h) && !isAerial(h)).sort((a, b) => str(a.item.date).localeCompare(str(b.item.date)) || a.item.title.localeCompare(b.item.title));
   // Historic maps most detailed first (a neighbourhood plan before a map of the county), and not the larger ones.

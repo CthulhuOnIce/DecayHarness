@@ -36,7 +36,15 @@ export interface ResearchHit {
   cited?: string;
   /** What a person added from it ("name Palace Theatre"). */
   used?: string[];
+  /** What a person marked it as for this subject (kept with the subject, across runs; not stored here). */
+  mark?: "relevant" | "wrong" | "used";
+  /** The runs that found it (a subject's research). */
+  runs?: string[];
 }
+
+/** A result's identity for a subject, whichever run found it. */
+export const subjectHitKey = (source: string, item: FormattedItem) =>
+  `${source}|${(item.url ?? item.title).toLowerCase()}|${item.url ? "" : (item.text ?? "").slice(0, 80).toLowerCase()}`;
 
 const hitKey = (source: string, item: FormattedItem, subject?: string) =>
   `${source}|${(subject ?? "").toLowerCase()}|${(item.url ?? item.title).toLowerCase()}|${item.url ? "" : (item.text ?? "").slice(0, 80).toLowerCase()}`;
@@ -84,11 +92,20 @@ export function addResearch(
     about?: { names: string[]; addresses: string[]; partials?: string[]; city?: string };
   },
 ): number {
-  if (!workspace || !existsSync(workspace)) return 0;
+  return addResearchHits(workspace, found).added;
+}
+
+/** addResearch, with the results it added or updated. */
+export function addResearchHits(
+  workspace: string,
+  found: Parameters<typeof addResearch>[1],
+): { added: number; touched: ResearchHit[] } {
+  if (!workspace || !existsSync(workspace)) return { added: 0, touched: [] };
   const hits = readResearch(workspace);
   const byKey = new Map(hits.map((h) => [hitKey(h.source, h.item, h.subject), h]));
   const now = Date.now();
   let added = 0;
+  const touched: ResearchHit[] = [];
   for (const { item, terms, score } of found.items) {
     const k = hitKey(found.source, item, found.subject);
     const have = byKey.get(k);
@@ -99,6 +116,7 @@ export function addResearch(
       for (const t of terms) if (!have.terms.includes(t)) have.terms.push(t);
       if (score !== undefined) have.score = Math.max(have.score ?? 0, score);
       have.last = now;
+      touched.push(have);
       continue;
     }
     const hit: ResearchHit = {
@@ -116,10 +134,11 @@ export function addResearch(
     };
     hits.push(hit);
     byKey.set(k, hit);
+    touched.push(hit);
     added++;
   }
   write(workspace, hits);
-  return added;
+  return { added, touched };
 }
 
 export function updateResearch(workspace: string, id: string, fn: (h: ResearchHit) => void): ResearchHit {

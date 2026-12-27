@@ -503,7 +503,7 @@ stages:
   .editor {
     display: flex;
     flex-direction: column;
-    height: calc(100dvh - var(--header-h));
+    height: calc(100dvh - var(--top-h));
     padding: 8px 16px 0;
   }
   .bar {
@@ -531,7 +531,7 @@ stages:
   .diag-panel {
     position: absolute;
     right: 16px;
-    top: calc(var(--header-h) + 52px);
+    top: calc(var(--top-h) + 52px);
     z-index: 15;
     width: min(560px, calc(100vw - 32px));
     max-height: 50vh;
@@ -739,7 +739,7 @@ stages:
   }
   .editor.phone {
     height: auto;
-    min-height: calc(100dvh - var(--header-h));
+    min-height: calc(100dvh - var(--top-h));
   }
   .phone .yaml-wrap {
     height: 70vh;

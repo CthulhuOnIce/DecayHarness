@@ -107,8 +107,25 @@
 </div>
 
 <style>
+  .bundle-tab label.small {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 14rem;
+  }
+  .bundle-tab .folder code {
+    overflow-wrap: anywhere;
+  }
+  .bundle-tab select {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1;
+  }
   .bundle-tab {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
   .gap {

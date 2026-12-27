@@ -18,7 +18,7 @@ import { type Hydration, type Row, type VarLookup, type VarValue, applyHydration
 import { VAR_NAME, type VarsBlock, applyVars } from "../core/vars";
 import { applyFilters, cleanSubjectName, guessShape, houseNumbers, parseAddress, unique } from "../core/names";
 import { type CheckLine, type Flow, addressForms, checklist, few, ownNames, rangeSummary, researchFlow, searchNames, searchPhrases, whyFailed } from "./research-run";
-import { addResearch, readResearch, updateResearch, type ResearchHit } from "./research";
+import { addResearch, addResearchHits, readResearch, subjectHitKey, updateResearch, type ResearchHit } from "./research";
 import { BackgroundQueue } from "./background";
 import { addImages, allItemVars, atAddress, atPoint, autoHydration, itemSource, itemVars, photoSource, pickItems, sameAddress, withVocabulary } from "./hydrate";
 import type { FormattedItem } from "./sources";
@@ -50,7 +50,7 @@ import type { Ask, AskForm, AskResponse, Batch, BatchStyle, Finding, LogEntry, L
 import { loopBody, loopBriefStages, loopOf } from "../core/graph";
 import { STOPPED, TERMINAL } from "../core/types";
 import { findModel, suggestModels } from "../core/models";
-import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings, TokenUsage } from "../core/types";
+import type { ModelCatalog, PipelineStatus, RunMeta, RunOverrides, Settings, SubjectMark, TokenUsage } from "../core/types";
 import { groupItems } from "../core/grouping";
 import { DEFAULT_VOCABULARY, type Vocabulary, describeVocabulary, fromDecaynet } from "../core/vocabulary";
 import { hasErrors, loadPipeline, serialize, setIn } from "../core/yamlio";
@@ -334,6 +334,8 @@ export class Engine {
       this.sessionRun.set(s.session_id, { runId: s.run_id, stage: s.stage });
     }
     void this.pump();
+    // Runs from before subjects were kept: their research joins their subjects, in the background.
+    setTimeout(() => this.migrateSubjects(), 0);
   }
 
   async stop(): Promise<void> {
@@ -416,6 +418,7 @@ export class Engine {
       meta: Object.keys(meta).length ? meta : null,
     });
     this.bus.emit({ type: "run", run });
+    this.linkSubjects(run, pipeline);
     this.log(id, { kind: "issue", author: "human", body: `# ${run.title}\n\n${run.issue}`.trim() });
     if (input.deferred) {
       this.log(id, { kind: "system", body: "Queued. The article folder is created when the run starts." });
@@ -2218,7 +2221,7 @@ export class Engine {
           failedNote,
       );
       if (!items.length) continue;
-      addResearch(run.workspace, {
+      this.addRunResearch(run, {
         stage: { id: stageId, title },
         source: stage.source,
         sourceTitle: results.at(-1)?.title ?? stage.source,
@@ -2486,7 +2489,7 @@ export class Engine {
         if (terms.length && errors === terms.length) failedLookups++;
       }
       const items = [...merged.values()].map((m) => m.item);
-      if (items.length && !bg.gone?.()) addResearch(run.workspace, { stage: { id: stageId, title: label }, source, sourceTitle: sTitle, ...(who ? { subject: who } : {}), items: [...merged.values()], about: about(source) });
+      if (items.length && !bg.gone?.()) this.addRunResearch(run, { stage: { id: stageId, title: label }, source, sourceTitle: sTitle, ...(who ? { subject: who } : {}), items: [...merged.values()], about: about(source) });
       const failedAll = !!refused || (terms.length > 0 && errors === terms.length);
       if (failedAll && !/needs a place/i.test(refused)) problems.push(`${sTitle}: ${whyFailed(refused || error)}`);
       else if (errors) problems.push(`${sTitle}: ${errors} of ${terms.length} searches failed (${whyFailed(error)})`);
@@ -3745,10 +3748,130 @@ export class Engine {
     return this.mustRun(runId);
   }
 
+  // Subjects ----------------------------------------------------------------
+
+  /** Keep a run's subjects across runs (an article run's, a research run's; not a question's). */
+  linkSubjects(run: Run, p: Pipeline = this.pipelineOf(run)) {
+    const writes = Object.values(p.stages).some((s) => (s.type === "agent" ? s.role === "worker" : ["research", "lookup", "fill", "compose"].includes(s.type)));
+    if (!writes && !run.meta?.subjects?.length) return;
+    for (const s of subjectsOf(run)) {
+      const rec = this.store.ensureSubject({ name: s.name, kind: s.kind, address: s.address });
+      this.store.linkRunSubject(run.id, rec.id, subjectLabelOf(s));
+    }
+  }
+
+  /** The subject a run's result was found for. */
+  private subjectIdOf(run: Run, label: string | undefined): string | undefined {
+    const links = this.store.runSubjects(run.id);
+    if (!links.length) return undefined;
+    if (!label) return links.length === 1 ? links[0]!.subjectId : links.find((l) => l.label === subjectLabelOf(subjectsOf(run)[0]!))?.subjectId;
+    return links.find((l) => l.label.toLowerCase() === label.toLowerCase())?.subjectId;
+  }
+
+  /** Add to a run's research, and to its subject's (which outlives the run). */
+  private addRunResearch(run: Run, found: Parameters<typeof addResearch>[1]) {
+    const { touched } = addResearchHits(run.workspace, found);
+    const sid = this.subjectIdOf(run, found.subject);
+    if (sid && touched.length)
+      this.store.addSubjectHits(
+        sid,
+        touched.map((h) => ({ key: subjectHitKey(h.source, h.item), hit: { ...h, subject: undefined, runs: [run.id] } })),
+      );
+  }
+
+  /** Each result with what was marked about it for its subject; wrong matches count as dismissed. */
+  private withMarks(run: Run, hits: ResearchHit[]): ResearchHit[] {
+    const marks = new Map<string, Map<string, SubjectMark>>();
+    const of = (label: string | undefined) => {
+      const sid = this.subjectIdOf(run, label);
+      if (!sid) return undefined;
+      if (!marks.has(sid)) marks.set(sid, this.store.marks(sid));
+      return marks.get(sid);
+    };
+    return hits.map((h) => {
+      const m = of(h.subject)?.get(subjectHitKey(h.source, h.item));
+      return m ? { ...h, mark: m, ...(m === "wrong" ? { dismissed: true } : {}) } : h;
+    });
+  }
+
+  /** Mark a result for its subject: every run about the subject sees it. */
+  markResearch(runId: string, hitId: string, mark: SubjectMark | null): ResearchHit {
+    const run = this.mustRun(runId);
+    const hit = (run.workspace ? readResearch(run.workspace) : []).find((h) => h.id === hitId);
+    if (!hit) throw new Error(`no research result ${hitId}`);
+    const sid = this.subjectIdOf(run, hit.subject);
+    if (sid) {
+      this.store.setMark(sid, subjectHitKey(hit.source, hit.item), mark);
+      this.refreshSubjectRuns(sid);
+    }
+    // Without a subject (a question run), wrong is this run's dismissal.
+    const h = updateResearch(run.workspace, hitId, (x) => (x.dismissed = mark === "wrong"));
+    this.writeDigest(runId);
+    this.bus.emit({ type: "research", runId });
+    return this.withMarks(run, [h])[0]!;
+  }
+
+  /** Mark a subject's result from the subject's page. */
+  markSubjectHit(subjectId: string, key: string, mark: SubjectMark | null) {
+    if (!this.store.subject(subjectId)) throw new Error("subject not found");
+    this.store.setMark(subjectId, key, mark);
+    this.refreshSubjectRuns(subjectId);
+  }
+
+  /** Every run about a subject: its digest (RESEARCH.md) and Research tab again. */
+  private refreshSubjectRuns(subjectId: string) {
+    for (const id of this.store.subjectRuns(subjectId)) {
+      if (!this.store.getRun(id)) continue;
+      this.writeDigest(id);
+      this.bus.emit({ type: "research", runId: id });
+    }
+  }
+
+  /** A subject with everything known about it: its results (with marks), digest and runs. */
+  subjectDetail(id: string) {
+    const subject = this.store.subject(id);
+    if (!subject) throw new Error("subject not found");
+    const marks = this.store.marks(id);
+    const hits: (ResearchHit & { key: string })[] = this.store.subjectHits(id).map(({ key, hit }) => {
+      const m = marks.get(key);
+      return { ...(hit as ResearchHit), key, ...(m ? { mark: m, ...(m === "wrong" ? { dismissed: true } : {}) } : {}) };
+    });
+    const runs = this.store
+      .subjectRuns(id)
+      .map((r) => this.store.getRun(r))
+      .filter((r): r is Run => !!r)
+      .sort((a, b) => b.created - a.created);
+    return { subject, hits, digest: buildDigest(hits, [], {}), runs };
+  }
+
+  /** Copy the research of runs from before subjects were kept into their subjects (once per run). */
+  migrateSubjects() {
+    for (const run of this.store.listRuns(100_000)) {
+      if (run.meta?.subjectsKept || !run.workspace) continue;
+      try {
+        if (!this.store.runSubjects(run.id).length) this.linkSubjects(run);
+        const hits = readResearch(run.workspace);
+        const by = new Map<string, { key: string; hit: unknown }[]>();
+        for (const h of hits) {
+          const sid = this.subjectIdOf(run, h.subject);
+          if (!sid) continue;
+          if (!by.has(sid)) by.set(sid, []);
+          by.get(sid)!.push({ key: subjectHitKey(h.source, h.item), hit: { ...h, subject: undefined, runs: [run.id] } });
+          // A result dismissed in the run was a wrong match for its subject.
+          if (h.dismissed) this.store.setMark(sid, subjectHitKey(h.source, h.item), "wrong");
+        }
+        for (const [sid, list] of by) this.store.addSubjectHits(sid, list);
+        this.store.updateRun(run.id, { meta: { ...(run.meta ?? {}), subjectsKept: true } });
+      } catch (err) {
+        console.warn(`couldn't keep the research of ${run.title} with its subjects: ${(err as Error).message}`);
+      }
+    }
+  }
+
   /** What lookups found for a run (the Research tab); with `subject`, that subject's only. */
   research(runId: string, subject?: string): ResearchHit[] {
     const run = this.mustRun(runId);
-    const all = run.workspace ? readResearch(run.workspace) : [];
+    const all = this.withMarks(run, run.workspace ? readResearch(run.workspace) : []);
     if (subject === undefined) return all;
     const want = subject.toLowerCase();
     return all.filter((h) => (h.subject ?? "").toLowerCase() === want);
@@ -3765,7 +3888,7 @@ export class Engine {
     const many = subjects.length > 1;
     // In a run of several, each subject's own: the one named, or the first.
     const subject = many ? (subjects.find((x) => subjectLabelOf(x).toLowerCase() === (subjectName ?? "").toLowerCase()) ?? subjects[0]!) : subjects[0];
-    const all = run.workspace ? readResearch(run.workspace) : [];
+    const all = this.withMarks(run, run.workspace ? readResearch(run.workspace) : []);
     const hits = many ? all.filter((h) => (h.subject ?? "").toLowerCase() === subjectLabelOf(subject!).toLowerCase()) : all;
     // Editions only when the corpus was searched: "not listed" means looked and not found.
     const editions = run.meta?.consulted?.includes("corpus")
@@ -3817,12 +3940,8 @@ export class Engine {
     if (!run.workspace) throw new Error("the run has no article folder");
     const hit = readResearch(run.workspace).find((h) => h.id === hitId);
     if (!hit) throw new Error(`no research result ${hitId}`);
-    if (action === "dismiss" || action === "restore") {
-      const h = updateResearch(run.workspace, hitId, (x) => (x.dismissed = action === "dismiss"));
-      this.writeDigest(runId);
-      this.bus.emit({ type: "research", runId });
-      return { hit: h, changes: [] };
-    }
+    // Dismissing is saying it's a wrong match for the subject: every run about it hides it.
+    if (action === "dismiss" || action === "restore") return { hit: this.markResearch(runId, hitId, action === "dismiss" ? "wrong" : null), changes: [] };
     const subjects = subjectsOf(run);
     const si = Math.max(0, hit.subject ? subjects.findIndex((x) => subjectLabelOf(x).toLowerCase() === hit.subject!.toLowerCase()) : 0);
     const subject = subjects[si];
@@ -3850,6 +3969,9 @@ export class Engine {
       if (action !== "cite" && r.changes.length) x.used = unique([...(x.used ?? []), ...r.changes.filter((c) => !c.startsWith("source "))]);
     });
     if (r.changes.length) this.snapshotRevision(this.mustRun(runId), `From the Research tab: ${r.changes.join("; ")}`, "human", null);
+    // In the article now: used, for the subject (unless someone already marked it).
+    const sid = this.subjectIdOf(run, hit.subject);
+    if (sid && !this.store.marks(sid).has(subjectHitKey(hit.source, hit.item))) this.store.setMark(sid, subjectHitKey(hit.source, hit.item), "used");
     this.writeDigest(runId);
       this.bus.emit({ type: "research", runId });
     return { hit: done, changes: r.changes, ...(cite ? { cite } : {}) };

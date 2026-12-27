@@ -100,6 +100,22 @@ export interface Subject {
   id?: string;
 }
 
+/** A subject kept across runs: its research and what you marked in it stay with it. */
+export interface SubjectRecord {
+  id: string;
+  name: string;
+  kind?: string;
+  address?: string;
+  /** Other names it went by. */
+  names: string[];
+  notes?: string;
+  created: number;
+  updated: number;
+}
+
+/** What a person said about a research result, for one subject. relevant: read it first; wrong: a wrong match, hidden; used: in the article. */
+export type SubjectMark = "relevant" | "wrong" | "used";
+
 /** The latest check of a run's bundle, for lists. */
 export interface CheckSummary {
   ok: boolean;
@@ -112,6 +128,8 @@ export interface CheckSummary {
 }
 
 export interface RunMeta {
+  /** Its research was copied into its subjects (runs from before subjects were kept). */
+  subjectsKept?: boolean;
   overrides?: RunOverrides;
   /** Per stage: visits that no longer count toward max_visits (reset_on_exhausted, loop items). */
   visitBase?: Record<string, number>;
@@ -337,6 +355,8 @@ export interface RunDetail {
   asks: Ask[];
   revisions: RevisionSummary[];
   batch?: Batch | null;
+  /** The subjects it's about, kept across runs (Research › Subjects). */
+  subjects?: { id: string; label: string }[];
 }
 
 export type BatchStyle = "parallel" | "grouped" | "together";

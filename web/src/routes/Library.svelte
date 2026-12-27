@@ -9,7 +9,7 @@
   import { models } from "../lib/models.svelte";
   import { attempt, toasts } from "../lib/toast.svelte";
 
-  let { q: initialQ }: { q?: string } = $props();
+  let { q: initialQ, initialTab }: { q?: string; initialTab?: string } = $props();
   let q = $state(untrack(() => initialQ ?? ""));
   let kind = $state("");
   let hits = $state<LibraryHit[] | null>(null);
@@ -29,7 +29,8 @@
   let entries = $state<CacheEntry[]>([]);
   let ttlSite = $state<number | null>(6);
   let ttlWeb = $state<number | null>(720);
-  let tab = $state<"library" | "files" | "maps" | "preload" | "cache">("library");
+  type LibTab = "library" | "files" | "maps" | "preload" | "cache";
+  let tab = $state<LibTab>((["library", "files", "maps", "preload", "cache"] as const).find((t) => t === initialTab) ?? "library");
 
   async function search() {
     try {
@@ -269,6 +270,16 @@
 </div>
 
 <style>
+  .title,
+  .snip {
+    overflow-wrap: anywhere;
+  }
+  .item .main {
+    min-width: 0;
+  }
+  .item .main > div {
+    overflow-wrap: anywhere;
+  }
   .head {
     gap: 8px;
     align-items: baseline;
@@ -309,6 +320,7 @@
     gap: 10px;
     align-items: flex-start;
     width: 100%;
+    min-width: 0;
     text-align: left;
     padding: 10px 14px;
     background: none;

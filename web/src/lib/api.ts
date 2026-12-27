@@ -15,6 +15,8 @@ import type {
   RunListItem,
   Settings,
   Subject,
+  SubjectMark,
+  SubjectRecord,
 } from "$core/types";
 import type { Vocabulary } from "$core/vocabulary";
 import type { Place } from "$core/place";
@@ -81,6 +83,22 @@ export interface ResearchHit {
   dismissed?: boolean;
   cited?: string;
   used?: string[];
+  /** What was marked about it for its subject (in every run about the subject). */
+  mark?: SubjectMark;
+  /** On a subject's page: its key there, and the runs that found it. */
+  key?: string;
+  runs?: string[];
+}
+export interface SubjectSummary extends SubjectRecord {
+  hits: number;
+  runs: number;
+  marked: number;
+}
+export interface SubjectDetail {
+  subject: SubjectRecord;
+  hits: ResearchHit[];
+  digest: ResearchDigest;
+  runs: RunListItem[];
 }
 export interface CorpusLink {
   path: string;
@@ -376,6 +394,14 @@ export const api = {
     if (!r.ok) throw new Error(`couldn't read RESEARCH.md (${r.status})`);
     return r.text();
   },
+  /** Mark a result for its subject: relevant (read first), wrong (a wrong match: hidden in every run about it), used, or null. */
+  markResearch: (id: string, hit: string, mark: SubjectMark | null) => call<ResearchHit>(`/runs/${id}/research/${encodeURIComponent(hit)}/mark`, { method: "POST", json: { mark } }),
+  subjects: (q = "") => call<SubjectSummary[]>(`/subjects${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  subject: (id: string) => call<SubjectDetail>(`/subjects/${encodeURIComponent(id)}`),
+  updateSubject: (id: string, patch: { name?: string; kind?: string | null; address?: string | null; names?: string[]; notes?: string | null }) =>
+    call<SubjectRecord>(`/subjects/${encodeURIComponent(id)}`, { method: "PATCH", json: patch }),
+  markSubjectHit: (id: string, key: string, mark: SubjectMark | null) => call(`/subjects/${encodeURIComponent(id)}/marks`, { method: "POST", json: { key, mark } }),
+  subjectRun: (id: string, b: { pipelineId: string; model?: string; variant?: string; brief?: string }) => call<Run>(`/subjects/${encodeURIComponent(id)}/runs`, { method: "POST", json: b }),
   researchAction: (id: string, hit: string, b: { action: "cite" | "name" | "address" | "fact" | "dismiss" | "restore"; value?: string; key?: string; from?: string; until?: string }) =>
     call<{ hit: ResearchHit; changes: string[]; cite?: string }>(`/runs/${id}/research/${encodeURIComponent(hit)}`, { method: "POST", json: b }),
   vars: (id: string) => call<{ vars: RunVars }>(`/runs/${id}/vars`),

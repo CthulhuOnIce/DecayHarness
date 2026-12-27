@@ -1,6 +1,6 @@
 /** SQLite persistence for runs and everything that happens in them. */
 import { Database } from "bun:sqlite";
-import type { Activity, AgentSession, Ask, Batch, LogEntry, Revision, RevisionSummary, Run, RunDetail, RunStatus, TokenUsage, Visit } from "../core/types";
+import type { Activity, AgentSession, Ask, Batch, LogEntry, Revision, RevisionSummary, Run, RunDetail, RunStatus, SubjectMark, SubjectRecord, TokenUsage, Visit } from "../core/types";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -63,6 +63,39 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_run ON sessions(run_id);
+CREATE TABLE IF NOT EXISTS subjects (
+  id TEXT PRIMARY KEY,
+  norm TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  kind TEXT,
+  address TEXT,
+  names TEXT,
+  notes TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_subjects (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  PRIMARY KEY (run_id, subject_id)
+);
+CREATE INDEX IF NOT EXISTS run_subjects_subject ON run_subjects(subject_id);
+CREATE TABLE IF NOT EXISTS subject_hits (
+  subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  hit TEXT NOT NULL,
+  first INTEGER NOT NULL,
+  last INTEGER NOT NULL,
+  PRIMARY KEY (subject_id, key)
+);
+CREATE TABLE IF NOT EXISTS subject_marks (
+  subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  mark TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (subject_id, key)
+);
 CREATE TABLE IF NOT EXISTS seen_bundles (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   stage TEXT NOT NULL,
@@ -244,6 +277,35 @@ const toSession = (r: Row): AgentSession => ({
   created: r.created,
   updated: r.updated,
 });
+const toSubject = (r: Row): SubjectRecord => ({
+  id: r.id,
+  name: r.name,
+  ...(r.kind ? { kind: r.kind } : {}),
+  ...(r.address ? { address: r.address } : {}),
+  names: r.names ? JSON.parse(r.names) : [],
+  ...(r.notes ? { notes: r.notes } : {}),
+  created: r.created,
+  updated: r.updated,
+});
+
+/** What makes two subjects the same: the name, and the street address without the town. */
+export function subjectNorm(s: { name: string; address?: string }): string {
+  const n = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return `${n(s.name)}|${n((s.address ?? "").split(",")[0] ?? "")}`;
+}
+
+/** The same result found again: its stages, terms and best scores together. */
+function mergeHit(a: Record<string, any>, b: Record<string, any>): Record<string, any> {
+  const out = { ...a, ...b };
+  out.terms = [...new Set([...(a.terms ?? []), ...(b.terms ?? [])])];
+  out.stages = [...(a.stages ?? []), ...(b.stages ?? []).filter((s: { id: string }) => !(a.stages ?? []).some((x: { id: string }) => x.id === s.id))];
+  out.runs = [...new Set([...(a.runs ?? []), ...(b.runs ?? [])])];
+  for (const k of ["relevance", "score"]) if (a[k] !== undefined || b[k] !== undefined) out[k] = Math.max(a[k] ?? -1, b[k] ?? -1);
+  if (a.cited && !b.cited) out.cited = a.cited;
+  if (a.used || b.used) out.used = [...new Set([...(a.used ?? []), ...(b.used ?? [])])];
+  return out;
+}
+
 const toActivity = (r: Row): Activity => ({
   id: r.id,
   runId: r.run_id,
@@ -495,6 +557,112 @@ export class Store {
   getSession(sessionId: string): AgentSession | undefined {
     const r = this.db.query("SELECT * FROM sessions WHERE session_id = ?").get(sessionId) as Row | null;
     return r ? toSession(r) : undefined;
+  }
+
+  // subjects -----------------------------------------------------------
+  /** The subject with this name and address, made if it's new. */
+  ensureSubject(s: { name: string; kind?: string; address?: string }): SubjectRecord {
+    const norm = subjectNorm(s);
+    const have = this.db.query("SELECT * FROM subjects WHERE norm = ?").get(norm) as Row | null;
+    if (have) {
+      // A kind or address learned later fills in what wasn't known.
+      if ((!have.kind && s.kind) || (!have.address && s.address)) {
+        this.db.query("UPDATE subjects SET kind = COALESCE(kind, ?), address = COALESCE(address, ?), updated = ? WHERE id = ?").run(s.kind ?? null, s.address ?? null, Date.now(), have.id);
+        return this.subject(have.id)!;
+      }
+      return toSubject(have);
+    }
+    const now = Date.now();
+    const id = `sub_${Bun.hash(norm).toString(36)}`;
+    this.db
+      .query("INSERT INTO subjects (id, norm, name, kind, address, names, notes, created, updated) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) ON CONFLICT(id) DO NOTHING")
+      .run(id, norm, s.name.trim(), s.kind ?? null, s.address?.trim() || null, now, now);
+    return this.subject(id)!;
+  }
+
+  subject(id: string): SubjectRecord | undefined {
+    const r = this.db.query("SELECT * FROM subjects WHERE id = ?").get(id) as Row | null;
+    return r ? toSubject(r) : undefined;
+  }
+
+  /** Subjects, newest activity first, with how much is known about each. */
+  listSubjects(q = ""): (SubjectRecord & { hits: number; runs: number; marked: number })[] {
+    const like = `%${q.trim().toLowerCase()}%`;
+    return (
+      this.db
+        .query(
+          `SELECT s.*, (SELECT COUNT(*) FROM subject_hits h WHERE h.subject_id = s.id) AS hit_count,
+             (SELECT COUNT(*) FROM run_subjects r WHERE r.subject_id = s.id) AS run_count,
+             (SELECT COUNT(*) FROM subject_marks m WHERE m.subject_id = s.id) AS mark_count
+           FROM subjects s WHERE ? = '%%' OR lower(s.name) LIKE ? OR lower(COALESCE(s.address, '')) LIKE ? OR lower(COALESCE(s.names, '')) LIKE ?
+           ORDER BY s.updated DESC LIMIT 1000`,
+        )
+        .all(like, like, like, like) as Row[]
+    ).map((r) => ({ ...toSubject(r), hits: r.hit_count, runs: r.run_count, marked: r.mark_count }));
+  }
+
+  updateSubject(id: string, patch: { name?: string; kind?: string | null; address?: string | null; names?: string[]; notes?: string | null }): SubjectRecord {
+    const s = this.subject(id);
+    if (!s) throw new Error("subject not found");
+    const next = { ...s, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as SubjectRecord;
+    this.db
+      .query("UPDATE subjects SET name = ?, kind = ?, address = ?, names = ?, notes = ?, updated = ? WHERE id = ?")
+      .run(next.name, next.kind ?? null, next.address ?? null, next.names?.length ? JSON.stringify(next.names) : null, next.notes ?? null, Date.now(), id);
+    return this.subject(id)!;
+  }
+
+  deleteSubject(id: string) {
+    this.db.query("DELETE FROM subjects WHERE id = ?").run(id);
+  }
+
+  linkRunSubject(runId: string, subjectId: string, label: string) {
+    this.db.query("INSERT INTO run_subjects (run_id, subject_id, label) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET label = excluded.label").run(runId, subjectId, label);
+  }
+
+  /** A run's subjects by label (the name the run's research is filed under). */
+  runSubjects(runId: string): { subjectId: string; label: string }[] {
+    return (this.db.query("SELECT subject_id, label FROM run_subjects WHERE run_id = ?").all(runId) as Row[]).map((r) => ({ subjectId: r.subject_id, label: r.label }));
+  }
+
+  subjectRuns(subjectId: string): string[] {
+    return (this.db.query("SELECT run_id FROM run_subjects WHERE subject_id = ?").all(subjectId) as Row[]).map((r) => r.run_id);
+  }
+
+  /** Keep results for a subject (merging with what's there by key). */
+  addSubjectHits(subjectId: string, hits: { key: string; hit: unknown }[]) {
+    if (!hits.length) return;
+    const now = Date.now();
+    const get = this.db.query("SELECT hit FROM subject_hits WHERE subject_id = ? AND key = ?");
+    const put = this.db.query(
+      "INSERT INTO subject_hits (subject_id, key, hit, first, last) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subject_id, key) DO UPDATE SET hit = excluded.hit, last = excluded.last",
+    );
+    this.db.transaction(() => {
+      for (const h of hits) {
+        const old = get.get(subjectId, h.key) as { hit: string } | null;
+        const merged = old ? mergeHit(JSON.parse(old.hit), h.hit as Record<string, any>) : h.hit;
+        put.run(subjectId, h.key, JSON.stringify(merged), now, now);
+      }
+      this.db.query("UPDATE subjects SET updated = ? WHERE id = ?").run(now, subjectId);
+    })();
+  }
+
+  subjectHits(subjectId: string): { key: string; hit: any; first: number; last: number }[] {
+    return (this.db.query("SELECT key, hit, first, last FROM subject_hits WHERE subject_id = ? ORDER BY first").all(subjectId) as Row[]).map((r) => ({
+      key: r.key,
+      hit: JSON.parse(r.hit),
+      first: r.first,
+      last: r.last,
+    }));
+  }
+
+  marks(subjectId: string): Map<string, SubjectMark> {
+    return new Map((this.db.query("SELECT key, mark FROM subject_marks WHERE subject_id = ?").all(subjectId) as Row[]).map((r) => [r.key, r.mark as SubjectMark]));
+  }
+
+  setMark(subjectId: string, key: string, mark: SubjectMark | null) {
+    if (mark) this.db.query("INSERT INTO subject_marks (subject_id, key, mark, at) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET mark = excluded.mark, at = excluded.at").run(subjectId, key, mark, Date.now());
+    else this.db.query("DELETE FROM subject_marks WHERE subject_id = ? AND key = ?").run(subjectId, key);
+    this.db.query("UPDATE subjects SET updated = ? WHERE id = ?").run(Date.now(), subjectId);
   }
 
   /** The bundle as a stage last saw it (at the end of its last turn). */
