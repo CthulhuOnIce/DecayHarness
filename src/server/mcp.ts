@@ -185,8 +185,7 @@ export const TOOLS = [
     description:
       `Look the subject up in one of DecayHarness's sources: dated aerial photos of the footprint, Street View dates, photographs, newspapers, Wikipedia and Wikidata, historic surveys and parcel records. ` +
       `Faster and more reliable than searching the web for these: each source is queried through its own API and cached, results come back with dates, links and licences, and citable ones are saved to the library. ` +
-      `Leave out q/lat/lon to use the subject's name and place. Results also go into DOSSIER.md. Any agent, any time. (${TOOL_NAMES.lookup})\n\nSources:\n` +
-      SOURCE_CATALOG.map((s) => `- ${s.id}: ${s.title}${s.coverage ? ` (${s.coverage})` : ""}${s.key ? ` (needs a ${s.key} key)` : ""}`).join("\n"),
+      `Leave out q/lat/lon to use the subject's name and place. You get a short entry per result; the full text goes into DOSSIER.md. source "list" describes every source. Any agent, any time. (${TOOL_NAMES.lookup})`,
     inputSchema: {
       type: "object",
       properties: {

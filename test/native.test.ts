@@ -195,6 +195,9 @@ describe("the Claude API", () => {
       expect(b.tools.find((t: { name: string }) => t.name === "decay_edit").eager_input_streaming).toBe(true);
       // A base URL other than Anthropic's own: no server-side fallback (its beta needs the first-party API).
       expect(b.fallbacks).toBeUndefined();
+      // The first message's stable part is its own cached block.
+      expect(b.messages[0].content[0].cache_control).toEqual({ type: "ephemeral" });
+      expect(b.messages[0].content[1].text).toStartWith("# This article: Palace Theater");
 
       // Each request repeats the one before it exactly, then adds to it.
       const writer = fake.bodies.filter((x) => x.path.endsWith("/messages") && (x.body.tools as { name: string }[]).some((t) => t.name === "decay_submit"));

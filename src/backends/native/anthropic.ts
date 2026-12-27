@@ -7,6 +7,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { ModelOption, ProviderConfig } from "../../core/types";
+import { CACHE_BREAK } from "../../engine/prompts";
 import type { Provider, Step, StepOptions, StepUsage, ToolCall, ToolResult } from "./types";
 
 /** USD per million tokens (input, output); cached reads are a tenth of input, cache writes 1.25×. */
@@ -42,7 +43,16 @@ export class AnthropicProvider implements Provider {
   }
 
   userTurn(pending: ToolResult[], text: string): unknown[] {
-    return [{ role: "user", content: [...pending.map(block), { type: "text", text }] }];
+    // A first message's stable part (the same for every article) is cached on its own, so a batch pays for it once.
+    const at = text.indexOf(CACHE_BREAK);
+    const texts =
+      at > 0
+        ? [
+            { type: "text", text: text.slice(0, at), cache_control: { type: "ephemeral" } },
+            { type: "text", text: text.slice(at + CACHE_BREAK.length) },
+          ]
+        : [{ type: "text", text }];
+    return [{ role: "user", content: [...pending.map(block), ...texts] }];
   }
 
   toolResults(results: ToolResult[]): unknown[] {

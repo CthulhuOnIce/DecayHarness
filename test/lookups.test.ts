@@ -227,7 +227,7 @@ stages:
     // An agent's own lookup: the subject's name filled in, added to the dossier.
     const out = await engine.handleTool(run.id, "decay_lookup", { source: "wikidata" });
     expect(out).toContain("official closure: 1972");
-    expect(out).toContain("Also added to DOSSIER.md");
+    expect(out).toContain("is in DOSSIER.md");
     expect(readFileSync(join(done.workspace, "DOSSIER.md"), "utf8")).toContain('## Wikidata: items matching "Palace Theater"');
     expect(await engine.handleTool(run.id, "decay_lookup", {})).toContain("The sources `decay_lookup` can query");
 

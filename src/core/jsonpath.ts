@@ -161,3 +161,37 @@ function labelOf(o: Record<string, unknown>): string {
   for (const k of ["name", "key", "title", "status", "predicate", "raw", "url"]) if (typeof o[k] === "string" && o[k]) return String(o[k]).slice(0, 80);
   return "";
 }
+
+/** What changed between two JSON documents, one line per changed path (values clipped). */
+export function diffJson(a: unknown, b: unknown, clip = 400): string[] {
+  const out: string[] = [];
+  const show = (v: unknown) => {
+    const t = typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v);
+    return t.length > clip ? `${t.slice(0, clip)}… (${t.length} characters)` : t;
+  };
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  const walk = (x: unknown, y: unknown, path: string) => {
+    if (same(x, y)) return;
+    const at = path || "(the whole bundle)";
+    if (Array.isArray(x) && Array.isArray(y)) {
+      const n = Math.min(x.length, y.length);
+      for (let i = 0; i < n; i++) walk(x[i], y[i], `${path}[${i}]`);
+      for (let i = n; i < y.length; i++) out.push(`+ ${path}[${i}]: ${show(y[i])}`);
+      for (let i = n; i < x.length; i++) out.push(`- ${path}[${i}] (removed; it was ${show(x[i])})`);
+      return;
+    }
+    const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+    if (obj(x) && obj(y)) {
+      for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+        const p = path ? `${path}.${k}` : k;
+        if (!(k in y)) out.push(`- ${p} (removed; it was ${show(x[k])})`);
+        else if (!(k in x)) out.push(`+ ${p}: ${show(y[k])}`);
+        else walk(x[k], y[k], p);
+      }
+      return;
+    }
+    out.push(`~ ${at}: ${show(y)} (was ${show(x)})`);
+  };
+  walk(a, b, "");
+  return out;
+}

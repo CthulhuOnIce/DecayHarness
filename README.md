@@ -132,6 +132,13 @@ sent shortened. The Agents tab shows each step's requests, input (and how much
 came from the cache), output and cost; a batch adds them up. With
 `--backend opencode` everything runs on OpenCode, as before.
 
+**What agents are sent**, on either backend:
+- **The stable part first.** A stage's first message starts with what's the same for every article (its role, how to finish, the bundle format, the guides), so a provider that caches prompts pays for it once per batch.
+- **Then this article.** The subject, its kind's guide, `PLACE.md` and what the no-AI research already found (`RESEARCH.md`), so agents start from it instead of searching again.
+- **Bundles by role.** Planners and researchers see an outline of a long bundle and read the parts they need.
+- **Changes on later turns.** A writer sent back, or a fresh fact-checker coming back to the article, gets what changed since it last saw it (and the last review's findings) instead of the whole bundle.
+- **Short lookup results.** `decay_lookup` and lookup stages give agents one short entry per result; the full text goes into `DOSSIER.md` and the Research tab.
+
 To try everything without spending tokens, use the mock backend (its writer
 writes a plausible cited bundle, its reviewers fail once), optionally with the
 bundled fake site:

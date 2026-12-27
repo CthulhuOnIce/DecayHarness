@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_run ON sessions(run_id);
+CREATE TABLE IF NOT EXISTS seen_bundles (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,
+  bundle TEXT NOT NULL,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (run_id, stage)
+);
 CREATE TABLE IF NOT EXISTS activity (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -488,6 +495,18 @@ export class Store {
   getSession(sessionId: string): AgentSession | undefined {
     const r = this.db.query("SELECT * FROM sessions WHERE session_id = ?").get(sessionId) as Row | null;
     return r ? toSession(r) : undefined;
+  }
+
+  /** The bundle as a stage last saw it (at the end of its last turn). */
+  seenBundle(runId: string, stage: string): string | undefined {
+    const r = this.db.query("SELECT bundle FROM seen_bundles WHERE run_id = ? AND stage = ?").get(runId, stage) as { bundle: string } | null;
+    return r?.bundle;
+  }
+
+  setSeenBundle(runId: string, stage: string, bundle: string) {
+    this.db
+      .query("INSERT INTO seen_bundles (run_id, stage, bundle, updated) VALUES (?, ?, ?, ?) ON CONFLICT(run_id, stage) DO UPDATE SET bundle = excluded.bundle, updated = excluded.updated")
+      .run(runId, stage, bundle, Date.now());
   }
 
   /** The usage of every agent session in these runs, added up. */

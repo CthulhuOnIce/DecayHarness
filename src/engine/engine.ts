@@ -72,7 +72,8 @@ import { bodyToText } from "./text";
 import { Bus } from "./bus";
 import { runCommand } from "./command";
 import type { PipelineRepo } from "./pipelines";
-import { TOOL_NAMES, answersPrompt, briefable, briefingPrompt, composePrompt, finishTool, formatEntry, formatFindings, nudge, stepBriefable } from "./prompts";
+import { type PromptInput, TOOL_NAMES, answersPrompt, briefable, briefingPrompt, composePrompt, finishTool, formatEntry, formatFindings, nudge, stepBriefable } from "./prompts";
+import { diffJson } from "../core/jsonpath";
 import type { Store } from "./store";
 
 export interface EngineOptions {
@@ -216,6 +217,23 @@ interface LiveRun {
   /** The cost cap stopped this run. */
   costHalted?: boolean;
   loop: Promise<void>;
+}
+
+/** A lookup's results for an agent: one short entry each (the full text goes to DOSSIER.md). */
+function compactLookup(res: LookupOutcome): string {
+  const head = `**${res.title}**: ${res.query}`;
+  // Failures and refusals are short, and say what to do: as they are.
+  if (res.error || res.refused) return res.markdown;
+  if (!res.items.length) return `${head}: nothing found.${res.notes.length ? ` ${res.notes.join(" ")}` : ""}`;
+  const one = (t: string, n: number) => {
+    const x = t.replace(/\s+/g, " ").trim();
+    return x.length > n ? `${x.slice(0, n - 1)}…` : x;
+  };
+  const lines = res.items.map((it, i) => {
+    const meta = [it.date, it.distance !== undefined ? `${it.distance} m` : null, it.kind].filter(Boolean).join(", ");
+    return `${i + 1}. ${it.title}${meta ? ` (${meta})` : ""}${it.url ? ` ${it.url}` : ""}${it.libraryId ? ` [library ${it.libraryId}]` : ""}${it.text ? `\n   ${one(it.text, 240)}` : ""}`;
+  });
+  return `${head}\n${lines.join("\n")}${res.notes.length ? `\n${res.notes.join(" ")}` : ""}`;
 }
 
 export class Engine {
@@ -1336,6 +1354,7 @@ export class Engine {
     const files = stage.include.includes("bundle") ? readArticle(run.workspace) : null;
     const plan = this.store.latestLog(run.id, "plan");
     const history = stage.role === "planner" ? this.store.visits(run.id) : undefined;
+    const changes = files?.exists ? this.changesFor(run, p, stageId, stage, firstTurn, files.bundle) : undefined;
     let text = composePrompt({
       pipeline: p,
       run,
@@ -1349,6 +1368,8 @@ export class Engine {
       place: firstTurn ? this.placeText(run) : undefined,
       sourcePack: firstTurn ? this.sourcePack(run) : undefined,
       kinds: firstTurn ? this.kindGuide(run, files?.bundle) : undefined,
+      research: firstTurn ? this.researchBrief(run) : undefined,
+      changes,
       format: firstTurn ? this.formatCard() : undefined,
       site: this.settings.get().decaynetUrl,
       plan,
@@ -1403,6 +1424,9 @@ export class Engine {
     }
 
     const sig = l.signal!;
+    // What this stage has seen: its next turn (or the next review) gets the changes since.
+    const now = readArticle(run.workspace);
+    if (now.exists) this.store.setSeenBundle(run.id, stageId, now.bundle);
     if (sig.answer !== undefined && !sig.forcedBy) {
       const sources = sig.sources?.length ? `\n\n**Sources**\n\n${sig.sources.map((x) => `- ${x}`).join("\n")}` : "";
       this.log(run.id, {
@@ -2127,10 +2151,10 @@ export class Engine {
     const out: string[] = [];
     for (const res of results) {
       if (run && res.items.length) this.lookups.dossier(run, `${res.title}: ${res.query}`, res.markdown);
-      out.push(res.markdown);
+      out.push(compactLookup(res));
     }
     const saved = run?.workspace && results.some((r) => r.items.length);
-    return out.join("\n\n---\n\n") + (saved ? `\n\n(Also added to ${DOSSIER_FILE}.)` : "");
+    return out.join("\n\n") + (saved ? `\n\n(Each result in full, with its whole text, is in ${DOSSIER_FILE}: read it with ${TOOL_NAMES.read}; library sources with ${TOOL_NAMES.source}.)` : "");
   }
 
   /**
@@ -2174,7 +2198,8 @@ export class Engine {
         results.push(res);
         if (res.error) subjectFailed++;
         this.emitActivity(run.id, stageId, null, "output", null, `${res.markdown}\n\n(${(res.ms / 1000).toFixed(1)} s)`);
-        sections.push((who ? `### ${who}${term ? ` · ${term}` : ""}\n\n` : term ? `### ${term}\n\n` : "") + res.markdown);
+        // Agents read the conversation: a short entry per result (the full text is in DOSSIER.md and the Research tab).
+        sections.push((who ? `### ${who}${term ? ` · ${term}` : ""}\n\n` : term ? `### ${term}\n\n` : "") + compactLookup(res));
         for (const it of res.items) {
           const k = (it.url ?? `${it.title}|${(it.text ?? "").slice(0, 80)}`).toLowerCase();
           const have = merged.get(k);
@@ -3559,6 +3584,42 @@ export class Engine {
   }
 
   /** Guidance for the kinds of page this article is about (guides/kinds.md, by section). */
+  /**
+   * What changed in the bundle since this stage last saw it, instead of the
+   * whole bundle: on its later turns, and for a fresh reviewer coming back to
+   * it. Undefined (send it whole) when it's new to the stage or most of it changed.
+   */
+  private changesFor(run: Run, p: Pipeline, stageId: string, stage: AgentStage, firstTurn: boolean, bundle: string): PromptInput["changes"] {
+    const seen = this.store.seenBundle(run.id, stageId);
+    if (seen === undefined) return undefined;
+    const fresh = firstTurn && stage.role === "reviewer" && stageContext(p, stage) === "fresh";
+    if (firstTurn && !fresh) return undefined;
+    let lines: string[];
+    try {
+      lines = diffJson(JSON.parse(seen), JSON.parse(bundle));
+    } catch {
+      return undefined;
+    }
+    const text = lines.join("\n");
+    // Mostly rewritten: the whole bundle is clearer than a long list of changes.
+    if (text.length > Math.max(4_000, bundle.length * 0.6)) return undefined;
+    if (!fresh) return { text, since: "turn" };
+    const last = [...this.store.log(run.id)].reverse().find((e) => e.kind === "verdict" && e.stage === stageId);
+    return { text, since: "review", findings: (last?.data?.findings as Finding[] | undefined) ?? [] };
+  }
+
+  /** RESEARCH.md, for an agent's first turn: what the no-AI research found. */
+  private researchBrief(run: Run): string | undefined {
+    if (!run.workspace) return undefined;
+    try {
+      const t = readFileSync(join(run.workspace, "RESEARCH.md"), "utf8").trim();
+      if (!t) return undefined;
+      return t.length > 8_000 ? `${t.slice(0, 8_000)}\n\n[… the rest of RESEARCH.md (${t.length.toLocaleString("en-US")} characters): read it with ${TOOL_NAMES.read}.]` : t;
+    } catch {
+      return undefined;
+    }
+  }
+
   kindGuide(run: Run, bundleText?: string): string | undefined {
     let text: string;
     try {

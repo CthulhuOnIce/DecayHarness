@@ -4,6 +4,7 @@ import type { AgentStage, LoopStage, Pipeline, Stage } from "../core/schema";
 import { expandVars, stageOutcomes, stagePermissions } from "../core/schema";
 import type { Finding, LogEntry, LoopItem, Run, Visit } from "../core/types";
 import { BUNDLE_FILE, DOSSIER_FILE, FORMAT_FILE, IMAGES_FILE, VOCAB_FILE, truncateMiddle } from "./article";
+import { outline } from "../core/jsonpath";
 import { SOURCE_CATALOG, sourceInfo } from "../core/lookups";
 
 export const TOOL_NAMES = {
@@ -70,7 +71,21 @@ export interface PromptInput {
   history?: Visit[];
   /** The loop this stage runs inside, with the item being worked on. */
   loop?: { id: string; title: string; prompt?: string; mode: LoopStage["item_briefs"]; items: LoopItem[]; current: LoopItem };
+  /** What changed in the bundle since this stage last saw it (instead of the whole bundle). */
+  changes?: { text: string; since: "turn" | "review"; findings?: Finding[] };
+  /** What the no-AI research found (RESEARCH.md), to start from (first turn). */
+  research?: string;
 }
+
+/**
+ * Between the part of a first message that's the same for every run of a stage
+ * (its role, how to finish, the format, the guides) and the part about this run.
+ * Providers that cache prompts cache up to here, so a batch pays for it once.
+ */
+export const CACHE_BREAK = "\n\n<!-- The part above is the same for every article; what follows is about this one. -->\n\n";
+
+/** Bundles longer than this reach planners and researchers as an outline. */
+const OUTLINE_OVER = 6_000;
 
 /**
  * Stages a planner may write per-step instructions for: the briefed stages of
@@ -150,32 +165,41 @@ export function composePrompt(i: PromptInput): string {
   const name = i.stage.title ?? i.stageId;
 
   if (i.firstTurn) {
+    // The same for every run of this stage (cached by providers that cache prompts) ...
     parts.push(
       `# DecayHarness · ${i.pipeline.name} · ${name}`,
-      `You are the **${name}** stage (${i.stage.role}) of a multi-agent pipeline that writes one wiki article: a page for **Decaynet**, a time-machine map and regional history wiki. ${ROLE_JOB[i.stage.role]} ` +
+      `You are the **${name}** stage (${i.stage.role}) of a pipeline that writes one wiki article: a page for **Decaynet**, a time-machine map and regional history wiki. ${ROLE_JOB[i.stage.role]} ` +
         "The work is tracked as a conversation: every submission, revision, check, verdict and comment is posted there, and other agents will scrutinise what you post.",
       [
         "## The article folder",
-        `Everything is in \`${i.run.workspace}\` (your working directory):`,
         `- \`${BUNDLE_FILE}\`: the article, as a Decaynet page bundle (JSON). This is the deliverable: Decaynet imports it as it is.`,
         `- \`${IMAGES_FILE}\`: the article's images, as remote URLs with source, date and description.`,
         `- \`${FORMAT_FILE}\`: how a bundle is written. \`${VOCAB_FILE}\`: the site's ids for kinds, conditions, link types and facts.`,
-        `- \`${DOSSIER_FILE}\` (when there is one): what lookups found for this article: aerial photos by year, records, newspapers, photographs. Candidates, to check and cite.`,
-        "There is no code here and nothing to build: the work is research and writing.",
+        `- \`${DOSSIER_FILE}\` (when there is one): what lookups found for this article. \`RESEARCH.md\` (when there is one): what the no-AI research found, by subject. Candidates, to check and cite.`,
+        `Read any of them with \`${TOOL_NAMES.read}\`. There is no code here and nothing to build: the work is research and writing.`,
       ].join("\n"),
+      protocol(i.stage, briefable(i.pipeline, i.stageId), i.pipeline, i.stageId, i.site),
+    );
+    if (i.format && (i.stage.role === "worker" || i.stage.role === "reviewer")) parts.push(`## Reference: the bundle format\n\n${i.format.replace(/^# .*\n+/, "").trim()}`);
+    for (const g of i.guides ?? []) parts.push(`## Guide: ${g.title}\n\n${truncateMiddle(g.text.trim(), MAX_GUIDE)}`);
+    if (i.stage.role === "planner") parts.push(describePipeline(i.pipeline, i.stageId));
+    // ... then this article.
+    parts.push(
+      `${CACHE_BREAK.trim()}\n\n# This article: ${i.run.title}\n\nThe article folder is \`${i.run.workspace}\` (your working directory).`,
       `## Your instructions\n\n${expandVars(i.stage.prompt, vars).trim()}`,
     );
     if (i.stage.include.includes("brief")) parts.push(`## The subject\n\n**${i.run.title}**\n\n${i.run.issue.trim() || "_(No brief beyond the title.)_"}`);
-    for (const g of i.guides ?? []) parts.push(`## Guide: ${g.title}\n\n${truncateMiddle(g.text.trim(), MAX_GUIDE)}`);
     if (i.kinds && i.stage.role !== "researcher") parts.push(`## Writing this kind of page\n\n${i.kinds.trim()}`);
     if (i.place) parts.push(`## Where the subject is (PLACE.md)\n\n${i.place.replace(/^# .*\n+/, "").trim()}`);
+    if (i.research)
+      parts.push(
+        `## What the research already found (RESEARCH.md)\n\nDecayHarness searched the directories, newspapers, archives, maps and aerials for the subject before you started. Start from this; don't search again for what's here. ` +
+          `Results someone marked as a wrong match are left out.\n\n${i.research.trim()}`,
+      );
     if (i.sourcePack)
       parts.push(
         `## Sources handed to this article\n\nThese are in the library already (with their saved text where shown): start from them. Read one with \`${TOOL_NAMES.source}\` (its id).\n\n${i.sourcePack}`,
       );
-    if (i.format && (i.stage.role === "worker" || i.stage.role === "reviewer")) parts.push(`## Reference: the bundle format\n\n${i.format.replace(/^# .*\n+/, "").trim()}`);
-    if (i.stage.role === "planner") parts.push(describePipeline(i.pipeline, i.stageId));
-    parts.push(protocol(i.stage, briefable(i.pipeline, i.stageId), i.pipeline, i.stageId, i.site));
   } else {
     parts.push(`# Round ${i.visit} · ${name}`, "The pipeline has come back to you. Here is what happened since your last turn.");
   }
@@ -203,8 +227,19 @@ export function composePrompt(i: PromptInput): string {
 
   if (i.stage.include.includes("bundle") && i.article) {
     const a = i.article;
+    const readMore = `Read any part with \`${TOOL_NAMES.read}\` (a \`path\` such as \`pages[0].conditions\`, or \`outline: true\`).`;
     if (!a.exists) parts.push(`## The article now\n\nThere is no \`${BUNDLE_FILE}\` in the folder yet.`);
-    else
+    else if (i.changes) {
+      const head = i.changes.since === "turn" ? "## The article: what changed since your last turn" : "## The article: what changed since the last review";
+      const earlier = i.changes.findings?.length ? `\n\n### What the last review found\n\n${formatFindings(i.changes.findings)}` : "";
+      parts.push(`${head}\n\n${i.changes.text.trim() || "Nothing changed."}${earlier}\n\n${readMore}`);
+    } else if ((i.stage.role === "planner" || i.stage.role === "researcher") && a.bundle.length > OUTLINE_OVER) {
+      let outlined = "";
+      try {
+        outlined = outline(JSON.parse(a.bundle));
+      } catch {}
+      parts.push(`## The article now: \`${BUNDLE_FILE}\` (outline, ${a.bundle.length.toLocaleString("en-US")} characters)\n\n${outlined ? "```\n" + outlined + "\n```" : "_(Not valid JSON yet.)_"}\n\n${readMore}`);
+    } else
       parts.push(
         `## The article now: \`${BUNDLE_FILE}\`\n\n` +
           (i.stage.role === "worker" ? "Edit the file itself; this copy is for reference.\n\n" : "") +
@@ -309,7 +344,7 @@ function protocol(s: AgentStage, briefIds: string[] = [], p?: Pipeline, stageId?
   if (s.role === "worker") {
     parts.push(
       [
-        `Write the article in \`${BUNDLE_FILE}\` (and its images in \`${IMAGES_FILE}\`) with your file tools. Research first: read the sources, then write the structured data (lifespan, names, conditions, facts, links), then the prose that explains it, citing every factual sentence.`,
+        `Write the article in \`${BUNDLE_FILE}\` (and its images in \`${IMAGES_FILE}\`): \`${TOOL_NAMES.write}\` writes a file whole (the first draft), \`${TOOL_NAMES.edit}\` changes one part of the bundle by path (cheaper than rewriting it), \`${TOOL_NAMES.read}\` reads a part back. Research first: read the sources, then write the structured data (lifespan, names, conditions, facts, links), then the prose that explains it, citing every factual sentence.`,
         `Call \`${TOOL_NAMES.check}\` whenever you like: it runs ${hasCheck ? "the pipeline's own checks" : "the built-in checks"} on the files as they are and lists what to fix. \`${TOOL_NAMES.vocabulary}\` lists the site's ids.`,
         `When the article is complete, call \`${TOOL_NAMES.submit}\` with a \`summary\` of what you wrote, what each source established, and what you couldn't verify ` +
           "(it's posted to the conversation, and the bundle is saved as a revision). Do not stop without calling it: going idle without submitting means you are not done. " +
