@@ -138,8 +138,10 @@ export function buildDigest(
   const timeline: TimelineRow[] = [];
   const maybe: (TimelineRow & { strength: number })[] = [];
   const seen = new Set<string>();
+  // Your newspaper clippings are newspapers, not directory listings.
+  const clipping = (h: ResearchHit) => h.source === "corpus" && h.item.kind === "newspaper";
   for (const h of live) {
-    if (h.source !== "corpus") continue;
+    if (h.source !== "corpus" || clipping(h)) continue;
     const d = h.item.data ?? {};
     const year = str(d.year) || str(h.item.date).slice(0, 4);
     const listing = str(d.text) || str(h.item.text).split("\n")[0]!.replace(/\s*\[[^\]]*\]$/, "");
@@ -216,13 +218,13 @@ export function buildDigest(
     return out;
   };
   // Marked relevant: read first, all of them, ahead of the rest.
-  const pinned = live.filter((h) => h.mark === "relevant" && h.source !== "corpus" && !atPlace(h));
+  const pinned = live.filter((h) => h.mark === "relevant" && (h.source !== "corpus" || clipping(h)) && !atPlace(h));
   // A result that only matches a short form of the name ("Sears") is a lead, not something to read first.
   const first = [
     ...pinned,
     ...pick(
       live.filter(
-        (h) => h.mark !== "relevant" && h.source !== "corpus" && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
+        (h) => h.mark !== "relevant" && (h.source !== "corpus" || clipping(h)) && !atPlace(h) && (h.cited || (h.relevanceBy !== "partial" && ((h.relevance ?? 0) >= STRONG || (h.score ?? 0) >= STRONG))),
       ),
     ),
   ];

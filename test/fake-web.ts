@@ -36,6 +36,11 @@ export function fakeWeb() {
       if (sp.get("key") !== GOOGLE_KEY) return json({ status: "REQUEST_DENIED", error_message: "The provided API key is invalid." });
       return json({ status: "OK", date: "2019-06", pano_id: "PANO1", location: { lat: PALACE.lat - 0.0002, lng: PALACE.lon }, copyright: "© Google" });
     }
+    // The newer sources: nothing at the place unless a test says otherwise.
+    if (h === "tnmaccess.nationalmap.gov") return json({ total: 0, items: [] });
+    if (h === "query.wikidata.org") return json({ results: { bindings: [] } });
+    if (h === "babel.hathitrust.org") return new Response("<html><body>No results</body></html>", { headers: { "content-type": "text/html" } });
+    if (h === "api.dp.la") return json({ count: 0, docs: [] });
     if (h === "commons.wikimedia.org" || h === "en.wikipedia.org" || h === "www.wikidata.org") {
       if (!/^DecayHarness\/\d/.test(new Headers(init?.headers).get("user-agent") ?? "")) return new Response("You are making too many requests", { status: 429 });
       if (h === "commons.wikimedia.org")

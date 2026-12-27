@@ -65,6 +65,7 @@ import { Corpus } from "./corpus";
 import { ArchiveImports, cropListing } from "./archive";
 import { DIGEST_FILE, type Digest, buildDigest, digestMarkdown, runDigestMarkdown } from "./digest";
 import { useCorpus, useMaps } from "./sources";
+import { useTopo } from "./sources/more";
 import { type MapMeta, MapLibrary } from "./maps/library";
 import { directLink, download, linkName, mb } from "./maps/download";
 import { describeSources, sourceInfo } from "../core/lookups";
@@ -297,6 +298,7 @@ export class Engine {
     this.archive = new ArchiveImports(join(this.opts.dataDir, "corpus"), () => this.corpus.sync(), ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.maps = new MapLibrary(join(this.opts.dataDir, "maps"));
     useMaps(this.maps);
+    useTopo(this.maps, ((u: string | URL | Request, i?: RequestInit) => this.http(u, i)) as typeof fetch);
     this.siteFetch = this.cache.fetcher("site");
     this.lookups = new Lookups({
       cache: this.cache,
@@ -2663,6 +2665,13 @@ export class Engine {
     if (phrases.length && !skip.has("archives")) {
       const r = await search("Internet Archive", "internet_archive", phrases.slice(0, 8), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
       line("Internet Archive", r, `${r.items.length}: ${few(r.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`);
+      // HathiTrust's full text (directories, county histories), and DPLA (Indiana Memory) when there's a key for it.
+      const h = await search("HathiTrust", "hathitrust", phrases.slice(0, 4), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
+      line("HathiTrust", h, `${h.items.length}: ${few(h.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`, "nothing found");
+      if (this.settings.key("dpla")) {
+        const dp = await search("DPLA", "dpla", phrases.slice(0, 6), (q) => ({ q: `${q}${city ? ` ${city}` : ""}` }));
+        line("DPLA (Indiana Memory)", dp, `${dp.items.length}: ${few(dp.items.slice(0, 3).map((it) => quoteTitle(it)), 3)}`, "nothing found");
+      }
     }
 
     // ---- the place: maps, aerials, photographs (not when it couldn't be placed)
@@ -2688,9 +2697,23 @@ export class Engine {
         const scaled = rest.some((it) => typeof it.data?.scale === "string");
         parts.push(`${label} ${rest.length.toLocaleString("en-US")}${scaled && town < rest.length ? ` (${town} of the town or smaller; ${(rest.length - town).toLocaleString("en-US")} larger, folded by scale in the Research tab)` : ""}`);
       }
+      // USGS topographic maps, every edition, cropped: alongside the rest (the National Map's search can take a minute
+      // when it times out), adding to the Research tab when they come; not in the Library of Congress's queue.
+      void search("USGS topographic maps", "usgs_topo", [undefined], () => ({}), { gone: () => !this.store.getRun(run.id) })
+        .then(() => {
+          if (!this.store.getRun(run.id)) return;
+          this.writeDigest(run.id);
+          this.bus.emit({ type: "research", runId: run.id });
+        })
+        .catch(() => {});
+      parts.push("USGS topographic maps coming in alongside");
       if (mine.length) parts.unshift(`**your maps ${mine.length}** (${few(mine.map((it) => it.title), 4)})`);
       const n = rs.reduce((k, r) => k + r.items.length, 0);
       if (!noPlace) lines.push(rs.every((r) => r.failed) ? { status: "failed", label: "Maps", text: rs[0]!.why } : { status: n ? "done" : "pending", label: "Maps", text: n ? parts.join(" · ") : `none of the place yet · ${parts.join(" · ")}` });
+    }
+    if (place && !noPlace && !skip.has("register")) {
+      const r = await search("National Register", "nrhp", [undefined], () => ({ radius: 600 }));
+      line("National Register", r, `${r.items.length}: ${few(r.items.slice(0, 3).map((it) => `${it.title.replace(/ \(National Register.*$/, "")}${it.distance !== undefined ? ` (${it.distance} m)` : ""}`), 3)}`, "no listing nearby");
     }
     if (place && !noPlace && !skip.has("aerials")) {
       const rs = [await search("Aerial photos (IndianaMap)", "indiana_aerials", [undefined], () => ({})), await search("Aerial photos (NAIP)", "naip", [undefined], () => ({}))];

@@ -99,6 +99,37 @@
     void load();
   }
 
+  // A newspaper clipping: the paper, its date and page, the clipping's own page and picture, and its text.
+  let clip = $state({ paper: "", date: "", page: "", url: "", image: "", text: "" });
+  let clipping = $state(false);
+  async function addClipping(e: SubmitEvent) {
+    e.preventDefault();
+    const c = clip;
+    if (!c.paper.trim() || !c.text.trim()) return;
+    clipping = true;
+    const title = `${c.paper.trim()}${c.date.trim() ? `, ${c.date.trim()}` : ""}${c.page.trim() ? `, p. ${c.page.trim()}` : ""}`;
+    const r = await attempt(() =>
+      api.addCorpusFile({
+        collection: "clippings",
+        name: `${title.replace(/[^\w]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 80) || "clipping"}.txt`,
+        content: c.text.trim(),
+        meta: {
+          title,
+          kind: "newspaper",
+          publisher: c.paper.trim(),
+          ...(c.date.trim() ? { published: c.date.trim() } : {}),
+          ...(c.url.trim() ? { url: c.url.trim() } : {}),
+          ...(c.image.trim() ? { image: c.image.trim() } : {}),
+        },
+      }),
+    );
+    clipping = false;
+    if (!r) return;
+    toasts.show(`Added the clipping from ${title}.`);
+    clip = { paper: c.paper, date: "", page: "", url: "", image: "", text: "" };
+    void load();
+  }
+
   async function link(e: SubmitEvent) {
     e.preventDefault();
     if (!linkPath.trim()) return;
@@ -197,6 +228,23 @@
   <div class="row">
     <span class="grow"></span>
     <button class="btn primary" disabled={uploading || !picked.length}>{#if uploading}<span class="spinner"></span>{/if} Add {picked.length > 1 ? `${picked.length} files` : "the file"}</button>
+  </div>
+</form>
+
+<form class="card card-pad form" onsubmit={addClipping}>
+  <h3 class="formhead">A newspaper clipping</h3>
+  <p class="small muted">From Newspapers.com, NewspaperArchive or a microfilm reader: paste its text (the OCR or your transcription). It's searched for every subject like your directories, shown with the newspapers, and cited as the newspaper.</p>
+  <div class="grid">
+    <label class="field">Newspaper<input type="text" bind:value={clip.paper} placeholder="The Gary Post-Tribune" required /></label>
+    <label class="field">Date<input type="text" bind:value={clip.date} placeholder="1925-03-14" /></label>
+    <label class="field">Page<input type="text" bind:value={clip.page} placeholder="6" /></label>
+    <label class="field">The clipping's page<input type="text" inputmode="url" bind:value={clip.url} placeholder="https://www.newspapers.com/article/…" /></label>
+    <label class="field">Its picture <span class="hint">an image link, optional</span><input type="text" inputmode="url" bind:value={clip.image} placeholder="https://…/clipping.jpg" /></label>
+  </div>
+  <label class="field">Text<textarea rows="5" bind:value={clip.text} placeholder="PALACE THEATER OPENS. The new Palace on Broadway…" required></textarea></label>
+  <div class="row">
+    <span class="grow"></span>
+    <button class="btn primary" disabled={clipping || !clip.paper.trim() || !clip.text.trim()}>{#if clipping}<span class="spinner"></span>{/if} Add the clipping</button>
   </div>
 </form>
 
@@ -330,6 +378,10 @@
 {/if}
 
 <style>
+  .formhead {
+    margin: 0 0 4px;
+    font-size: 1rem;
+  }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

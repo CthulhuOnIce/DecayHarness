@@ -145,6 +145,7 @@ export interface CorpusMeta {
   published?: string;
   url?: string;
   notes?: string;
+  image?: string;
   columns?: Partial<Record<"name" | "surname" | "given" | "address" | "number" | "street" | "occupation" | "year" | "page" | "note" | "kind", string>>;
   names?: "person" | "business" | "auto";
   units?: "lines" | "paragraphs" | "listings";

@@ -41,7 +41,9 @@ export const corpusSource: SourceImpl = async (q) => {
         text: `${h.text}\n(${h.why}; score ${h.score}; from ${h.file.path})`,
         // Not the document's URL: every row would be one result.
         ...(doc.publisher ? { publisher: doc.publisher } : {}),
-        ...(h.image ? { image: `/api/corpus/${h.file.id}/asset?path=${encodeURIComponent(h.image)}` } : {}),
+        ...(h.image ? { image: `/api/corpus/${h.file.id}/asset?path=${encodeURIComponent(h.image)}` } : doc.image ? { image: doc.image } : {}),
+        // A clipping is the newspaper's: its own page is what to read.
+        ...(doc.kind === "newspaper" && doc.url ? { url: doc.url } : {}),
         // A scanned book's listing: cut from its page, what was searched highlighted.
         ...(h.scan !== undefined && !h.image ? { image: `/api/corpus/${h.file.id}/listing/${h.unit}.jpg?mark=${encodeURIComponent(q.q ?? "")}` } : {}),
         data: {

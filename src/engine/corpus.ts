@@ -48,6 +48,8 @@ export interface CorpusMeta {
   published?: string;
   url?: string;
   notes?: string;
+  /** A picture of it (a newspaper clipping's image), shown with each result from it. */
+  image?: string;
   /** Which CSV column is the name, address, year, page, note (guessed from the header when absent). */
   columns?: ColumnMap;
   /** What its names are: people, businesses, or either (default auto). */

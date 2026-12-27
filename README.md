@@ -55,8 +55,9 @@ scraped from text, and every step can be followed and answered from a phone.
   photographs (Wikimedia Commons, Flickr), Library of Congress newspapers,
   Sanborn atlases and the wider Library of Congress catalogue (photographs,
   HABS), the Internet Archive, Wikipedia, Wikidata, Indiana's historic structures
-  survey, Indiana Landmarks' Gary Black Heritage survey and Lake County's
-  assessor parcels, each through its own API. A **lookup stage** runs one
+  survey, Indiana Landmarks' Gary Black Heritage survey, Lake County's
+  assessor parcels, USGS topographic maps, the National Register, DPLA
+  (Indiana Memory) and HathiTrust's full text, each through its own API. A **lookup stage** runs one
   with no agent, so research can range from fully agentic to fully
   procedural with the AI only writing; agents use the same sources with
   `decay_lookup` instead of fighting websites. Results go into the
@@ -554,7 +555,11 @@ each):
 | OpenHistoricalMap (`openhistoricalmap`) | mapped features at the place with their `start_date`/`end_date`: former names, buildings that are gone (a building with an end date is saved as demolished, *probable*) | a place |
 | Indiana parcel history (`indiana_parcel_history`) | the statewide parcel layer (IGIO) for every year published (2015 on), at the place: the address, parcel and class each year, and when the address changed | a place, in Indiana |
 | Hoosier State Chronicles (`hoosier_chronicles`) | Indiana's digitized newspapers (Veridian) matching words, with the page and snippet (`paper` narrows it). The site sits behind Cloudflare, which refuses some networks; the lookup then says so | words |
-| Your files (`corpus`) | your own CSVs and text files (Library › Your files): city directories, transcriptions, OCR. Matched by name and address in whatever form they're printed; a result cites the document the file describes, with its page | words |
+| Your files (`corpus`) | your own CSVs and text files (Library › Your files): city directories, transcriptions, OCR, and **newspaper clippings** (*A newspaper clipping*: the paper, date, page, the clipping's own link and picture, and its text). Matched by name and address in whatever form they're printed; a result cites the document the file describes, with its page. Clippings show with the newspapers, not in the directories' timeline | words |
+| USGS topographic maps (`usgs_topo`) | every edition of the USGS topographic quadrangles over the place (Gary: 1900, 1953, 1959, 1968, 1991), each cropped around it. A quad is downloaded once (4–20 MB) and read from its own GeoTIFF placement (Polyconic or Transverse Mercator on NAD27, fitted around the place) | a place, in the US |
+| National Register (`nrhp`) | National Register of Historic Places listings near the place (or by name), with the listed name, reference number, date and distance, NPGallery's record and the nomination PDF (through Wikidata) | a place or words, in the US |
+| DPLA (`dpla`) | the Digital Public Library of America's photographs, postcards and documents matching words, Indiana Memory's collections among them (`state` narrows it). The Indiana State Library's own search refuses automated requests, so its collections come through DPLA | words; a free DPLA key |
+| HathiTrust (`hathitrust`) | HathiTrust's full-text search: digitized directories, county histories, trade journals, with the volume and the matching passage. HathiTrust refuses some networks; the lookup then says so | words |
 | Geocoder (`geocode`) | where an address is: Indiana's statewide geocoder, then the US Census | an address |
 
 A lookup gets its place from the subject: its page's footprint, the run's

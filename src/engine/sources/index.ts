@@ -7,6 +7,7 @@ import { internetArchive, locNewspapers, wikidata, wikipedia } from "./texts";
 import { loc, sanborn } from "./loc";
 import { corpusSource } from "./corpus";
 import { allmaps, hoosierChronicles, indianaParcelHistory, openHistoricalMap } from "./history";
+import { dpla, hathitrust, nrhp, usgsTopo } from "./more";
 export { useCorpus } from "./corpus";
 export { cropUrl, useMaps, yourMaps } from "./mymaps";
 import type { LookupItem, SourceImpl } from "./types";
@@ -35,6 +36,10 @@ export const SOURCE_IMPLS: Record<string, SourceImpl> = {
   indiana_parcel_history: indianaParcelHistory,
   hoosier_chronicles: hoosierChronicles,
   corpus: corpusSource,
+  usgs_topo: usgsTopo,
+  nrhp,
+  dpla,
+  hathitrust,
 };
 
 // Every catalog entry has code, and the other way round.

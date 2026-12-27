@@ -62,8 +62,8 @@
   const shown = $derived.by(() => {
     let l = visible;
     if (group === "first") l = l.filter((h) => firstIds.has(h.id) || h.mark === "relevant" || (showHidden && h.mark === "wrong"));
-    else if (group === "directories") l = l.filter((h) => h.source === "corpus");
-    else if (group === "newspapers") l = l.filter((h) => NEWS.has(h.source));
+    else if (group === "directories") l = l.filter((h) => h.source === "corpus" && h.item.kind !== "newspaper");
+    else if (group === "newspapers") l = l.filter((h) => NEWS.has(h.source) || h.item.kind === "newspaper");
     else if (group === "place") l = l.filter((h) => PLACE.has(h.source));
     const t = q.trim().toLowerCase();
     if (t) l = l.filter((h) => `${h.item.title} ${h.item.text ?? ""} ${h.sourceTitle}`.toLowerCase().includes(t));
@@ -74,9 +74,9 @@
     g === "first"
       ? visible.filter((h) => firstIds.has(h.id) || h.mark === "relevant").length
       : g === "directories"
-        ? visible.filter((h) => h.source === "corpus").length
+        ? visible.filter((h) => h.source === "corpus" && h.item.kind !== "newspaper").length
         : g === "newspapers"
-          ? visible.filter((h) => NEWS.has(h.source)).length
+          ? visible.filter((h) => NEWS.has(h.source) || h.item.kind === "newspaper").length
           : g === "place"
             ? visible.filter((h) => PLACE.has(h.source)).length
             : visible.length;

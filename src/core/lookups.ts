@@ -29,12 +29,13 @@ export interface SourceInfo {
   citable?: boolean;
 }
 
-export const SOURCE_KEY_NAMES = ["google", "flickr"] as const;
+export const SOURCE_KEY_NAMES = ["google", "flickr", "dpla"] as const;
 export type SourceKey = (typeof SOURCE_KEY_NAMES)[number];
 
 export const SOURCE_KEYS: Record<SourceKey, { title: string; help: string }> = {
   google: { title: "Google Maps Platform API key", help: "With the Street View Static API enabled. Only the free metadata lookup is used." },
   flickr: { title: "Flickr API key", help: "A free non-commercial key from flickr.com/services/apps/create." },
+  dpla: { title: "DPLA API key", help: "Free: request one at pro.dp.la/developers (it's emailed to you). Searches Indiana Memory and the other state hubs." },
 };
 
 /** The arguments every source understands. */
@@ -176,6 +177,43 @@ export const SOURCE_CATALOG: SourceInfo[] = [
     needs: ["place"],
     license: "Each map's holder states its rights (most are public domain). Cite the map; the crop shows where.",
     params: { max_area: "Leave out maps covering more than this many km² (default 2500)", radius: "Metres around the place in the crop (default 120)" },
+  },
+  {
+    id: "usgs_topo",
+    title: "USGS historical topographic maps",
+    description:
+      "Every edition of the USGS topographic quadrangles covering the place (1890s onward), each cropped around it: buildings as black squares, streets, rail lines, landmarks named on the map.",
+    needs: ["place"],
+    coverage: "United States",
+    license: "Public domain (U.S. Government work).",
+    params: { radius: "Metres around the place in the crop (default 400)", max_scale: "Leave out maps smaller in scale than 1:this (default 62500)" },
+  },
+  {
+    id: "nrhp",
+    title: "National Register of Historic Places",
+    description:
+      "Listings on the National Register near the place (or by name): the listed name, reference number and date, with NPGallery's record and the nomination, which holds the property's history, description and photographs.",
+    needs: ["place", "text"],
+    coverage: "United States",
+    license: "Public domain (U.S. Government work).",
+    params: { radius: "Metres around the place (default 1000)" },
+  },
+  {
+    id: "dpla",
+    title: "DPLA (Indiana Memory and the other state hubs)",
+    description: "Digitized photographs, postcards, documents and books from libraries, archives and museums, through the Digital Public Library of America: Indiana Memory's collections among them.",
+    needs: ["text"],
+    key: "dpla",
+    license: "Each item's holder states its rights.",
+    params: { state: "Only items about this state, e.g. Indiana" },
+  },
+  {
+    id: "hathitrust",
+    title: "HathiTrust full text",
+    description: "Full-text search of HathiTrust's digitized books: city directories, county histories, trade journals, government reports. Each result links to the volume.",
+    needs: ["text"],
+    license: "Each volume's rights are shown on it; public-domain volumes can be read in full.",
+    params: {},
   },
   {
     id: "openhistoricalmap",
